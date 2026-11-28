@@ -187,7 +187,6 @@ tests/test_ltt_uss_adapters.py -text
 tests/test_ltt_uss_canary_gates.py -text
 tests/test_ltt_uss_final_qa_cases.py -text
 tests/test_ltt_uss_full_qa_witness.py -text
-tests/test_ltt_uss_identity.py -text
 tests/test_ltt_uss_revised_qa_guard.py -text
 tests/test_ltt_uss_run1.py -text
 tests/test_ltt_uss_run2_offline.py -text
@@ -211,7 +210,6 @@ universal_supplier/adapters/ltt_yug_role.py -text
 universal_supplier/adapters/uss_stanko.py -text
 universal_supplier/http_capture.py -text
 universal_supplier/ltt_uss_capture.py -text
-universal_supplier/ltt_uss_identity.py -text
 universal_supplier/postgres.py -text
 
 .gitattributes -text

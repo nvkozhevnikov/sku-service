@@ -29,7 +29,7 @@ def saved_case(code):
     if code=='beka_mak_tr':
         # Existing synthetic manufacturer regression card, explicitly labelled.
         import runpy
-        value=runpy.run_path(str(Path(__file__).parent/'test_manufacturer_collection.py'))
+        value=runpy.run_path(str(Path(__file__).parent/'test_bekamak_official_detail.py'))
         return value['CARD'].encode(),value['URL'],'utf-8','SYNTHETIC_TEST_DOUBLE'
     if code=='vekprom':
         body=(FIX/'commercial/real/vekprom_bmsy_440dgh_sanitized.html').read_bytes()

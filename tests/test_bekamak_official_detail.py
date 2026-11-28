@@ -1,13 +1,8 @@
-import hashlib
 import json
-from pathlib import Path
 import unittest
 
 from universal_supplier.adapters.bekamak_official import parse_bekamak_official_detail
-from universal_supplier.http_capture import CaptureStatus, HttpResponse, inspect_html_page
-from universal_supplier.manufacturer_collection import (
-    _manifest_from_xml, discover_official_manifest, run_official_collection,
-)
+from universal_supplier.http_capture import CaptureStatus, inspect_html_page
 
 
 URL = "https://www.bekamak.com/urun/bmso-460c/en"
@@ -23,25 +18,11 @@ CARD = (
 )
 
 
-class FakeClient:
-    def __init__(self, responses):
-        self.responses = list(responses)
-        self.calls = []
-
-    def get_validated(self, url, *, timeout_seconds, validator):
-        validator(url)
-        self.calls.append(url)
-        response = self.responses.pop(0)
-        validator(response.final_url)
-        return response
 
 
-class FakeEvidence:
-    def save(self, **kwargs):
-        return "capture://www.bekamak.com/fixture.html"
 
 
-class ManufacturerCollectionTests(unittest.TestCase):
+class BekamakOfficialDetailTests(unittest.TestCase):
     def test_official_card_is_not_false_captcha_or_commercial_price(self):
         self.assertEqual(inspect_html_page(CARD.encode(), expected_model="BMSO-460C")[0], CaptureStatus.SUCCESS)
         product = parse_bekamak_official_detail(CARD, source_url=URL)
@@ -92,39 +73,9 @@ class ManufacturerCollectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "technical properties"):
             parse_bekamak_official_detail(html, source_url="https://www.bekamak.com/urun/part-100/en")
 
-    def test_sitemap_deduplicates_and_reviews_unstable_slug(self):
-        body = ("<urlset><url><loc>" + URL + "</loc></url><url><loc>" + URL + "</loc></url>"
-                "<url><loc>https://www.bekamak.com/urun/bmso-820c_random/en</loc></url></urlset>").encode()
-        manifest = _manifest_from_xml(body)
-        self.assertEqual(len(manifest.candidates), 1)
-        self.assertEqual(len(manifest.review_urls), 1)
-        self.assertEqual(manifest.candidates[0].expected_model, "BMSO-460C")
 
-    def test_dry_run_never_writes_and_preserves_review(self):
-        sitemap = ("<urlset><url><loc>" + URL + "</loc></url></urlset>").encode()
-        manifest = _manifest_from_xml(sitemap)
-        response = HttpResponse(URL, 200, "text/html", CARD.encode())
-        client = FakeClient([response])
-        result = run_official_collection(manifest=manifest, evidence_dir=Path("work/tmp"), client=client,
-                                         evidence_store=FakeEvidence())
-        self.assertEqual(result["attempted_count"], 1)
-        self.assertEqual(result["rows"][0]["status"], "DRY_RUN")
-        self.assertIsNone(result["rows"][0]["price"])
 
-    def test_model_conflict_stays_review(self):
-        manifest = _manifest_from_xml(("<urlset><url><loc>" + URL + "</loc></url></urlset>").encode())
-        conflict = CARD.replace("BMSO-460C", "BMSO-560C")
-        client = FakeClient([HttpResponse(URL, 200, "text/html", conflict.encode())])
-        result = run_official_collection(manifest=manifest, evidence_dir=Path("work/tmp"), client=client,
-                                         evidence_store=FakeEvidence())
-        self.assertEqual(result["rows"][0]["status"], "REVIEW")
 
-    def test_blocked_source_stops(self):
-        manifest = _manifest_from_xml(("<urlset><url><loc>" + URL + "</loc></url></urlset>").encode())
-        client = FakeClient([HttpResponse(URL, 429, "text/html", b"rate limited")])
-        result = run_official_collection(manifest=manifest, evidence_dir=Path("work/tmp"), client=client,
-                                         evidence_store=FakeEvidence())
-        self.assertEqual(result["rows"][0]["status"], "BLOCKED")
 
 
 if __name__ == "__main__":

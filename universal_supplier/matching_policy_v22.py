@@ -3,6 +3,11 @@
 No AI score, I/O, accepted-ID assignment, global alias or source mutation.
 V2.1 defaults remain unchanged. Every new acceptance reruns its exact full-model,
 visible execution, brand, own-model, axis, condition and typed contradiction gates.
+
+STATUS: EXPERIMENTAL, NOT WIRED. No runtime path imports this module; it is a
+dry-run candidate kept for a future operator decision (see
+docs/MATCHING_POLICY_V22_AI_REVIEW.md). The operative V2.1 policy is
+matching_policy_v2; live automatic matching is automatic_matching.
 """
 from collections import Counter
 import re
