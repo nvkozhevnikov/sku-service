@@ -251,8 +251,8 @@ def test_single_product_reparse_uses_one_fetch_and_zero_discovery(monkeypatch):
     monkeypatch.setattr("universal_supplier.http.HttpTransport",FakeTransport)
     monkeypatch.setattr("universal_supplier.adapters.partner_st.PartnerStAdapter",lambda: FakeAdapter())
     monkeypatch.setattr("universal_supplier.stage6e.validate_supplier_url",lambda url,allowed,**kwargs: url)
-    monkeypatch.setattr("universal_supplier.control_plane.web.validate_supplier_url",lambda url,allowed,**kwargs: url)
-    monkeypatch.setattr("universal_supplier.control_plane.web.validate_fetch_targets",lambda *args,**kwargs: None)
+    monkeypatch.setattr("universal_supplier.control_plane.routes.parser_tools.validate_supplier_url",lambda url,allowed,**kwargs: url)
+    monkeypatch.setattr("universal_supplier.control_plane.routes.parser_tools.validate_fetch_targets",lambda *args,**kwargs: None)
     service=InMemoryStage6EService()
     client,_=make_client(service=service)
     html=client.post("/products/partner_st/1/reparse",data={"csrf_token":csrf(client)}).text
@@ -271,7 +271,7 @@ def test_xlsx_cells_strip_timezone():
 
 def test_xlsx_write_only_and_csv_streaming_are_wired():
     source=(ROOT/"universal_supplier/stage6e.py").read_text(encoding="utf-8")
-    web=(ROOT/"universal_supplier/control_plane/web.py").read_text(encoding="utf-8")
+    web="\n".join(p.read_text(encoding="utf-8") for p in [ROOT / "universal_supplier/control_plane/web.py", *sorted((ROOT / "universal_supplier/control_plane/routes").glob("*.py"))])
     store=(ROOT/"universal_supplier/control_plane/store.py").read_text(encoding="utf-8")
     assert "Workbook(write_only=True)" in source and "csv_chunks" in web and "iter_export_rows" in store and "fetchmany(chunk_size)" in store
 

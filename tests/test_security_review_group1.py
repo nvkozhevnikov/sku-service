@@ -106,7 +106,7 @@ def test_parser_inspector_uses_clamped_transport_and_still_reads_form(monkeypatc
             raise RuntimeError("stop after transport construction")
 
     monkeypatch.setattr("universal_supplier.http.HttpTransport", FakeTransport)
-    monkeypatch.setattr("universal_supplier.control_plane.web.validate_supplier_url", lambda url, allowed, **kw: url)
+    monkeypatch.setattr("universal_supplier.control_plane.routes.parser_tools.validate_supplier_url", lambda url, allowed, **kw: url)
     store = RenderStore(); store.supplier["rate_settings"] = {"max_attempts": 4, "request_timeout_seconds": 40}
     app = create_app(store=store, queue=InMemoryJobQueue(), admin_store=InMemoryAdminStore(), auth_required=False)
     response = TestClient(app).post("/parser-inspector", data={"csrf_token": "test-csrf", "supplier": "optimum",

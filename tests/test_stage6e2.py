@@ -160,7 +160,7 @@ def test_packaged_pytest_collection():
 def test_missing_policy_advanced_supplier_settings():
     template = (ROOT / "universal_supplier/control_plane/templates/supplier_detail.html").read_text(encoding="utf-8")
     assert "/missing-policy" in template and "warning_at" in template and "candidate_at" in template
-    web = (ROOT / "universal_supplier/control_plane/web.py").read_text(encoding="utf-8")
+    web = "\n".join(p.read_text(encoding="utf-8") for p in [ROOT / "universal_supplier/control_plane/web.py", *sorted((ROOT / "universal_supplier/control_plane/routes").glob("*.py"))])
     assert "save_missing_policy" in web
 
 

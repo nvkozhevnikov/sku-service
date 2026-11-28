@@ -1,0 +1,107 @@
+"""Operator panel routes: Collection runs and job/run progress API.
+
+Moved unchanged from web.create_app; registered there in a fixed order.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from fastapi import HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from ..presentation import run_collection_progress
+from ..web import is_id, MUTATING_ROLES, safe_http_url
+
+
+def register(app, ctx) -> None:
+    context = ctx.context
+    guard = ctx.guard
+    queue = ctx.queue
+    signer = ctx.signer
+    store = ctx.store
+    templates = ctx.templates
+
+    @app.get("/runs", response_class=HTMLResponse)
+    def runs(request: Request):
+        guard(request)
+        job_status=request.query_params.get('job_status')
+        rows=store.runs(job_status=job_status) if job_status in ('queued','running') else store.runs()
+        job_id=request.query_params.get("job_id")
+        return templates.TemplateResponse(request, "runs.html", context(request, runs=rows, active="runs", job_id=job_id if is_id(job_id) else None))
+
+    @app.get("/runs/{run_id}", response_class=HTMLResponse)
+    def run_detail(request: Request, run_id: int):
+        from ..manual_collection import ManualRequest, TERMINAL, enabled as manual_enabled, resume_time_suggestion
+        from ..presentation import MANUAL_RESUME_BLOCKERS, collection_issue_message
+        from ..source_runtime import runtime_enabled
+        from ..transport_diagnostics import safe_message
+        user = guard(request); item = store.run(run_id)
+        if not item: raise HTTPException(404, "Запуск не найден")
+        parent_id = item.get('manual_job_id')
+        if not parent_id and request.query_params.get('check_source_resume')=='1' and (item.get('metadata') or {}).get('source_runtime'):
+            from copy import deepcopy
+            item=deepcopy(item)
+            try:
+                queue.source_resume_status(item['metadata']['job_id'])
+                item['metadata']['source_runtime']['resume_available']=True
+                item['metadata']['source_runtime']['resume_check']='SQL и checkpoint сверены; повторная сверка перед enqueue'
+            except (ValueError,PermissionError,KeyError,AttributeError) as error:
+                item['metadata']['source_runtime']['resume_available']=False
+                item['metadata']['source_runtime']['resume_check']='Продолжение заблокировано: '+str(error)
+        metadata = item.get('metadata') or {}
+        runtime = metadata.get('source_runtime') or {}
+        manual_resume_available = None
+        manual_resume_blocker = None
+        manual_resume_time = None
+        if (parent_id and item.get('latest_supplier_job_id', parent_id) == parent_id
+                and item['status'] in TERMINAL and user.role in MUTATING_ROLES
+                and not getattr(type(store), 'read_only', False) and manual_enabled() and runtime_enabled()):
+            remaining = runtime.get('remaining') or runtime.get('discovery_remaining') or runtime.get('resume_available')
+            retry_network = (item['status'] == 'partial' and runtime.get('remaining') == 0
+                             and not runtime.get('termination_reason') and bool(runtime.get('deferred')))
+            if remaining or retry_network:
+                approval = ManualRequest(user, signer.secret.decode('utf-8'), '', '', -1, 'RESUME',
+                                         retry_network=not remaining)
+                try:
+                    queue.manual_resume_status(item['supplier_id'], parent_id, approval)
+                except Exception as error:
+                    code = str(error) if isinstance(error, (ValueError, PermissionError)) else ''
+                    manual_resume_blocker = MANUAL_RESUME_BLOCKERS.get(
+                        code, 'Не удалось подтвердить сохранённую очередь. Обновите страницу или обратитесь к администратору.')
+                else:
+                    manual_resume_available = 'retry_network' if approval.retry_network else 'continue'
+                    if manual_resume_available=='continue' and user.role=='ADMIN':
+                        started,finished=item.get('started_at'),item.get('finished_at')
+                        elapsed=(finished-started).total_seconds() if isinstance(started,datetime) and isinstance(finished,datetime) else None
+                        manual_resume_time=resume_time_suggestion(runtime,elapsed)
+        receipts = runtime.get('quarantined') or []
+        progress = run_collection_progress(metadata)
+        issues = []
+        for receipt in receipts[:50]:
+            proof = (receipt.get('isolation') or {}).get('rejection_proof') or {}
+            linked_id = proof.get('sterbrust_product_id')
+            issues.append({'message': collection_issue_message(receipt),
+                           'url': safe_http_url(safe_message(receipt.get('url') or '')),
+                           'linked_id': linked_id if is_id(linked_id) else None})
+        return templates.TemplateResponse(request, "run_detail.html",
+            context(request, item=item, active="runs", collection_progress=progress,
+                    collection_issues=issues, collection_issues_total=len(receipts),
+                    manual_resume_available=manual_resume_available, manual_resume_blocker=manual_resume_blocker,
+                    manual_resume_time=manual_resume_time))
+
+    def progress_response(item):
+        if item is None:raise HTTPException(404, "Запуск не найден")
+        allowed={"run_id","supplier_name","run_status","job_status","phase","phase_label_ru","status",
+                 "total","processed","succeeded","errors","percent","saved_percent","deferred","durable_progress","rate_per_second",
+                 "matching_conflicts","other_card_issues",
+                 "eta_seconds","eta_human_ru","elapsed_seconds","fetch_elapsed_seconds","updated_at"}
+        return JSONResponse({key:value for key,value in item.items() if key in allowed},headers={'Cache-Control':'no-store'})
+
+    @app.get("/api/jobs/{job_id}/progress")
+    def job_progress(request: Request,job_id: int):
+        guard(request)
+        return progress_response(store.job_progress(job_id) if hasattr(store,'job_progress') else None)
+
+    @app.get("/api/runs/{run_id}/progress")
+    def run_progress(request: Request, run_id: int):
+        guard(request)
+        item = store.run_progress(run_id) if hasattr(store, "run_progress") else None
+        return progress_response(item)
