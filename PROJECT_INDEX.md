@@ -1,6 +1,8 @@
 # PROJECT_INDEX — where things are (2026-10-30)
 
-Top-level operator documents: CURRENT_STATE.md (live status),
+Entry point: README.md. Dated journals and superseded guides: docs/history/.
+
+Top-level operator documents: CURRENT_STATE.md (current state only),
 ARCHITECTURE.md (map), RUNBOOK.md (procedures), ACCEPTANCE_MATRIX.md
 (acceptance terms), QUALITY_GATES.md (gates), WORKING_RULES.md,
 ANTIPATTERNS.md, CANONICAL_DATA_MODEL.md, ER_DIAGRAM.md,
