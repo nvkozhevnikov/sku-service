@@ -58,7 +58,12 @@ ACCEPTANCE_MATRIX.md, gate definitions in QUALITY_GATES.md.
 - **Competitor intel** (`competitor_intel/`): monitoring, news, articles,
   promotions; separate runner, same database, own rate/robots handling.
 - **Admin panel** (`control_plane/web.py`, `cabinet.py`): unified UI over
-  supplier + competitor surfaces.
+  supplier + competitor surfaces. `web.create_app` builds auth, middleware,
+  login and the dashboard, then registers route groups from
+  `control_plane/routes/` (products, suppliers, commercial_qa, runs,
+  scheduler, previews, settings, exports, parser_tools, users) in a fixed
+  order through `register(app, ctx)`. Order matters: FastAPI matches the
+  first registered path.
 
 ## Rate limiting and robots — the exact chain
 

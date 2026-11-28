@@ -294,7 +294,7 @@ def test_filesystem_permission_error_is_not_reported_as_sql_guard():
 
 
 def test_stop_pilot_without_stop_file_setting_is_a_clear_503():
-    source = (ROOT / "universal_supplier/control_plane/web.py").read_text(encoding="utf-8")
+    source = "\n".join(p.read_text(encoding="utf-8") for p in [ROOT / "universal_supplier/control_plane/web.py", *sorted((ROOT / "universal_supplier/control_plane/routes").glob("*.py"))])
     assert "os.environ['PARTNER_PILOT_STOP_FILE']" not in source
     assert "Не задан PARTNER_PILOT_STOP_FILE" in source
 
