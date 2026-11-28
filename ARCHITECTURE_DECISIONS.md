@@ -79,3 +79,29 @@ Accepted and mandatory from Stage 3D. PostgreSQL uses the pinned `postgres:17.11
 ## ADR-020 — Persistence and backup are distinct controls
 
 Accepted. `docker compose down` and container recreation must retain the named volume. No normal helper removes volumes. Host-visible custom-format `pg_dump` files are stored under `backups/`, excluded from source packages, and must be proven by restoring into a temporary database without touching the primary database.
+
+## ADR-021 — All11 model discovery stays inside the existing matcher
+
+Accepted 2026-11-16 (moved from ARCHITECTURE.md). RegistryContext adds `by_title_model` to the existing CSV/SQL loaders. Strong article/model retrieval is unioned; missing model comparison can use a visible OWN_MODEL title projection without changing database/raw fields. The same F01/F03 `match_product` stays the positive authority. The native automatic planner adds only a negative generic-model guard and keeps hard CONFLICT/manual ID protection. No second matching engine or schema, no supplier namespace merge, no new ingestion. Scope and offline proof: docs/unified-rc/ALL11_MATCHING_COVERAGE.md.
+
+## ADR-022 — Native canary reuses the existing queue and receipts
+
+Accepted 2026-11-16 (moved from ARCHITECTURE.md). The native canary is a purpose-specific policy inside the existing `commercial_refresh` and `automation_execution`, on the same queue, Orchestrator, SourceBackend and receipts; there is no second engine. Native source updates transactionally preserve the signed source PK and catalog link; matching stays dry-run. Details: docs/unified-rc/CANARY_EXECUTION.md.
+
+## ADR-023 — Release topology and deployment contract
+
+Accepted 2026-11-16 (moved from ARCHITECTURE.md). Migration 019 extends the existing `app_users` with access profiles and mandatory password change; application roles do not create SQL roles. Release Compose contains the app and explicit workers only; PostgreSQL 17.11 remains a separate host service on 55461. A confirmed hash-pinned deployment contract replaces only the machine-specific system ID and PGDATA; host, port, database and version remain fixed. Details: docs/unified-rc/RELEASE_20261116.md.
+
+The 2026-11-16 text also described Content Studio as a separate SQLite/DPAPI application without shared auth. That part is superseded: Content Studio is now mounted natively in the panel with the panel session and the `content_studio` PostgreSQL schema (migration 020); see ARCHITECTURE.md.
+
+## ADR-024 — Application packages do not import scripts
+
+Accepted 2026-11-28. Logic that the panel or runtime needs lives in the packages; `scripts/` holds thin CLI wrappers and operator tools. One-off stage/supplier scripts and core modules that no runtime path imported were removed rather than archived; git history keeps them (PROJECT_INDEX.md says how to restore one). Enforced by tests/test_package_import_boundary.py.
+
+## ADR-025 — Panel routes are registered in fixed groups
+
+Accepted 2026-11-28. `web.create_app` keeps auth, middleware, error handlers, login/logout, the dashboard, rc-final and health, and registers `control_plane/routes/<group>.register(app, ctx)` in a fixed order. The order is part of the contract because FastAPI matches the first registered path. Tests that patch a dependency of a route patch it in the route module that calls it.
+
+## ADR-026 — Pinned identities and counts have one source
+
+Accepted 2026-11-28. Database identities (main target, unified RC, Stage 4 QA, historical system identifier/PGDATA) and baseline counts (1282 mappings, 11 LIVE11 sources) are defined only in `universal_supplier/pinned.py`, with the types that persisted documents compare. Field names in persisted documents (`mappings1282`, `original1282_exact`) are a wire format and do not change. Enforced by tests/test_pinned_constants.py.
