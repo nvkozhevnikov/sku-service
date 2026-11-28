@@ -7,7 +7,7 @@ import unittest
 from universal_supplier.matching_service import RegistryContext
 from universal_supplier.proposed_matching import classify_persisted_sources
 from universal_supplier.full_supplier_collection import FullCandidate, FullManifest, _candidate_sha
-from scripts.generate_proposed_matching import classify_with_manifest, prior_unresolved_urls
+from universal_supplier.commercial_proposals import classify_with_manifest, prior_unresolved_urls
 
 
 def _registry(model: str) -> RegistryContext:

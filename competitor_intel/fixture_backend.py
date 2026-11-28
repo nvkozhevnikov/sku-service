@@ -1,8 +1,11 @@
-"""Explicit isolated zero-network fixture adapters for OS lifetime acceptance."""
+"""Explicit isolated zero-network fixture adapters for OS lifetime acceptance.
+
+Used only when CollectionService gets a fixture_spec (QA acceptance runs).
+"""
 from pathlib import Path
 import json,time,socket
 from copy import deepcopy
-from competitor_intel.execution import atomic_json
+from .execution import atomic_json
 
 class FixtureRepository:
     def __init__(self,spec):

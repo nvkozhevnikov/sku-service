@@ -17,7 +17,7 @@ from universal_supplier.adapters.kami import KamiAdapter, canonical_source_url
 from universal_supplier.adapters.kami import parse_listing
 from universal_supplier.kami_robots import KamiRobots
 from universal_supplier.models import FetchRecord
-from scripts.discover_kami_catalog import traversal_url_is_safe
+from universal_supplier.adapters.kami import traversal_url_is_safe
 from universal_supplier.kami_checkpoint import write_checkpoint
 from scripts.kami_reconciliation_contract import validate_exclusions, project_exclusions
 

@@ -19,7 +19,7 @@ sys.path.insert(0,str(ROOT))
 from scripts.ingest_intervesp_listing_archive import saved_pairs, digest, write_report
 from scripts.enrich_intervesp_details import restore_capture
 from scripts.intervesp_full_preflight import read_source_state
-from scripts.generate_proposed_matching import read_qa_rows
+from universal_supplier.commercial_proposals import read_qa_rows
 from scripts.run_full_supplier_qa import _preflight_rc
 from universal_supplier.intervesp_final_proposals import assert_matching_identity_complete, remaining_detail_buckets
 from universal_supplier.intervesp_enrichment import enrich_saved_detail

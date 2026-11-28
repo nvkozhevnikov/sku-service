@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import re
 from decimal import Decimal
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
 from universal_supplier.models import CategoryNode, FetchRecord, MediaItem, ProductCard, PropertyValue
@@ -218,3 +218,17 @@ class KamiAdapter:
                            str(detail) if description else '', brand=brand, properties=tuple(properties),
                            media=tuple(media), categories=categories, raw_data=raw,
                            price_type=type_proof['classification'] if price_state=='numeric_public' else 'unknown', price_raw=price_raw, price_source='.productCost__price [data-currency=rub]')
+
+
+def traversal_url_is_safe(url):
+    """Only ordinary main-host catalog/used listings and plain pagination."""
+    p = urlsplit(url)
+    try:
+        port = p.port
+    except ValueError:
+        return False
+    query = parse_qsl(p.query, keep_blank_values=True)
+    return (p.scheme == 'https' and p.hostname == 'www.stanki.ru'
+            and port is None and not p.username and not p.password and not p.fragment
+            and p.path.startswith(('/catalog/', '/bu/'))
+            and all(k.startswith('PAGEN_') and v.isdigit() for k, v in query))

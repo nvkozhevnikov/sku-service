@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.ingest_intervesp_listing_archive import saved_pairs, digest
 from scripts.intervesp_full_preflight import read_source_state
-from scripts.generate_proposed_matching import read_qa_rows, EXPECTED_REGISTRY_SHA256
+from universal_supplier.commercial_proposals import read_qa_rows, EXPECTED_REGISTRY_SHA256
 from scripts.build_characteristic_evidence import section_evidence
 from universal_supplier.postgres import PostgresConfig
 from universal_supplier.proposed_matching import classify_persisted_sources, _card

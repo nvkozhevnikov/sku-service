@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]; sys.path.insert(0,str(ROOT))
 from scripts.resolve_reviews_offline import load,save,sha,EVIDENCE
 from scripts.run_beka_gap_ledger import OUT,PRIOR
 from scripts.intervesp_full_preflight import read_source_state
-from scripts.generate_proposed_matching import read_qa_rows
+from universal_supplier.commercial_proposals import read_qa_rows
 from scripts.publish_full_intervesp import attach_source_evidence,complete_canonical_properties
 from universal_supplier.postgres import PostgresConfig
 from universal_supplier.matching_service import load_registry_from_csv

@@ -3,7 +3,7 @@ import subprocess
 from pathlib import Path
 import pytest
 from openpyxl import load_workbook
-from scripts.generate_proposed_supplier_files import _csv_cell
+from universal_supplier.commercial_proposals import _csv_cell
 from scripts.assemble_final_rc import csv_row
 from scripts.build_proposed_workbooks_server import build,_value
 

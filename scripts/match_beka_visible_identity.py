@@ -8,7 +8,7 @@ ROOT=Path(__file__).resolve().parents[1]; sys.path.insert(0,str(ROOT))
 from scripts.audit_beka_visible_identity import OUT,PRIOR,load,save,sha
 from scripts.resolve_reviews_offline import EVIDENCE,BASE
 from scripts.intervesp_full_preflight import read_source_state
-from scripts.generate_proposed_matching import read_qa_rows
+from universal_supplier.commercial_proposals import read_qa_rows
 from scripts.publish_full_intervesp import attach_source_evidence
 from universal_supplier.postgres import PostgresConfig
 from universal_supplier.matching_service import load_registry_from_csv,_source,_candidates,_candidate
