@@ -13,12 +13,14 @@ import psycopg
 from psycopg import sql
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from universal_supplier.pinned import TARGET_PORT, UNIFIED_RC_DATABASE  # noqa: E402
 WORK = ROOT.parent
 BIN = Path(os.environ['LOCALAPPDATA'])/'Temp/universal_supplier_stage4_pg17_runtime/bin'
 OUT = ROOT/'reports/integration'
 DATA = Path('C:/Users/man503/.codex/visualizations/2026/10/19/01a153ff-dc7c-77b3-a6be-d05f81a86e5c/rc-pg-20261019')
-PORT = 55461
-TARGET = 'sterbrust_unified_rc_20261019'
+PORT = TARGET_PORT
+TARGET = UNIFIED_RC_DATABASE
 
 def run(name, *args, env=None):
     executable = str(BIN/(name+'.exe'))
@@ -65,7 +67,7 @@ def main():
         if DATA.exists(): raise RuntimeError('New cluster path must not exist')
         run('initdb','-D',DATA,'-U','rc_owner','-A','trust','--encoding=UTF8','--locale=C')
         with (DATA/'postgresql.conf').open('a') as f:
-            f.write("\nlisten_addresses='127.0.0.1'\nport=55461\n")
+            f.write(f"\nlisten_addresses='127.0.0.1'\nport={PORT}\n")
         run('pg_ctl','-D',DATA,'-l',DATA/'server.log','-w','start')
     from psycopg.conninfo import conninfo_to_dict
     dsn = json.loads((WORK/'sterbrust-competitive-intelligence/competitor-data/dev-config.json').read_text())['dsn']

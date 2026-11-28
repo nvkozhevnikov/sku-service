@@ -18,7 +18,8 @@ def inspect(config=None):
         users=c.execute("SELECT count(*) FROM app_users WHERE role='ADMIN' AND is_active").fetchone()[0]
         active=c.execute("SELECT id,status FROM crawl_jobs WHERE status IN ('queued','running') ORDER BY id").fetchall()
     from universal_supplier.partner_pilot import SYSTEM
-    return {'target':'127.0.0.1:55461/rc_verify_vi_20261019','system_identifier':SYSTEM,
+    from universal_supplier.pinned import TARGET_DATABASE,TARGET_HOST,TARGET_PORT
+    return {'target':f'{TARGET_HOST}:{TARGET_PORT}/{TARGET_DATABASE}','system_identifier':SYSTEM,
         'role':'rc_runtime','schema018_ready':schema,'schema019_ready':accounts,'existing_admin_count':users,'active_jobs':active,
         'blockers':([] if schema else ['AUTH_SCHEMA018_REQUIRED_FOR_RUNTIME_DML'])+
             ([] if accounts else ['AUTH_SCHEMA019_REQUIRED_FOR_RELEASE'])+
