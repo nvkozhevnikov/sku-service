@@ -41,6 +41,9 @@ The structure is in [ARCHITECTURE.md](ARCHITECTURE.md).
 - Manual one-click supplier collection works when
   `STERBRUST_MANUAL_COLLECTION_ENABLED=YES` and the image revision is pinned
   ([MANUAL_COLLECTION.md](docs/unified-rc/MANUAL_COLLECTION.md)).
+- Backup: `scripts/server_backup.py` supports only the old
+  `docker-compose.server.yml` topology. Contract mode has no backup script;
+  [RUNBOOK.md](RUNBOOK.md) §6.4 gives the manual steps.
 - Server-specific facts (hosts, paths, credentials) are not kept in this
   repository.
 
@@ -57,10 +60,12 @@ The structure is in [ARCHITECTURE.md](ARCHITECTURE.md).
    system identifier and ignores the deployment contract, so it refuses on a
    contract-mode server.
 
-## Known stale documents
+## Documentation
 
-- [RUNBOOK.md](RUNBOOK.md) section 1 describes the local Windows cluster.
-- `POSTGRESQL_SCHEMA.md`, `ER_DIAGRAM.md` and `CANONICAL_DATA_MODEL.md` date
-  from 2026-09-18; `POSTGRESQL_SCHEMA.md` stops at migration 011. `migrations/`
-  is the authority.
-- [INTEGRATION_STATUS.md](INTEGRATION_STATUS.md) is a dated checkpoint.
+- Brought up to date on 2026-11-28: README.md, README_SERVER.md, this file,
+  ARCHITECTURE.md, RUNBOOK.md (server section §6), POSTGRESQL_SCHEMA.md,
+  ER_DIAGRAM.md, CANONICAL_DATA_MODEL.md (migrations 001–023).
+- Dated journals and superseded guides are in [docs/history/](docs/history/).
+- Not reviewed in that pass: ACCEPTANCE_MATRIX.md, QUALITY_GATES.md,
+  UPDATE_STATE_MACHINE.md, DATA_RETENTION_POLICY.md, PROJECT_INDEX.md
+  (dated 2026-10-30) and the files under `docs/`.

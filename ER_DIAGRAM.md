@@ -1,5 +1,12 @@
 # ER diagram
 
+Covers migrations 001–023 (checked 2026-11-28). The first diagram is the
+catalog and matching core (001–011). The next two show the control plane,
+review and evidence tables (012–019) and Content Studio (020). Migrations
+021–023 add data and indexes only. `migrations/` is the source of truth.
+
+## Catalog and matching core (001–011)
+
 ```mermaid
 erDiagram
     SUPPLIERS ||--o{ CRAWL_RUNS : runs
@@ -50,3 +57,76 @@ Migration 009 makes the optional supplier and canonical links composite integrit
 Supplier-owned relationships shown above are implemented with composite `(entity_id, supplier_id)` foreign keys where a mismatched supplier could otherwise produce a valid-looking edge. The diagram omits repeated `supplier_id` columns for readability; the migrations are the constraint-level source of truth.
 
 Migration 010 keeps `SOURCE_PRODUCTS.catalog_product_id` as the current accepted mapping and makes `PRODUCT_MATCHES` a current-plus-history event stream. A partial unique index permits one current decision per source product; repeated unchanged validation updates `last_validated_at` instead of adding duplicate history rows.
+
+## Control plane, review and evidence (012–019)
+
+Tables from the core diagram appear here by name only.
+
+```mermaid
+erDiagram
+    SUPPLIERS ||--o{ CRAWL_JOBS : queues
+    CRAWL_RUNS o|--o{ CRAWL_JOBS : executes
+    CRAWL_JOBS o|--o{ CRAWL_JOBS : deduplicated_into
+    APP_USERS o|--o{ CRAWL_JOBS : requested_by
+    SUPPLIERS ||--o| SUPPLIER_SCHEDULES : scheduled_by
+    SOURCE_PRODUCTS ||--o| PRODUCT_IDENTITY_DECISIONS : classified_as
+    SOURCE_PRODUCTS ||--o| REVIEW_CASES : reviewed_in
+    STERBRUST_PRODUCTS o|--o{ REVIEW_CASES : proposed
+    APP_USERS o|--o{ REVIEW_CASES : assigned
+    REVIEW_CASES ||--o{ REVIEW_DECISIONS : decided_by
+    REVIEW_DECISIONS o|--o{ REVIEW_DECISIONS : previous
+    APP_USERS ||--o{ REVIEW_DECISIONS : made
+    STERBRUST_PRODUCTS o|--o{ REVIEW_DECISIONS : targets
+    REVIEW_CASES ||--o{ CANDIDATE_REJECTIONS : records
+    STERBRUST_PRODUCTS ||--o{ CANDIDATE_REJECTIONS : rejected
+    APP_USERS o|--o{ AUDIT_EVENTS : acts
+    APP_ACCESS_PROFILES o|--o{ APP_USERS : grants
+    SUPPLIERS ||--o{ DATA_QUALITY_SNAPSHOTS : measured
+    SUPPLIERS ||--o{ DIAGNOSTIC_EVIDENCE_SNAPSHOTS : diagnosed
+    SOURCE_PRODUCTS ||--o| MISSING_OBSERVATIONS : missing_state
+    SOURCE_PRODUCTS ||--o{ FIELD_OBSERVATIONS : observed
+    SOURCE_PRODUCTS ||--o{ REPARSE_PREVIEWS : previewed
+    SUPPLIERS o|--o{ BUSINESS_RULES : scopes
+    CANONICAL_PROPERTIES ||--o{ SUPPLIER_PROPERTY_MAPPINGS : mapped_from
+    SUPPLIERS ||--o{ SUPPLIER_PROPERTY_MAPPINGS : owns
+    CANONICAL_PROPERTIES ||--o{ STERBRUST_PROPERTY_MAPPINGS : mapped_to
+    CATEGORY_FILTER_PROFILES ||--o{ CATEGORY_FILTER_PROFILE_PROPERTIES : lists
+    CANONICAL_PROPERTIES ||--o{ CATEGORY_FILTER_PROFILE_PROPERTIES : used_in
+    SOURCE_PRODUCTS ||--o{ SUPPLIER_HTTP_CAPTURES : captured
+    SUPPLIER_HTTP_CAPTURES ||--o{ OFFER_COMMERCIAL_OBSERVATIONS : yields
+    OFFERS ||--o{ OFFER_COMMERCIAL_OBSERVATIONS : priced
+```
+
+Not shown: `created_by`/`updated_by` links to `APP_USERS` on the 014 tables,
+optional `crawl_run_id` links on snapshots and observations, and the
+standalone tables `login_failures` and `component_heartbeats` (017).
+
+`crawl_jobs` holds both scheduled and manual collection jobs; a partial unique
+index allows one `queued`/`running` job per supplier. `review_cases` has at most
+one row per source product. The commercial evidence tables (015) use RESTRICT
+foreign keys and composite `(id, supplier_id)` / `(id, source_product_id)`
+references, so a capture or observation cannot belong to another supplier or
+product, and deleting a product with evidence fails.
+
+## Content Studio (020)
+
+```mermaid
+erDiagram
+    PROJECTS ||--o{ REVISIONS : versions
+    PROJECTS ||--o{ MEDIA : holds
+    PROJECTS ||--o{ COMPOSITION_RUNS : composes
+    PROJECTS ||--o{ VK_INTENTS : publishes
+    VK_INTENTS ||--o{ VK_STEPS : steps
+    PROJECTS ||--o{ PROJECT_ACCESS : shares
+    APP_USERS ||--o{ PROJECT_ACCESS : member
+    APP_USERS ||--o{ CS_AUDIT_EVENTS : acts
+```
+
+All tables are in schema `content_studio`; `APP_USERS` is `public.app_users`
+(one login for the panel and the studio). `CS_AUDIT_EVENTS` is
+`content_studio.audit_events`. Settings tables (`ai_settings`, `ai_gateway`,
+`vk_settings`), `schema_version` and `migration_receipts` have no foreign keys.
+A partial unique index allows one `dispatch_claim` step per VK intent.
+
+The `competitor` schema has no foreign keys to `public`; see
+POSTGRESQL_SCHEMA.md, "Schemas".

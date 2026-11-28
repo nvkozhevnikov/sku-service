@@ -1,3 +1,6 @@
+> **Historical checkpoint.** Moved from the root `INTEGRATION_STATUS.md` on 2026-11-28.
+> Current state: [../../CURRENT_STATE.md](../../CURRENT_STATE.md).
+
 # STERBRUST unified RC — 2026-10-19
 
 ## Automatic matching - CODE/OFFLINE VERIFIED, SQL approval pending - 2026-10-19
@@ -21,7 +24,7 @@ work; final supplement is documentation only. Linux3.12 remains BLOCKED:
 no independent runtime,only stopped docker-desktop. One disposable-VM procedure
 prepared; no Docker/service startup. No new critical code,so no GLM dispatch.
 Existing RC1_VI dump retained; STOP before develop.
-[Final conditions](docs/unified-rc/FINAL_ACCEPTANCE_CONDITIONS.md).
+[Final conditions](../unified-rc/FINAL_ACCEPTANCE_CONDITIONS.md).
 
 ## Latest: remaining release gates — offline bindings and churn containment
 
@@ -32,7 +35,7 @@ apply,DBcreation or dump rebuild. Existing RC1_VI30artifact seals retained.
 BLOCKED: actual Linux3.12 runtime unavailable (only stopped docker-desktop;
 Linux Engine pipe missing). Matching semantic adoption remains held; no fake
 AUTO acceptance. Live operation not verified by offline tests. Full RC remains
-NOT_ACCEPTED_FOR_DEVELOP. [Gate report](docs/unified-rc/RELEASE_GATES_2026-10-19.md).
+NOT_ACCEPTED_FOR_DEVELOP. [Gate report](../unified-rc/RELEASE_GATES_2026-10-19.md).
 
 Older entries below retain their snapshot-specific context.
 
@@ -46,7 +49,7 @@ Source-data blocker below is now historical; both mandatory namespaces included.
 New delivery release/DELIVERY_2026-10-19_RC1_VI; older delivery remains sealed.
 Existing links/IDs/manual authority/other sources unchanged; no matching applied.
 OwnRC stopped. Full release NOT_ACCEPTED_FOR_DEVELOP: matching churn/Linux/live
-runner gates remain. [Details](docs/unified-rc/VI_INCLUSION_2026-10-19.md).
+runner gates remain. [Details](../unified-rc/VI_INCLUSION_2026-10-19.md).
 
 The earlier partial-RC record below describes the previous sealed snapshot.
 
