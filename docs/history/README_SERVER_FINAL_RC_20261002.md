@@ -1,3 +1,9 @@
+> **Historical, do not follow.** Moved from the root `README_SERVER.md` on 2026-11-28.
+> It describes the FINAL RC 2026-10-02 topology (`docker-compose.server.yml`
+> with its own PostgreSQL). The current server topology is
+> [../unified-rc/RELEASE_20261116.md](../unified-rc/RELEASE_20261116.md).
+> See the warning in [../../README_SERVER.md](../../README_SERVER.md).
+
 # Universal Supplier FINAL RC server handoff
 
 Code delivery: develop at fixed SHA in docs/DEVELOPER_HANDOFF.md. Database,

@@ -1,3 +1,7 @@
+> **Historical journal.** Moved from the root `CURRENT_STATE.md` on 2026-11-28.
+> Entries are dated checkpoints and are not the current state.
+> Current state: [../../CURRENT_STATE.md](../../CURRENT_STATE.md).
+
 # Current unified feature state — 2026-10-30 (Intervesp 5 s preparation)
 
 ## 16Nov — all11 matching correction, proposals only
@@ -10,7 +14,7 @@ LIVE-VERIFIED LOCAL:1282links/1226uniqueIDs, current stored buckets6090REVIEW/
 1080CONFLICT/10503NEW+4inactiveunprocessed sum18959. Registry59427dated1Sep;
 current website completeness/NEW absence not proven, HTTP0. Existing484link audit
 flags remain visible, mappings/history preserved. SQL/news/XML/LKG before/after
-hashes verified. Canonical [implementation and boundary](docs/unified-rc/ALL11_MATCHING_COVERAGE.md);
+hashes verified. Canonical [implementation and boundary](../unified-rc/ALL11_MATCHING_COVERAGE.md);
 workspace reports/MATCHING_ALL11_20261116 contains accepted CSV/Excel/manifest.
 DONE/APPLIED CODE ONLY, VERIFIED OFFLINE; DB/matchingapply/import/deployment NOT_APPLIED.
 
@@ -25,7 +29,7 @@ fabricated. DONE/APPLIED LOCAL publisher/route fix retains48/206 when current0/0
 history117/48/206 and per-record reasons available in loopback panel58161.
 NO_UNEXPLAINED_DATA_OR_EXPORT_REGRESSION protects saved identities and previous XML.
 PrimarySQLwrites/sourceHTTP/matchingapply0; production/scheduler unchanged.
-[Canonical continuity details](docs/unified-rc/XML_CONTINUITY.md), final QA/Git/package
+[Canonical continuity details](../unified-rc/XML_CONTINUITY.md), final QA/Git/package
 receipt in workspace reports/XML_CONTINUITY_20261116. Previous canary grant consumed;
 no new LIVE authorized. Prior entries below are dated historical checkpoints.
 
