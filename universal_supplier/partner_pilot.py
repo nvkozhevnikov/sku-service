@@ -2,15 +2,16 @@
 import hashlib,json,os
 from pathlib import Path
 from urllib.parse import urlsplit
+from .pinned import HISTORICAL_PGDATA,HISTORICAL_SYSTEM_IDENTIFIER,TARGET_ADDRESS
 
-DATABASE=('127.0.0.1',55461,'rc_verify_vi_20261019')
-SYSTEM='7698346631476390904'
+DATABASE=TARGET_ADDRESS
+SYSTEM=HISTORICAL_SYSTEM_IDENTIFIER
 RATE_PROFILES={'conservative':(1,2.0),'compare_2':(2,1.0),'compare_4':(4,0.5),'compare_4_fast':(4,0.2)}
 def rate_profile(name):
     if name not in RATE_PROFILES:raise ValueError('UNKNOWN_PILOT_RATE_PROFILE')
     workers,interval=RATE_PROFILES[name]
     return {'max_concurrency':workers,'min_request_interval_seconds':interval,'max_attempts':1,'request_timeout_seconds':20.0,'max_run_duration_seconds':300.0}
-PGDATA=Path('C:/Users/man503/.codex/visualizations/2026/10/19/01a153ff-dc7c-77b3-a6be-d05f81a86e5c/rc-pg-20261019')
+PGDATA=Path(HISTORICAL_PGDATA)
 from .deployment_contract import server_contract
 _server = server_contract()
 if _server:

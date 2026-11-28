@@ -16,6 +16,8 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from jinja2 import ChoiceLoader, FileSystemLoader
 
+from universal_supplier.pinned import TARGET_DATABASE, TARGET_HOST, TARGET_PORT
+
 ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT.parent
 FEATURE = WORK / 'sku-service-unified-rc-20261019'
@@ -25,9 +27,9 @@ SOURCES = ('partner_st', 'optimum', 'beka_mak', 'beka_mak_tr', 'intervesp',
            'vekprom', 'kami', 'ltt_msk', 'ltt_sib', 'ltt_yug', 'uss_stanko')
 REASONS = {
     'LIVE11_TARGET_NOT_CONNECTED_OR_IDENTITY_UNVERIFIED':
-        'Target 55461 не подключён или его идентичность не подтверждена. Штатно запустить именно существующий target; 55449 не подставлять.',
+        f'Target {TARGET_PORT} не подключён или его идентичность не подтверждена. Штатно запустить именно существующий target; 55449 не подставлять.',
     'BATCH_ROLE_PREREQUISITE_UNRESOLVED':
-        'LIVE11 требует rc_runtime без SUPERUSER на exact target55461. Bootstrap rc_owner не принимается; identity и разрешения проверяются backend.',
+        f'LIVE11 требует rc_runtime без SUPERUSER на exact target{TARGET_PORT}. Bootstrap rc_owner не принимается; identity и разрешения проверяются backend.',
     'LIVE11_EXPLICIT_APPROVAL_AND_SETUP_REQUIRED':
         'Нужны точное approval пакета, разрешённые enabled11 и host policies. Панель ничего не включает.',
     'BATCH_DISABLED_REQUIRES_EXPLICIT_ENABLE_RESTORE':
@@ -35,8 +37,8 @@ REASONS = {
     'BATCH_HOST_POLICY_REQUIRES_EXPLICIT_ACTIVATION':
         'Host policy отличается от матрицы. Нужна отдельно разрешённая активация точного профиля.',
     'BATCH_NOT_FOUND': 'Пакет с таким ID не найден в целевой базе.',
-    'LIVE11_TARGET_CONNECTION_FAILED': 'Нет подключения к exact target 127.0.0.1:55461 / rc_verify_vi_20261019. Проверьте запуск именно существующего target; 55449 не подставляется.',
-    'LIVE11_TARGET_AUTH_FAILED': 'Target55461 отклонил авторизацию. Нужен существующий разрешённый runtime; новые роли или обход пароля не выполняются.',
+    'LIVE11_TARGET_CONNECTION_FAILED': f'Нет подключения к exact target {TARGET_HOST}:{TARGET_PORT} / {TARGET_DATABASE}. Проверьте запуск именно существующего target; 55449 не подставляется.',
+    'LIVE11_TARGET_AUTH_FAILED': f'Target{TARGET_PORT} отклонил авторизацию. Нужен существующий разрешённый runtime; новые роли или обход пароля не выполняются.',
     'LIVE11_TARGET_SCHEMA_UNVERIFIED': 'Target доступен, но SELECT-проверка схемы/данных не прошла. Writer не запускался.',
     'SOURCE_EXPLICIT_SCOPE_REQUIRED': 'Введите общий cap и откройте read-only preview. Scope не берётся из legacy или исторического ID.',
     'SOURCE_PREVIEW_READY': 'Scope проверен существующим backend. Запуск требует отдельной разрешённой write-session и подтверждения digest.',
@@ -46,8 +48,8 @@ REASONS = {
     'RESUME_SELECT_EXISTING_PARENT': 'Выберите существующий terminal job этого namespace. Новый REFRESH не является RESUME.',
     'UNCERTAIN_OR_FAILED_RESUME': 'Безопасный RESUME не подтверждён: UNCERTAIN/ошибка или отсутствие checkpoint. Автоматического повтора нет.',
     'SOURCE_RESUME_VERIFIED': 'Checkpoint и SQL reconciliation проверены existing backend; scope исходного job сохраняется.',
-    'SOURCE_JOB_STATUS': 'Режим наблюдения за существующим job в target55461. Новый scope или запуск не создаётся.',
-    'SOURCE_JOB_NOT_FOUND': 'Job с таким ID не найден у выбранного namespace в target55461.',
+    'SOURCE_JOB_STATUS': f'Режим наблюдения за существующим job в target{TARGET_PORT}. Новый scope или запуск не создаётся.',
+    'SOURCE_JOB_NOT_FOUND': f'Job с таким ID не найден у выбранного namespace в target{TARGET_PORT}.',
 }
 
 
@@ -60,7 +62,7 @@ class CabinetService:
 
     @property
     def write_enabled(self):
-        return os.environ.get('STERBRUST_CABINET_LIVE11_WRITE_CONFIRM') == 'rc_verify_vi_20261019'
+        return os.environ.get('STERBRUST_CABINET_LIVE11_WRITE_CONFIRM') == TARGET_DATABASE
 
     def command(self, action, values):
         if not self.write_enabled or action not in {'enqueue', 'stop', 'resume', 'confirm-beka',

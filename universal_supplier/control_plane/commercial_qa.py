@@ -21,6 +21,7 @@ from universal_supplier.postgres import PostgresConfig, PostgresRepository
 from universal_supplier.full_supplier_collection import (
     FullManifest, PublicPacer, discover_full_manifest, run_full_collection, verify_qa_identity,
 )
+from universal_supplier.pinned import STAGE4_PG_VERSION, STAGE4_SYSTEM_ID
 from .stage4_qa_store import STAGE4_DATABASE, STAGE4_HOST, STAGE4_PORT, STAGE4_ROLE
 
 
@@ -477,8 +478,8 @@ class CommercialQaService:
                 )
                 database, role, in_recovery, version, host, port, system_id = cursor.fetchone()
                 if self.server_target is None:
-                    expected = (STAGE4_DATABASE, STAGE4_ROLE, False, "17.11", STAGE4_HOST,
-                                STAGE4_PORT, 7689025282387590508)
+                    expected = (STAGE4_DATABASE, STAGE4_ROLE, False, STAGE4_PG_VERSION, STAGE4_HOST,
+                                STAGE4_PORT, STAGE4_SYSTEM_ID)
                     actual = (database, role, in_recovery, version, host, port, system_id)
                 else:
                     expected = (self.server_target.dbname, self.server_target.user, False,

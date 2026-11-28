@@ -15,6 +15,7 @@ from uuid import UUID
 from .source_resume import digest
 from .source_canary import build_preview, validate_config, validate_connection, TARGET, same_database
 from .source_jobs import FROZEN_LIVE11_SOURCES
+from universal_supplier.pinned import LIVE11_SOURCE_COUNT
 from .queue import normalized_domain
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,7 +48,7 @@ def matrix_rows():
     if hashlib.sha256(raw).hexdigest() != MATRIX_SHA:
         raise ValueError('BATCH_MATRIX_CHANGED_REQUIRES_APPROVAL')
     rows = list(csv.DictReader(raw.decode('utf-8-sig').splitlines()))
-    if len(rows) != 11 or {r['SOURCE'] for r in rows} != set(FROZEN_LIVE11_SOURCES):
+    if len(rows) != LIVE11_SOURCE_COUNT or {r['SOURCE'] for r in rows} != set(FROZEN_LIVE11_SOURCES):
         raise ValueError('BATCH_EXPECTS_EXACT_ELEVEN')
     return rows
 

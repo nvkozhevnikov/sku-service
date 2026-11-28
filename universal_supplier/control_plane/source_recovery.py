@@ -15,6 +15,7 @@ from functools import lru_cache
 from io import BytesIO
 
 from .source_resume import digest
+from universal_supplier.pinned import ORIGINAL_MAPPING_COUNT
 
 ENV = 'STERBRUST_LIVE11_RECOVERY'
 ENGINE_CHANGES = {
@@ -336,7 +337,7 @@ def validate_saved(value, data, checkpoint, input_value):
     require(verified['mappings1282_exact'] and verified['protected_table_hashes_exact'] and
             verified['checkpoint_unchanged'] and final['native_checkpoint_sql_reconciliation_pass'] and
             final['manual_decisions_rejections_and_mapping_hashes_exact'], 'RECOVERY_VERIFICATION_MISSING')
-    require(len(data['BEFORE.json']['mappings']) == 1282 and
+    require(len(data['BEFORE.json']['mappings']) == ORIGINAL_MAPPING_COUNT and
             data['BEFORE.json']['mappings'] == verified['after']['mappings'], 'RECOVERY_MAPPINGS_CHANGED')
     return result
 
@@ -414,7 +415,7 @@ def validate_discovery_saved(item, receipt, verified, before, cp, node, original
             sum(verified['buckets'].values())==104 and verified['buckets'].get('NOT_PROCESSED',0)==0,
             'RECOVERY_MATCHING_NOT_PROVEN')
     require(verified['mappings1282_exact'] and verified['protected_tables_exact'] and verified['checkpoint_unchanged'] and
-            verified['http']==verified['ingest']==0 and len(before['state']['mappings'])==1282 and
+            verified['http']==verified['ingest']==0 and len(before['state']['mappings'])==ORIGINAL_MAPPING_COUNT and
             before['state']['mappings']==verified['after']['mappings'] and
             len(verified['current_matches'])==len({r[0] for r in verified['current_matches']})==104,
             'RECOVERY_VERIFICATION_MISSING')
@@ -807,7 +808,7 @@ def validate_post_stop(cursor,snapshot,parent_id,config,lock_parent,value,sha):
         cursor.execute(f'''SELECT count(*),md5(coalesce(string_agg(md5(to_jsonb(t)::text),''
             ORDER BY md5(to_jsonb(t)::text) COLLATE "C"),'')) FROM {table} t''')
         require(normal(cursor.fetchone())==expected,'RECOVERY_MANUAL_DECISIONS_CHANGED')
-    mappings=value['post_stop']['mappings1282'];require(len(mappings)==1282,'RECOVERY_MAPPINGS_CHANGED')
+    mappings=value['post_stop']['mappings1282'];require(len(mappings)==ORIGINAL_MAPPING_COUNT,'RECOVERY_MAPPINGS_CHANGED')
     cursor.execute('''SELECT sp.id,s.code,sp.external_id,sp.catalog_product_id,sb.sterbrust_product_id
         FROM source_products sp JOIN suppliers s ON s.id=sp.supplier_id
         LEFT JOIN sterbrust_products sb ON sb.catalog_product_id=sp.catalog_product_id
@@ -887,7 +888,7 @@ def continuation_rule(value,scope):
             'RECOVERY_CONTINUATION_NOT_APPROVED')
     require(set(plan.get('phases',{}))==set(value['scope_hashes']) and len(plan['phases'])==22 and
             set(plan.get('manual_hashes',{}))=={'review_decisions','candidate_rejections'} and
-            len(plan.get('mappings1282',[]))==1282,'RECOVERY_CONTINUATION_PROOF_INCOMPLETE')
+            len(plan.get('mappings1282',[]))==ORIGINAL_MAPPING_COUNT,'RECOVERY_CONTINUATION_PROOF_INCOMPLETE')
     rule=plan.get('phases',{}).get(scope)
     require(rule and scope in value['scope_hashes'] and type(rule.get('max_attempt')) is int and
             1<=rule['max_attempt']<=12,'RECOVERY_CONTINUATION_BOUND')
@@ -1185,7 +1186,7 @@ def continuation_invariants(cursor,value,config):
         cursor.execute(f'''SELECT count(*),md5(coalesce(string_agg(md5(to_jsonb(t)::text),''
             ORDER BY md5(to_jsonb(t)::text) COLLATE "C"),'')) FROM {table} t''')
         require(normal(cursor.fetchone())==expected,'RECOVERY_MANUAL_DECISIONS_CHANGED')
-    mappings=value['continuation']['mappings1282'];require(len(mappings)==1282,'RECOVERY_MAPPINGS_CHANGED')
+    mappings=value['continuation']['mappings1282'];require(len(mappings)==ORIGINAL_MAPPING_COUNT,'RECOVERY_MAPPINGS_CHANGED')
     cursor.execute('''SELECT sp.id,s.code,sp.external_id,sp.catalog_product_id,sb.sterbrust_product_id
         FROM source_products sp JOIN suppliers s ON s.id=sp.supplier_id
         LEFT JOIN sterbrust_products sb ON sb.catalog_product_id=sp.catalog_product_id
