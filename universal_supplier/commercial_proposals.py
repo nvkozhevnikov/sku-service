@@ -17,6 +17,9 @@ import xml.etree.ElementTree as ET
 
 from universal_supplier.full_supplier_collection import FullManifest
 from universal_supplier.matching_service import load_registry_from_csv
+from universal_supplier.pinned import (
+    STAGE4_DATABASE, STAGE4_HOST, STAGE4_PG_VERSION, STAGE4_PORT, STAGE4_ROLE, STAGE4_SYSTEM_ID,
+)
 from universal_supplier.proposal_export import build_proposal_tables, capture_review_rows
 from universal_supplier.proposed_matching import classify_persisted_sources
 from universal_supplier.stage6e import spreadsheet_safe_text, strip_xml_illegal
@@ -48,10 +51,9 @@ def read_qa_rows(config=None, *, expected_system_identifier: int | None = None) 
     import psycopg
 
     if config is None:
-        kwargs = {"host": "127.0.0.1", "port": 55447, "dbname": "stage4_commercial_qa",
-                  "user": "stage4_runtime", "sslmode": "disable"}
-        expected = ("stage4_commercial_qa", "stage4_runtime", "17.11", False,
-                    7689025282387590508)
+        kwargs = {"host": STAGE4_HOST, "port": STAGE4_PORT, "dbname": STAGE4_DATABASE,
+                  "user": STAGE4_ROLE, "sslmode": "disable"}
+        expected = (STAGE4_DATABASE, STAGE4_ROLE, STAGE4_PG_VERSION, False, STAGE4_SYSTEM_ID)
     else:
         if expected_system_identifier is None:
             raise ValueError("server read requires pinned system identifier")

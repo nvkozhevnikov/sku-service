@@ -10,6 +10,7 @@ from uuid import UUID
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from universal_supplier.control_plane import source_batch, source_canary
 from universal_supplier.control_plane.queue import PostgresJobQueue
+from universal_supplier.pinned import TARGET_ADDRESS, TARGET_DATABASE, TARGET_RUNTIME_ROLE
 from universal_supplier.postgres import PostgresConfig
 
 
@@ -23,14 +24,14 @@ def target_config():
     if path.exists():
         value = json.loads(path.read_text(encoding='utf-8'))
         if (value.get('host'), value.get('port'), value.get('database'), value.get('role')) != (
-                '127.0.0.1', 55461, 'rc_verify_vi_20261019', 'rc_runtime'):
+                *TARGET_ADDRESS, TARGET_RUNTIME_ROLE):
             raise PermissionError('LIVE11_RUNTIME_CREDENTIAL_TARGET_MISMATCH')
         password = value['password']
-    return PostgresConfig('127.0.0.1', 55461, 'rc_verify_vi_20261019', 'rc_runtime', password, 'disable')
+    return PostgresConfig(*TARGET_ADDRESS, TARGET_RUNTIME_ROLE, password, 'disable')
 
 
 def require_write_session():
-    if os.environ.get('STERBRUST_CABINET_LIVE11_WRITE_CONFIRM') != 'rc_verify_vi_20261019':
+    if os.environ.get('STERBRUST_CABINET_LIVE11_WRITE_CONFIRM') != TARGET_DATABASE:
         raise PermissionError('LIVE11_WRITE_SESSION_NOT_APPROVED')
 
 
@@ -76,7 +77,7 @@ def source_readiness(queue):
         for flag in ('STERBRUST_SOURCE_RUNTIME_ENABLED', 'STERBRUST_ALLOW_SUPPLIER_HTTP', 'STERBRUST_ALLOW_SOURCE_WRITES'):
             if os.environ.get(flag) != 'YES':
                 blockers.append(flag + '_NOT_ENABLED')
-        if os.environ.get('STERBRUST_CABINET_LIVE11_WRITE_CONFIRM') != 'rc_verify_vi_20261019':
+        if os.environ.get('STERBRUST_CABINET_LIVE11_WRITE_CONFIRM') != TARGET_DATABASE:
             blockers.append('LIVE11_WRITE_SESSION_NOT_APPROVED')
         result.append({'code': code, 'enabled': source[3] if source else None,
                        'blockers': blockers, 'setup_ready': not blockers,

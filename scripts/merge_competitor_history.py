@@ -6,10 +6,12 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from universal_supplier.pinned import HISTORICAL_SYSTEM_IDENTIFIER,TARGET_DATABASE,TARGET_HOST,TARGET_PORT
 TABLES=['competitor_sources','competitor_runs','competitor_pages','competitor_page_versions','competitor_campaign_items','competitor_observations','competitor_ai_analysis','competitor_source_surfaces','competitor_historical_seeds','competitor_meta']
 MUTABLE={'competitor_pages':{'published_at','last_seen_at','current_content_hash'},'competitor_source_surfaces':{'status','fetch_status','reason','observed_at','raw_capture_ref','details'}}
-TARGETS={'ci_restore_target_20261028','rc_verify_vi_20261019'}
-def connect(db):return psycopg.connect(host='127.0.0.1',port=55461,dbname=db,user='rc_owner',connect_timeout=5,row_factory=dict_row)
+TARGETS={'ci_restore_target_20261028',TARGET_DATABASE}
+def connect(db):return psycopg.connect(host=TARGET_HOST,port=TARGET_PORT,dbname=db,user='rc_owner',connect_timeout=5,row_factory=dict_row)
 def key(table,r):return (r['source_id'],r['seed_id']) if table=='competitor_historical_seeds' else (r['id'],) if 'id' in r else (r['singleton'],)
 def merge(database,output,apply=False):
  if database not in TARGETS:raise ValueError('TARGET_NOT_ALLOWED')
@@ -17,7 +19,7 @@ def merge(database,output,apply=False):
   source.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
   target.execute('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
   target.execute("SET LOCAL lock_timeout='5s'")
-  assert target.execute('select system_identifier::text s from pg_control_system()').fetchone()['s']=='7698346631476390904'
+  assert target.execute('select system_identifier::text s from pg_control_system()').fetchone()['s']==HISTORICAL_SYSTEM_IDENTIFIER
   assert not target.execute("select id from public.crawl_jobs where status in ('queued','running')").fetchall()
   assert not target.execute("select id from competitor.competitor_runs where status='RUNNING'").fetchall()
   plan={};data={}

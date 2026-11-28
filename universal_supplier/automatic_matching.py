@@ -14,6 +14,7 @@ from functools import lru_cache
 from sterbrust_matching.matching import match_product
 from sterbrust_matching.product_identity import classify_model_role, REFERENCE_MODEL
 from .matching_service import RegistryContext, _candidate, _source, match_cards, nonidentifying_model
+from .pinned import TARGET_HOST, TARGET_PORT, UNIFIED_RC_DATABASE
 
 POLICY_VERSION = "automatic-f01-f03-preserve-v1"
 BUCKETS = ("AUTO", "REVIEW", "CONFLICT", "NEW", "NOT_PROCESSED")
@@ -181,7 +182,7 @@ def summarize(plans):
 def runtime_matching_policy(config=None):
     """RC initial writes require a separately approved operator launch, not a UI bypass."""
     import os
-    pinned_rc = config is not None and config.host == "127.0.0.1" and config.port == 55461 and config.dbname == "sterbrust_unified_rc_20261019"
+    pinned_rc = config is not None and config.host == TARGET_HOST and config.port == TARGET_PORT and config.dbname == UNIFIED_RC_DATABASE
     rc = pinned_rc or os.environ.get("STERBRUST_UNIFIED_RC") == "YES"
     apply = not rc or os.environ.get("STERBRUST_RC_MATCHING_APPLY_APPROVED") == "YES"
     return {"policy_version": POLICY_VERSION, "automatic_matching": True,

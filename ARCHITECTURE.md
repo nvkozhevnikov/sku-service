@@ -36,6 +36,9 @@ ACCEPTANCE_MATRIX.md, gate definitions in QUALITY_GATES.md.
   started by pg_ctl, no service): see RUNBOOK.md. Writer role `rc_runtime`
   plus separate per-surface roles (`app_supplier`, `app_dispatch`,
   `competitor_runtime`); connections re-verify identity/role on every connect.
+  All pinned identities (this target, the unified RC and Stage 4 QA
+  databases) and baseline counts (1282 mappings, LIVE11 sources) are
+  defined once in `universal_supplier/pinned.py`.
 - **Control plane** (`universal_supplier/control_plane/`): FastAPI panel
   (`web.py`), Postgres job queue (`queue.py`), Scheduler (`scheduler.py`),
   Orchestrator (`orchestrator.py`), bounded automation sessions

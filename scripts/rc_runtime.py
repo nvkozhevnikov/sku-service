@@ -7,12 +7,13 @@ from pathlib import Path
 import json,os,sys,secrets
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
+from universal_supplier.pinned import TARGET_PORT,UNIFIED_RC_DATABASE
 os.environ['STERBRUST_UNIFIED_RC']='YES'
 os.environ['CONTROL_PLANE_SKIP_DEFAULT_APP']='YES'
 # Legacy frozen-dispatch helpers are explicit; importing the permanent UI must
 # not import the Windows-only database preparation script on a Linux server.
-TARGET='sterbrust_unified_rc_20261019'
-PORT=55461
+TARGET=UNIFIED_RC_DATABASE
+PORT=TARGET_PORT
 OUT=ROOT/'reports/integration'
 def connect(*args,**kwargs):
     from rc_prepare_database import connect as legacy_connect

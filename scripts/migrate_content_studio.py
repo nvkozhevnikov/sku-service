@@ -4,6 +4,7 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import psycopg
 from content_studio.migration import read_source,import_snapshot,digest
+from universal_supplier.pinned import TARGET_DATABASE
 
 
 def main():
@@ -25,7 +26,7 @@ def main():
           'owners':owners,'legacy_admin_only':args.legacy_admin_only,'data':str(args.data.resolve()),'apply_schema':args.apply_schema}
     plan_hash=digest(plan)
     if kwargs['dbname']!=args.expected_database:raise ValueError('TARGET_DATABASE_CONFIG_MISMATCH')
-    primary=kwargs['dbname']=='rc_verify_vi_20261019'
+    primary=kwargs['dbname']==TARGET_DATABASE
     if not primary and not kwargs['dbname'].startswith('studio_integration_qa_'):raise ValueError('ONLY_EXPLICIT_ISOLATED_QA_OR_PRIMARY_TARGET_ALLOWED')
     if args.apply and (args.confirm_plan_sha256!=plan_hash or primary and not args.allow_primary):raise ValueError('EXACT_PLAN_APPROVAL_REQUIRED')
     with psycopg.connect(**kwargs,autocommit=True,options='-c statement_timeout=180000 -c lock_timeout=10000') as c:

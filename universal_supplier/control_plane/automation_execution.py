@@ -5,6 +5,7 @@ import hashlib,json,os,shutil,subprocess,threading,time
 from pathlib import Path
 from .supplier_automation import digest,settings_for,rate_for
 from .source_jobs import FROZEN_LIVE11_SOURCES
+from universal_supplier.pinned import ORIGINAL_MAPPING_COUNT
 
 ACTIVE=None
 ROOT=Path(__file__).resolve().parents[2]
@@ -36,7 +37,7 @@ def load(path,sha,confirm=None,*,for_execution=False):
     start=datetime.fromisoformat(value['not_before']);end=datetime.fromisoformat(value['execution_until'])
     require(start.tzinfo is not None and end.tzinfo is not None and 0<(end-start).total_seconds()<=86400,
             'AUTOMATION_WINDOW_INVALID')
-    require(len(value['mappings1282'])==1282 and len({r[0] for r in value['mappings1282']})==1282,'AUTOMATION_MAPPING_BASELINE_REQUIRED')
+    require(len(value['mappings1282'])==ORIGINAL_MAPPING_COUNT and len({r[0] for r in value['mappings1282']})==ORIGINAL_MAPPING_COUNT,'AUTOMATION_MAPPING_BASELINE_REQUIRED')
     from .commercial_refresh import is_refresh,validate
     if is_refresh(value):validate(value)
     else:require(value.get('purpose') is None,'AUTOMATION_PURPOSE_UNKNOWN')

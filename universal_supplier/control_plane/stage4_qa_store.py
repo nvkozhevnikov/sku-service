@@ -15,18 +15,16 @@ from .sql_text import like_contains
 from .store import PostgresControlPlaneStore, ProductFilters
 
 
-STAGE4_HOST = "127.0.0.1"
-STAGE4_PORT = 55447
-STAGE4_DATABASE = "stage4_commercial_qa"
-STAGE4_ROLE = "stage4_runtime"
-STAGE4_SYSTEM_ID = 7689025282387590508
+from universal_supplier.pinned import (  # noqa: F401 - public names of this module
+    STAGE4_DATABASE, STAGE4_HOST, STAGE4_PORT, STAGE4_ROLE, STAGE4_SYSTEM_ID,
+)
 
 
 class ReadOnlyStage4QaStore(PostgresControlPlaneStore):
     """Expose only the approved QA snapshot; all SQL transactions are read-only."""
 
     read_only = True
-    source_label = "Изолированная QA PostgreSQL: stage4_commercial_qa / 127.0.0.1:55447"
+    source_label = f"Изолированная QA PostgreSQL: {STAGE4_DATABASE} / {STAGE4_HOST}:{STAGE4_PORT}"
 
     def _connect(self):
         import psycopg

@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import re
 
+from .pinned import TARGET_DATABASE, TARGET_HOST, TARGET_PG_VERSION, TARGET_PORT
+
 
 def server_contract():
     path = os.environ.get("STERBRUST_DEPLOYMENT_CONTRACT", "")
@@ -18,8 +20,8 @@ def server_contract():
         raise PermissionError("DEPLOYMENT_CONTRACT_HASH_MISMATCH")
     value = json.loads(body)
     if (value.get("format") != "sterbrust-deployment/v1"
-            or value.get("host") != "127.0.0.1" or type(value.get("port")) is not int or value["port"] != 55461
-            or value.get("database") != "rc_verify_vi_20261019" or value.get("version") != "17.11"
+            or value.get("host") != TARGET_HOST or type(value.get("port")) is not int or value["port"] != TARGET_PORT
+            or value.get("database") != TARGET_DATABASE or value.get("version") != TARGET_PG_VERSION
             or not re.fullmatch(r"[0-9]{15,20}", str(value.get("system_identifier", "")))
             or not isinstance(value.get("pgdata"), str) or not Path(value["pgdata"]).is_absolute()):
         raise PermissionError("DEPLOYMENT_CONTRACT_INVALID")

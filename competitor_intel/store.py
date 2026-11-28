@@ -9,6 +9,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from universal_supplier.pinned import TARGET_DATABASE, TARGET_HOST, TARGET_PORT, UNIFIED_RC_DATABASE
 from . import EXTRACTOR_VERSION
 from .model import SOURCES
 
@@ -52,14 +53,14 @@ class Store:
 
     def _connect_unified(self, dsn, cfg):
         """Explicit RC identity, schema and grants; dedicated legacy guard remains."""
-        expected = {'dbname':'sterbrust_unified_rc_20261019', 'host':'127.0.0.1',
-                    'port':'55461', 'user':'app_competitor'}
+        expected = {'dbname':UNIFIED_RC_DATABASE, 'host':TARGET_HOST,
+                    'port':str(TARGET_PORT), 'user':'app_competitor'}
         main = os.environ.get('STERBRUST_COMPETITOR_MAIN') == 'YES'
         server = server_identity() if main else None
         if server:
             expected = {k: server[k] for k in ('dbname', 'host', 'port', 'user')}
         elif main:
-            expected.update(dbname='rc_verify_vi_20261019', user='competitor_runtime')
+            expected.update(dbname=TARGET_DATABASE, user='competitor_runtime')
             if os.environ.get('STERBRUST_COMPETITOR_REHEARSAL') == 'YES':
                 expected['dbname']='ci_restore_target_20261028'
         elif os.environ.get('STERBRUST_UNIFIED_RC_RESTORE') == 'YES':

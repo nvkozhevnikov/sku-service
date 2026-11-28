@@ -16,6 +16,8 @@ import re
 import time
 from typing import Callable
 from urllib.parse import urlparse
+
+from universal_supplier.pinned import STAGE4_DATABASE, STAGE4_PG_VERSION, STAGE4_ROLE, STAGE4_SYSTEM_ID
 import xml.etree.ElementTree as ET
 
 from .adapters.bekamak import parse_bekamak_detail
@@ -264,7 +266,7 @@ def verify_qa_identity(repository: PostgresRepository) -> dict:
         identity = cursor.fetchone()
         cursor.execute("SELECT rolsuper,rolcreatedb,rolcreaterole FROM pg_roles WHERE rolname=current_user")
         privileges = cursor.fetchone()
-    expected = ("stage4_commercial_qa", "stage4_runtime", "17.11", False, 7689025282387590508)
+    expected = (STAGE4_DATABASE, STAGE4_ROLE, STAGE4_PG_VERSION, False, STAGE4_SYSTEM_ID)
     if identity != expected or privileges != (False, False, False):
         raise RuntimeError("QA database identity or runtime privileges changed")
     return {"database": identity[0], "role": identity[1], "version": identity[2],
