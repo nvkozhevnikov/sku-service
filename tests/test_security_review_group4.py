@@ -179,8 +179,8 @@ def test_session_cookie_secure_by_default(monkeypatch):
 
 
 def test_deployment_examples_do_not_use_the_removed_flag():
-    for name in (".env.example", ".env.server.example", "docker-compose.yml", "docker-compose.server.yml",
-                 "docker-compose.admin-preview.yml"):
+    for name in (".env.example", ".env.server.example", ".env.release.example", "docker-compose.yml",
+                 "docker-compose.server.yml", "docker-compose.admin-preview.yml"):
         text = (ROOT / name).read_text(encoding="utf-8")
         assert "HTTPS_ENABLED" not in text and "CONTROL_PLANE_INSECURE_HTTP" in text, name
     assert "CONTROL_PLANE_INSECURE_HTTP=NO" in (ROOT / ".env.server.example").read_text(encoding="utf-8")
