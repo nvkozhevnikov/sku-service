@@ -1,50 +1,48 @@
-# Unified RC architecture — 2026-10-30
+# Architecture map
 
-## All11 model discovery boundary — 16Nov
+One repository, one PostgreSQL, one panel. This file describes the system as
+it is now. Why it is built this way, and what changed when, lives in
+[ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md). Operational commands
+live in RUNBOOK.md, acceptance terms in ACCEPTANCE_MATRIX.md, gate definitions
+in QUALITY_GATES.md.
 
-REPOSITORY-VERIFIED: RegistryContext adds by_title_model to the existing CSV/SQL
-loaders. Strong article/model retrieval is unioned; missing model comparison can
-use a visible OWN_MODEL title projection without changing database/raw fields.
-Same F01/F03 match_product is the positive authority. Native automatic planner adds
-only a negative generic-model guard, retaining hard CONFLICT/manual ID protection.
-No second matching engine or schema, supplier namespace merge or new ingestion.
-[Scope and offline proof](docs/unified-rc/ALL11_MATCHING_COVERAGE.md).
+## Deployments
 
-16Nov native canary: a purpose-specific policy in existing commercial_refresh and
-automation_execution; same queue/Orchestrator/SourceBackend/receipts, no second engine.
-Native source updates transactionally preserve signed source PK/catalog link; matching
-stays dry-run. Details: docs/unified-rc/CANARY_EXECUTION.md. Studio integration boundary
-and exact storage/auth remainder are documented separately; no SQLite/SSO migration.
+- **Server, contract mode** (`compose.release.yml`, host networking, one image
+  `sterbrust-unified-release:local`):
+  - `web` runs `scripts/rc_runtime.py`: the panel on `127.0.0.1:58161`, served
+    to users through a reverse proxy with HTTPS.
+  - `competitor-worker` runs `rc_runtime.py --scheduled-competitors`.
+  - `supplier-worker` is the operator CLI `scripts/supplier_system.py`.
+  - Manual supplier collection runs as a child process of `web`
+    (`control_plane/manual_worker.py`); restarting `web` stops it.
+  - PostgreSQL 17.11 is a separate host service on `127.0.0.1:55461`, not a
+    compose service. A hash-pinned deployment contract
+    (`deployment_contract.py`, `deployment-contract.example.json`) supplies
+    the server's system identifier and PGDATA; host, port, database and
+    version stay fixed.
+  - Details and the release procedure: docs/unified-rc/RELEASE_20261116.md.
+- **Local historical cluster**: the original Windows cluster started by
+  `pg_ctl` (RUNBOOK.md §1). Without a deployment contract the code expects
+  its identity.
 
-2026-11-16 REPOSITORY-VERIFIED delta: migration019 extends existing app_users with
-access profiles and mandatory password change; application roles do not create SQL
-roles. Release Compose contains app/explicit workers only; PostgreSQL17.11 remains
-a separate host service55461. Confirmed hash-pinned deployment contract replaces
-machine-specific system ID/PGDATA only; host/port/database/version remain fixed.
-Content Studio is a separate SQLite/DPAPI application without a verified shared-auth
-contract; /applications is an honest integration boundary, not SSO. Details:
-docs/unified-rc/RELEASE_20261116.md. No production deployment performed.
+## Components
 
-One repository, one PostgreSQL, one panel. This file is the map; exact
-operational commands live in RUNBOOK.md, acceptance terms in
-ACCEPTANCE_MATRIX.md, gate definitions in QUALITY_GATES.md.
-
-## Runtime topology
-
-- **PostgreSQL**: `127.0.0.1:55461/rc_verify_vi_20261019`, PG 17.11,
-  system identifier 7698346631476390904. PGDATA (local Windows cluster,
-  started by pg_ctl, no service): see RUNBOOK.md. Writer role `rc_runtime`
-  plus separate per-surface roles (`app_supplier`, `app_dispatch`,
-  `competitor_runtime`); connections re-verify identity/role on every connect.
+- **PostgreSQL**: `127.0.0.1:55461/rc_verify_vi_20261019`, PG 17.11. Writer
+  role `rc_runtime` plus separate per-surface roles (`app_supplier`,
+  `app_dispatch`, `competitor_runtime`); connections re-verify identity/role on
+  every connect. Application accounts and access profiles live in `app_users`
+  (migration 019); they do not create SQL roles.
   All pinned identities (this target, the unified RC and Stage 4 QA
   databases) and baseline counts (1282 mappings, LIVE11 sources) are
   defined once in `universal_supplier/pinned.py`.
 - **Control plane** (`universal_supplier/control_plane/`): FastAPI panel
-  (`web.py`), Postgres job queue (`queue.py`), Scheduler (`scheduler.py`),
-  Orchestrator (`orchestrator.py`), bounded automation sessions
-  (`automation_execution.py`, `supplier_automation.py`).
+  (`web.py` + `routes/`), Postgres job queue (`queue.py`), Scheduler
+  (`scheduler.py`), Orchestrator (`orchestrator.py`), bounded automation
+  sessions (`automation_execution.py`, `supplier_automation.py`).
 - **Source runtime** (`source_runtime.py`): leased per-host execution of the
-  11 configured sources; REFRESH (frozen URL list) / DISCOVERY (node
+  12 runtime sources (`source_jobs.RUNTIME_SOURCES`: the frozen LIVE11 set
+  plus `ivstankomaster`); REFRESH (frozen URL list) / DISCOVERY (node
   traversal) / RESUME (receipt reconciliation before any new GET). Per-job
   durable checkpoints, manifests, immutable capture archive under
   `reports/source-runner-evidence/<source>/job-<id>/`.
@@ -55,11 +53,20 @@ ACCEPTANCE_MATRIX.md, gate definitions in QUALITY_GATES.md.
 - **Matching** (`sterbrust_matching/`, `automatic_matching.py`): F01/F03
   strict identity; AUTO only for proven exact identity, REVIEW for ambiguity,
   CONFLICT for proven contradiction, NEW staged separately. Existing mappings
-  (1282) are never silently retargeted.
+  (1282) are never silently retargeted. `matching_policy_v2.py` is the V2.1
+  policy used by dual previews and KAMI overlap; `matching_policy_v22.py` is an
+  experimental dry-run candidate that no runtime path imports.
 - **Exports** (`xml_export.py`, `supplier_neutral_xml.py`, `yml_feed.py`):
   local previews only, `import_allowed=false`; production import is manual.
 - **Competitor intel** (`competitor_intel/`): monitoring, news, articles,
   promotions; separate runner, same database, own rate/robots handling.
+- **Content Studio** (`content_studio/`): mounted natively at
+  `/content-studio` inside the panel with the panel session
+  (`control_plane/content_studio.py`, `content_studio/shared_auth.py`). With
+  `CONTENT_STUDIO_ENABLED=YES` it stores data in the `content_studio` schema of
+  the main PostgreSQL (migration 020, `postgres_store.py`); otherwise the route
+  explains that the migration is pending. `content_studio/storage.py` and
+  `migration.py` keep the legacy SQLite format for import only.
 - **Admin panel** (`control_plane/web.py`, `cabinet.py`): unified UI over
   supplier + competitor surfaces. `web.create_app` builds auth, middleware,
   login and the dashboard, then registers route groups from
@@ -67,6 +74,23 @@ ACCEPTANCE_MATRIX.md, gate definitions in QUALITY_GATES.md.
   scheduler, previews, settings, exports, parser_tools, users) in a fixed
   order through `register(app, ctx)`. Order matters: FastAPI matches the
   first registered path.
+
+## Package boundaries
+
+- Application packages (`universal_supplier`, `competitor_intel`,
+  `content_studio`, `sterbrust_matching`) never import `scripts/`;
+  scripts are thin CLI wrappers (tests/test_package_import_boundary.py).
+- Pinned identities and counts appear only in `universal_supplier/pinned.py`
+  (tests/test_pinned_constants.py).
+
+## Code identity
+
+`source_runtime.engine_fingerprint()` hashes every `*.py` under
+`universal_supplier/` and `sterbrust_matching/`. Approvals, saved manual jobs
+and continuations pin this fingerprint and the release revision (git HEAD or
+`.release-revision`). Any code change, including a pure refactor, therefore
+invalidates pending manual jobs and approvals: deploy only when no collection
+needs to continue.
 
 ## Rate limiting and robots — the exact chain
 
