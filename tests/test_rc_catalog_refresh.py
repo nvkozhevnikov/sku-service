@@ -1,23 +1,9 @@
-from copy import deepcopy
 import pytest
-from universal_supplier.catalog_refresh_evidence import commercial_evidence
 from universal_supplier.rc_catalog_refresh import rc_availability
 from universal_supplier.rc_catalog_refresh import apply_one
 
 def row(state='price_on_request',price=''):
     return {'price_state':state,'price_amount':price,'alias_evidence':{'hidden_price':'0'},'identity_conflict':False}
-def test_on_request_is_null_not_zero_and_input_unchanged():
-    original=row();old=deepcopy(original);result=commercial_evidence(original)
-    assert result['normalized_price'] is None and result['hidden_price_metadata']['value']=='0'
-    assert original==old
-def test_visible_price_primary_hidden_is_not_identity():
-    original=row('numeric','1250');original.update(identity_conflict=True)
-    result=commercial_evidence(original,hidden_price_only=True)
-    assert result['normalized_price']=='1250' and not result['identity_conflict']
-    assert result['commercial_metadata_conflict']
-def test_unverified_conflict_never_cleared():
-    original=row('numeric','1250');original['identity_conflict']=True
-    assert commercial_evidence(original)['identity_conflict']
 def test_availability_schema_bridge_keeps_raw_separate():
     assert rc_availability('on_request')=='preorder'
     assert rc_availability('in_stock')=='in_stock'
@@ -39,6 +25,3 @@ def test_rc_writer_rejects_unapproved_namespace_and_identity_conflict_before_sql
     for supplier,conflict in [('production',False),('optimum',True)]:
         with pytest.raises(ValueError):
             apply_one(None,{'supplier_code':supplier,'identity_conflict':conflict},commit='x',observed_at='x',evidence_ref='x')
-@pytest.mark.parametrize('state,amount',[('price_on_request','0'),('missing','5'),('numeric',''),('numeric','NaN'),('numeric','-3')])
-def test_bad_states_fail_closed(state,amount):
-    with pytest.raises(ValueError):commercial_evidence(row(state,amount))

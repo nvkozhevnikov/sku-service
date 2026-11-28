@@ -44,6 +44,11 @@ ARCHITECTURE_DECISIONS.md.
     and window re-authorization.
 - `universal_supplier/` root — adapters (11 sources), http_capture,
   matching integration, xml/yml exports, commercial persistence.
+  2026-11-28: 15 modules that no runtime path or remaining script imported
+  were removed (offline closures, evidence verifiers, two_new_readiness,
+  release_canary proposal draft, manufacturer_collection, etc.); restore one
+  from git history as described under `scripts/`. `matching_policy_v22.py` is
+  kept on purpose: experimental, not wired (see its module docstring).
 - `sterbrust_matching/` — identity/normalization library (F01/F03).
 - `competitor_intel/` — competitor monitoring/news/promotions runner.
 - `scripts/` — one-shot operator entry points:
