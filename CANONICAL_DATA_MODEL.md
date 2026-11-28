@@ -1,5 +1,9 @@
 # Canonical data model
 
+The four core layers below are unchanged since Stage 3A. Sections at the end
+describe the layers that migrations 012–023 added (checked 2026-11-28). Table
+level detail: POSTGRESQL_SCHEMA.md and ER_DIAGRAM.md.
+
 ## Model boundary
 
 The model separates four layers:
@@ -89,3 +93,67 @@ Identity columns are narrow and indexed; large raw payloads remain JSONB/text of
 An unchanged daily result updates `last_validated_at` on the current row. A new event row is created only when the decision, conflict state, material warning set, or manual mapping changes. Before inserting a changed event, the previous row is made non-current and linked through `previous_match_id` in the same transaction.
 
 Typed property normalization is lossless: raw values stay in the supplier and Sterbrust evidence, while comparison evidence records nullable Decimal numeric values, canonical units, normalized text, the applied rule, unit conversion, tolerance, importance, and classification. Generic policies classify identity evidence as `IDENTITY_CRITICAL`, `SUPPORTING`, or `NON_IDENTITY`; category-specific policy overlays are the extension point.
+
+## Layers added after Stage 3A (migrations 012–023)
+
+### Collection control
+
+`crawl_jobs` is the persistent queue for scheduled and manual collection. A
+job is intent; `crawl_runs` is work that actually started. One job per
+supplier can be `queued` or `running`. `supplier_schedules` keeps one schedule
+per supplier; all schedules start disabled.
+
+### Review and operator decisions
+
+`source_products.catalog_product_id` stays the current accepted mapping.
+`review_cases` (at most one per source product) is the operator queue.
+`review_decisions` is the append-only decision history with a link to the
+previous decision. `candidate_rejections` remembers rejected candidates by
+evidence fingerprint, so the same candidate does not return for the same
+evidence. A resolved case reopens only when identity-critical source fields
+change.
+
+### Commercial evidence
+
+`supplier_http_captures` stores what was fetched; `offer_commercial_observations`
+stores the price and availability extracted from one capture for one offer.
+Both are append-only: history cannot be updated or deleted, and their foreign
+keys are RESTRICT. `offers` keeps the current commercial state plus
+`price_type`, `price_raw` and `price_source` (migration 014). Observations never
+create catalog products or matches.
+
+### Properties, rules and data quality
+
+`canonical_properties` is the typed property registry. `supplier_property_mappings`
+and `sterbrust_property_mappings` map supplier and Sterbrust properties onto it;
+`category_filter_profiles` select properties per category.
+`field_update_policies` sets per field who may overwrite it (`SUPPLIER_ALLOWED`,
+`MANUAL_ONLY`, `STERBRUST_OWNED`, `REVIEW_REQUIRED`, `NEVER_OVERWRITE`);
+`field_observations` keep the observed values per field, and `business_rules`
+hold operator rules per supplier and scope. Snapshots (`data_quality_snapshots`, `diagnostic_evidence_snapshots`,
+`missing_observations`) and `reparse_previews` are read-only evidence; nothing
+in this layer writes to Sterbrust.
+
+### Accounts and audit
+
+`app_users` holds panel users. `session_version` revokes all sessions of a
+user at once; `must_change_password` forces a change after a reset.
+`app_access_profiles` defines five built-in profiles (ADMIN, SUPPLIER_MANAGER,
+CONTENT_MANAGER, ANALYST, OBSERVER) and custom ones; each maps to a base role
+ADMIN, OPERATOR or VIEWER. `audit_events` is append-only. `login_failures`
+stores only hashed throttle keys. Application profiles are not SQL roles.
+
+### Content Studio
+
+Schema `content_studio`: projects with revisions, media, composition runs and
+VK publication intents with their steps. Access per project goes through
+`project_access` to the same `public.app_users`, so the panel and the studio
+share one login.
+
+### Competitor monitoring
+
+Schema `competitor`: sources, runs, pages and page versions, observations,
+campaign items (news, articles, promotions), AI analysis and operator
+captures. It has no foreign keys into the supplier catalog. Competitor data
+does not change supplier products, offers or matches.
+

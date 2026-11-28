@@ -1,5 +1,7 @@
 # PostgreSQL schema guide
 
+Covers migrations 001–023 (checked 2026-11-28). `migrations/` is the source of truth.
+
 ## Source of truth
 
 Apply files in `migrations/` by numeric order. `schema.sql` is a concatenated convenience view and must not be edited independently.
@@ -15,6 +17,26 @@ Apply files in `migrations/` by numeric order. `schema.sql` is a concatenated co
 9. `009_matching_data_quality.sql` — match warnings and composite optional-link integrity.
 10. `010_persistent_match_quality.sql` — current/history matching state and durable fingerprints.
 11. `011_sterbrust_optional_product_url.sql` — optional Sterbrust product URL handling.
+12. `012_web_control_plane_scheduler.sql` — crawl job queue (`crawl_jobs`, one active job per supplier, leases), `supplier_schedules`, `product_identity_decisions`.
+13. `013_operator_admin_review.sql` — `app_users`, `review_cases`, `review_decisions`, `candidate_rejections`, append-only `audit_events`; `crawl_jobs.requested_by_user_id`.
+14. `014_stage6e_operator_data_tools.sql` — data-quality and diagnostic snapshots, missing/field observations, business rules, canonical property registry and supplier/Sterbrust property mappings, category filter profiles, field update policies, reparse previews; `offers.price_type/price_raw/price_source`.
+15. `015_commercial_capture_observations.sql` — append-only `supplier_http_captures` and `offer_commercial_observations` (RESTRICT foreign keys, immutable history).
+16. `016_review_decisions_source_product_index.sql` — index on `review_decisions.source_product_id`.
+17. `017_session_revocation_login_throttle_heartbeats.sql` — `app_users.session_version`, shared `login_failures` throttle (hashed keys only), `component_heartbeats`.
+18. `018_login_throttle_non_destructive_reset.sql` — `login_failures.cleared_at`; the runtime clears failures without DELETE.
+19. `019_application_accounts.sql` — `app_access_profiles` (five built-in profiles plus custom permissions), `app_users.access_profile`, `must_change_password`.
+20. `020_content_studio.sql` — schema `content_studio` (projects, revisions, media, composition runs, AI/VK settings and intents, project access, audit, migration receipts). Grants to `rc_runtime` apply only where that role exists.
+21. `021_ivstankomaster_supplier.sql` — registers the `ivstankomaster` supplier, disabled.
+22. `022_audit_events_recent_index.sql` — index for newest-first audit listings. Released as `018_audit_events_recent_index.sql`; the runner renames the recorded entry.
+23. `023_content_manager_profile_permissions.sql` — Content Studio permissions for the untouched `CONTENT_MANAGER` seed.
+
+## Schemas
+
+- `public` — everything above except migration 020, plus `schema_migrations` (written by the runner).
+- `content_studio` — migration 020.
+- `competitor` — competitor monitoring tables (`competitor_*`). Migrations do not create them. They were moved from the former dedicated competitor database during consolidation; the mapping is in `docs/unified-rc/UNIFIED_DB_MAPPING.csv`. `competitor_intel/schema.sql` and `operator_capture_schema.sql` create them only in that dedicated legacy database and refuse any other.
+
+The runtime roles are separate: `rc_runtime` works in `public` and `content_studio`; `competitor_runtime` sees only `competitor` (`search_path = competitor, pg_catalog`). Neither may run DDL. Grants: `docs/unified-rc/RELEASE_20261116.md`, Linux deployment step 2.
 
 ## Type choices
 
@@ -49,9 +71,25 @@ Apply files in `migrations/` by numeric order. `schema.sql` is a concatenated co
 
 The ingest application explicitly updates `updated_at` and business timestamps in the same transaction as data changes. The schema deliberately avoids a generic trigger that would mark rows changed on operational no-op updates.
 
+## Migration runner
+
+`scripts/docker_postgres_migrate.py` applies pending files in numeric order, each in one transaction together with its `schema_migrations` row. Before that it verifies checksums:
+
+- 001–015 against `stage6e_migration_baseline_sha256.json`, and 016–017 against `POST_BASELINE_IMMUTABLE` in the runner. A changed file stops the run.
+- `RENAMED_MIGRATIONS` rewrites a recorded old name (018 audit index → 022) only when the bytes are identical.
+- `ACCEPTED_PREVIOUS_SHA256` accepts the earlier released bytes of 020 (the grants became conditional).
+- A migration recorded in the database but missing from the checkout stops the run.
+
+Run it as the database owner. In `compose.release.yml` neither `web` nor the workers migrate on start. The historical `docker-compose.yml` still runs the migrator before `web` and the orchestrator.
+
 ## Deployment note
 
-From Stage 3D the canonical runtime is PostgreSQL 17.11 in Docker Compose. Data lives in the named `universal_supplier_pgdata` volume at `/var/lib/postgresql/data`; it is not kept only in the container layer. Use `scripts/docker_postgres_migrate.py` to verify and apply immutable migrations 001–011. See `docs/POSTGRES_DOCKER_DEPLOYMENT.md` and `docs/POSTGRES_BACKUP.md`.
+PostgreSQL 17.11 in both deployments (see ARCHITECTURE.md, "Deployments"):
+
+- Server, contract mode: a host service on `127.0.0.1:55461`, database `rc_verify_vi_20261019`, outside Compose.
+- Historical local Windows cluster: the same port and database name; see RUNBOOK.md §1.
+
+The Stage 3D Compose setup (`docker-compose.yml`, volume `universal_supplier_pgdata`) is historical; `docs/POSTGRES_DOCKER_DEPLOYMENT.md` and `docs/POSTGRES_BACKUP.md` describe it.
 
 ## Stage 3A registry and matching additions
 

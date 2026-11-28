@@ -34,4 +34,4 @@
 
 
 ## Codex current execution
-Source table above is EXTERNAL-SPEC historical input. Current authoritative result: ../../INTEGRATION_STATUS.md. Partial RC; full release/matching/live cron/develop transfer NOT_VERIFIED/NOT_APPLIED.
+Source table above is EXTERNAL-SPEC historical input. Result at that time: ../history/INTEGRATION_STATUS_2026-10-19.md; current state: ../../CURRENT_STATE.md. Partial RC; full release/matching/live cron/develop transfer NOT_VERIFIED/NOT_APPLIED.
