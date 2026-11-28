@@ -145,7 +145,7 @@ class CollectionService:
         if self.fixture_spec and (self.runtime.resolve()==(ROOT/'competitor-data/collection').resolve() or self.fixture_spec.parent!=self.runtime.resolve()):raise ValueError('Fixture backend must be isolated')
     def repository(self):
         if self.fixture_spec:
-            from scripts.qa_competitor_worker_backend import FixtureRepository
+            from .fixture_backend import FixtureRepository
             return FixtureRepository(self.fixture_spec)
         from .collection_adapter import Repository
         return Repository(self.dev_config)
@@ -181,7 +181,7 @@ class CollectionService:
         cfg=settings(self.schedule_config)
         if origin=='SCHEDULED' and not cfg['enabled']:return {'status':'CONFIG_ERROR','reason':'SCHEDULER_DISABLED','exit_code':4,'origin':origin}
         if self.fixture_spec:
-            from scripts.qa_competitor_worker_backend import fixture_collector,fixture_rebuild
+            from .fixture_backend import fixture_collector,fixture_rebuild
             collect_source,rebuild_report=fixture_collector,fixture_rebuild
         repo=self.repository()
         try:result=run_competitor_collection(repo,collect_source,rebuild_report,origin=origin,config=cfg,runtime=self.runtime,selected_sources=selected_sources,max_pages=max_pages,request_id=request_id)

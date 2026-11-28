@@ -32,7 +32,7 @@ def validate_node(code,url):
         validate_public_http_url(url,(HOSTS[code],'www.'+HOSTS[code]))
         if p.scheme!='https' or p.query or not p.path.endswith('.xml'):raise ValueError('UNSAFE_NATIVE_SITEMAP')
     elif code=='kami':
-        from scripts.discover_kami_catalog import traversal_url_is_safe
+        from universal_supplier.adapters.kami import traversal_url_is_safe
         if not traversal_url_is_safe(url):raise ValueError('UNSAFE_KAMI_TRAVERSAL')
     elif code in ROOT_SITEMAPS:_safe_source_url(code,url,sitemap=True)
     else:safe_source_url(code,url,sitemap=True)

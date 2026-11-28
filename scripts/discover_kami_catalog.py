@@ -10,30 +10,16 @@ import json
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit, parse_qsl
+from urllib.parse import urljoin, urlsplit
 import requests
 from bs4 import BeautifulSoup, UnicodeDammit
-from universal_supplier.adapters.kami import parse_listing
+from universal_supplier.adapters.kami import parse_listing, traversal_url_is_safe
 from universal_supplier.kami_robots import KamiRobots
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / 'reports/KAMI_SOURCE_AUDIT_2026-10-05'
 OUT = BASE / 'CATALOG_DISCOVERY'
 AGENT = 'UniversalSupplier-KamiAudit/1.0'
-
-
-def traversal_url_is_safe(url):
-    """Only ordinary main-host catalog/used listings and plain pagination."""
-    p = urlsplit(url)
-    try:
-        port = p.port
-    except ValueError:
-        return False
-    query = parse_qsl(p.query, keep_blank_values=True)
-    return (p.scheme == 'https' and p.hostname == 'www.stanki.ru'
-            and port is None and not p.username and not p.password and not p.fragment
-            and p.path.startswith(('/catalog/', '/bu/'))
-            and all(k.startswith('PAGEN_') and v.isdigit() for k, v in query))
 
 
 def append_listing_evidence(entry, evidence):

@@ -55,7 +55,7 @@ def test_server_workbook_string_cells_are_never_formulas(tmp_path: Path):
 
 
 def test_matching_report_csv_cells_are_neutralised():
-    from scripts.generate_proposed_supplier_files import _csv_cell
+    from universal_supplier.commercial_proposals import _csv_cell
     assert _csv_cell(HOSTILE[0]) == "'" + HOSTILE[0]
     assert _csv_cell(HOSTILE[1]) == "'" + HOSTILE[1]
     assert _csv_cell("BMS-230DG") == "BMS-230DG"

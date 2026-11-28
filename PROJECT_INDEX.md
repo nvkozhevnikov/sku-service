@@ -51,9 +51,13 @@ ARCHITECTURE_DECISIONS.md.
     (`-Approval/-Sha256/-ConfirmSha/-Start`).
   - `rc_runtime.py` — permanent local UI + competitor runner.
   - `rc_prepare_database.py` — RC cluster/DB preparation (55461 constants).
-  - `build_local_rc_db.py`, `start_local_rc_postgres.ps1` — rc-local 55449.
+  - `start_local_rc_postgres.ps1` — rc-local 55449.
   - `enrich_intervesp_details.py` — HISTORICAL local full-enrichment runner
     (55449 system, 20 s floor; superseded by the control-plane runtime).
+  - 2026-11-28: 260 unreferenced one-off stage/supplier scripts were removed.
+    Find one with `git log --diff-filter=D --oneline -- scripts/<name>` and
+    restore it with `git show <commit>^:scripts/<name>`. Application code
+    must not import `scripts` (tests/test_package_import_boundary.py).
 
 ## Tests
 

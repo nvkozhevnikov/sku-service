@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from universal_supplier.proposal_export import build_proposal_tables, capture_review_rows, new_candidate_id
-from scripts.generate_proposed_supplier_files import _all_registry_model_keys, _xml
+from universal_supplier.commercial_proposals import _all_registry_model_keys, _xml
 import xml.etree.ElementTree as ET
 
 

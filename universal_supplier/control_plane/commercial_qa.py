@@ -267,7 +267,7 @@ class CommercialQaService:
 
     def _refresh_diagnostic_xml(self, repository: Any, run_id: str) -> tuple[str, int]:
         """Read the committed QA projection; atomically replace diagnostic XML."""
-        from scripts.generate_stage5d_commercial_qa_xml import (
+        from universal_supplier.commercial_qa_xml import (
             CURRENT_COMMERCIAL_ROWS_SQL, rows_from_database_records,
         )
         from universal_supplier.xml_export import supplier_xml_bytes
@@ -300,10 +300,10 @@ class CommercialQaService:
             return ""
         if not re.fullmatch(r"[0-9a-f]{32}", run_id):
             raise ValueError("proposal publication requires a journal run ID")
-        from scripts.generate_proposed_matching import (
+        from universal_supplier.commercial_proposals import (
             EXPECTED_REGISTRY_SHA256, classify_with_manifest, prior_unresolved_urls, read_qa_rows,
         )
-        from scripts.generate_proposed_supplier_files import generate
+        from universal_supplier.commercial_proposals import generate
         from universal_supplier.matching_service import load_registry_from_csv
         from universal_supplier.proposed_matching import proposal_summary
 

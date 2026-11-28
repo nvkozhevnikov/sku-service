@@ -1,4 +1,5 @@
-from scripts.discover_kami_catalog import append_listing_evidence, traversal_url_is_safe
+from scripts.discover_kami_catalog import append_listing_evidence
+from universal_supplier.adapters.kami import traversal_url_is_safe
 
 
 def test_only_main_host_ordinary_categories_and_pagination():
