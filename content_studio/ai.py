@@ -2,7 +2,6 @@
 import http.client
 import ipaddress
 import json
-import os
 import re
 import socket
 import ssl
@@ -19,8 +18,8 @@ from .editorial_rules import applied_rules, active_rules
 from .content import sanitize
 from .distribution import apply_footer
 from .source_parser import parse_source
-from .storage import Conflict, now, packed, uid
-from .vk_transport import WindowsVault
+from .storage import Conflict, now, packed
+from .secret_store import ServerVault
 
 
 def endpoint(value):
@@ -45,18 +44,6 @@ def endpoint(value):
     if p.path.endswith(('/chat/completions', '/messages')):
         raise ValueError('Нужен базовый URL, например https://api.deepseek.com или https://api.openai.com/v1, без /chat/completions.')
     return 'https://' + host + p.path.rstrip('/')
-
-
-class AIVault(WindowsVault):
-    def put(self, token):
-        if not isinstance(token, str) or not re.fullmatch(r'[\x21-\x7e]{16,4096}', token):
-            raise ValueError('API-ключ:16–4096 символов без пробелов и переводов строк.')
-        ref = uid()
-        with (self.root/(ref + '.dpapi')).open('xb') as f:
-            f.write(self._crypt(token.encode()))
-            f.flush()
-            os.fsync(f.fileno())
-        return ref
 
 
 class AIClient:
@@ -167,7 +154,7 @@ class AIClient:
 class AIService:
     def __init__(self, store, client=None, vault=None):
         self.store, self.client = store, client or AIClient()
-        self.vault = vault or AIVault(store.root/'ai-credentials')
+        self.vault = vault or ServerVault(store.root/'ai-credentials')
         self.lock = RLock()
         if store.initialize_schema:
             with store.connection() as c:

@@ -2,29 +2,14 @@
 from copy import deepcopy
 from datetime import datetime,timezone
 from pathlib import Path
-import ctypes,json,os
+import json
 from .execution import execution_lock,atomic_json
 from .store import json_value
 from psycopg.types.json import Jsonb
 
 def process_alive(pid):
     if not isinstance(pid,int) or pid<=0:raise ValueError('INVALID_WORKER_PID')
-    if os.name=='nt':
-        from ctypes import wintypes
-        dll=ctypes.WinDLL('kernel32',use_last_error=True)
-        dll.OpenProcess.argtypes=[wintypes.DWORD,wintypes.BOOL,wintypes.DWORD];dll.OpenProcess.restype=wintypes.HANDLE
-        dll.GetExitCodeProcess.argtypes=[wintypes.HANDLE,ctypes.POINTER(wintypes.DWORD)];dll.CloseHandle.argtypes=[wintypes.HANDLE]
-        handle=dll.OpenProcess(0x1000,False,pid)
-        if not handle:
-            if ctypes.get_last_error()==87:return False
-            raise RuntimeError('PROCESS_LIVENESS_UNKNOWN')
-        try:
-            code=wintypes.DWORD()
-            if not dll.GetExitCodeProcess(handle,ctypes.byref(code)):raise RuntimeError('PROCESS_LIVENESS_UNKNOWN')
-            return code.value==259
-        finally:dll.CloseHandle(handle)
-    if Path('/proc').exists():return Path('/proc',str(pid)).exists()
-    raise RuntimeError('PROCESS_LIVENESS_UNSUPPORTED')
+    return Path('/proc',str(pid)).exists()
 
 def recovered_result(row,journal,source_counts,finished_at):
     if row['status']!='RUNNING' or row['finished_at'] is not None:raise ValueError('NOT_ORPHAN_RUNNING')

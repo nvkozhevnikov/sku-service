@@ -236,11 +236,6 @@ def test_bounded_host_uses_existing_loops_hourly_reports_and_restores_environmen
         def fail(self,reason):calls.append(reason)
         @contextmanager
         def activate(self):yield self
-    @contextmanager
-    def awake():
-        calls.append('awake')
-        try:yield
-        finally:calls.append('sleep_request_released')
     class Queue:
         def __init__(self,*a,**k):pass
         def _connect(self):return self
@@ -259,7 +254,6 @@ def test_bounded_host_uses_existing_loops_hourly_reports_and_restores_environmen
         def tick(self):calls.append('existing_scheduler_tick')
     monkeypatch.setattr(ex,'Session',Session);monkeypatch.setattr(main,'PostgresJobQueue',Queue)
     monkeypatch.setattr(main,'Orchestrator',Worker);monkeypatch.setattr(main,'Scheduler',Scheduler)
-    monkeypatch.setattr('universal_supplier.control_plane.source_autonomy.keep_awake',awake)
     clock=[0]
     def monotonic():clock[0]+=3601;return clock[0]
     monkeypatch.setattr(ex.time,'monotonic',monotonic);monkeypatch.setattr(ex.time,'sleep',lambda _:None)
@@ -269,7 +263,7 @@ def test_bounded_host_uses_existing_loops_hourly_reports_and_restores_environmen
         reports.append(index);return {'at':NOW.isoformat(),'active_jobs':[],'original1282_exact':True}
     result=main.run_approved(None,tmp_path/'approval','sha','sha',folder=tmp_path,reporter=reporter)
     assert reports==[0,1,2,3] and result['reason']=='OPERATOR_STOP'
-    assert 'queue_stopped' in calls and 'workers_drained' in calls and calls[-1]=='sleep_request_released'
+    assert 'queue_stopped' in calls and 'workers_drained' in calls
     assert __import__('os').environ['STERBRUST_ALLOW_SUPPLIER_HTTP']=='NO'
     assert json.loads((tmp_path/'FINAL.json').read_text())['active_jobs']==[]
 
@@ -310,9 +304,11 @@ def test_unknown_transport_keeps_uncertain_checkpoint_and_never_ingests_or_match
     cp=json.loads(Path(result['checkpoint']).read_text())
     assert cp['terminal'][snap['source_input']['entries'][0]['url']]['state']=='UNCERTAIN'
 
-@pytest.mark.parametrize('system,role',[('7698346631476390904',('rc_runtime',False,False)),
-    ('wrong',('rc_runtime',False,False)),('7698346631476390904',('rc_runtime',True,False)),
-    ('7698346631476390904',('unknown_role',False,False)),('7698346631476390904',('rc_runtime',False,True))])
+from universal_supplier.pinned import DEFAULT_SYSTEM_IDENTIFIER as SYSTEM_ID
+
+@pytest.mark.parametrize('system,role',[(SYSTEM_ID,('rc_runtime',False,False)),
+    ('wrong',('rc_runtime',False,False)),(SYSTEM_ID,('rc_runtime',True,False)),
+    (SYSTEM_ID,('unknown_role',False,False)),(SYSTEM_ID,('rc_runtime',False,True))])
 def test_guarded_ui_and_queue_connections_check_identity_and_role_each_time(monkeypatch,system,role):
     from dataclasses import replace
     from test_partner_pilot import CFG
@@ -328,7 +324,7 @@ def test_guarded_ui_and_queue_connections_check_identity_and_role_each_time(monk
         def close(self):self.closed=True
     connection=Connection();monkeypatch.setattr('psycopg.connect',lambda **kw:connection)
     cfg=replace(CFG,user='rc_runtime')
-    if system=='7698346631476390904' and role==('rc_runtime',False,False):
+    if system==SYSTEM_ID and role==('rc_runtime',False,False):
         assert guarded_connect(cfg,autocommit=True) is connection and not connection.closed
     else:
         with pytest.raises(PermissionError):guarded_connect(cfg,autocommit=True)

@@ -21,7 +21,6 @@ def run_approved(config,approval_path,sha,confirm,*,folder=None,poll_seconds=2.0
     from uuid import uuid4
     import json,time
     from . import automation_execution as execution
-    from .source_autonomy import keep_awake
     from .source_hourly import atomic_text,save_report
     from .automation_report import write
     value=execution.load(approval_path,sha,confirm,for_execution=True)
@@ -40,7 +39,7 @@ def run_approved(config,approval_path,sha,confirm,*,folder=None,poll_seconds=2.0
     before={k:os.environ.get(k) for k in values}
     try:
         os.environ.update(values)
-        with keep_awake(),session.activate():
+        with session.activate():
             worker=Orchestrator(config,queue=queue,max_parallel_supplier_jobs=2)
             scheduler=Scheduler(config,queue,automation=session)
             try:

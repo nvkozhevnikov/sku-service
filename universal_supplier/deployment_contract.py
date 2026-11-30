@@ -1,4 +1,4 @@
-"""Explicit hash-pinned server target; local historical identity stays the default."""
+"""Explicit hash-pinned server target; pinned.DEFAULT_* identity stays the default."""
 import hashlib
 import json
 import os

@@ -325,12 +325,12 @@ def test_live11_matrix_is_approved():
     assert live == source_batch.MATRIX_SHA
 
 
-# --- CI: database identity is compared OS-neutrally ---------------------------------------------
+# --- Database identity is compared exactly ----------------------------------------------------
 
-def test_same_database_ignores_only_path_separators():
+def test_same_database_is_exact():
     from universal_supplier.control_plane.source_canary import TARGET, same_database
-    windows = {**TARGET, "pgdata": str(TARGET["pgdata"]).replace("/", "\\")}
-    assert same_database(dict(TARGET)) and same_database(windows)
+    assert same_database(dict(TARGET))
+    assert not same_database({**TARGET, "pgdata": str(TARGET["pgdata"]).replace("/", "\\")})
     assert not same_database({**TARGET, "port": TARGET["port"] + 1})
     assert not same_database({**TARGET, "system_identifier": "0"})
     assert not same_database({**TARGET, "pgdata": str(TARGET["pgdata"]) + "-other"})

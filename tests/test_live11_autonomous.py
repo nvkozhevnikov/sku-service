@@ -83,15 +83,6 @@ def test_low_disk_and_operator_pause_fail_closed(tmp_path,monkeypatch):
     assert c.reason()=='OPERATOR_STOP'
 
 
-def test_power_request_released_after_exception_without_display_or_plan_change():
-    calls=[]
-    with pytest.raises(ValueError):
-        with auto.keep_awake(lambda flags:calls.append(flags) or 1):raise ValueError('test')
-    assert calls==[0x80000001,0x80000000]
-    with pytest.raises(RuntimeError):
-        with auto.keep_awake(lambda flags:0):raise AssertionError('must not enter')
-
-
 def test_hourly_failure_stops_and_preserves_pending_restoration(tmp_path,monkeypatch):
     def bad(*a,**k):raise OSError('sensitive connection detail must not be printed')
     c,_,_=controller(tmp_path,monkeypatch,snapshot=bad);c.claim()

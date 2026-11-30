@@ -1,16 +1,13 @@
 """Bounded VK HTTPS client: fixed API, pinned public upload address, no retries."""
 from __future__ import annotations
 
-import ctypes
 import http.client
 import ipaddress
 import json
-import os
 import re
 import socket
 import ssl
 import uuid
-from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 import certifi
@@ -20,37 +17,6 @@ class VkError(Exception):
     def __init__(self, code=None, uncertain=False, stage='api'):
         self.code=code;self.uncertain=uncertain;self.stage=stage
         super().__init__('VK отклонил операцию.' if code is not None else 'Нет однозначного ответа VK.')
-
-
-class Blob(ctypes.Structure):
-    _fields_=[('size',ctypes.c_ulong),('data',ctypes.POINTER(ctypes.c_ubyte))]
-
-
-class WindowsVault:
-    """DPAPI current-user encryption; nothing is stored in browser/export/git."""
-    def __init__(self,root):self.root=Path(root);self.root.mkdir(exist_ok=True)
-
-    def _crypt(self,value,decrypt=False):
-        if os.name!='nt':raise ValueError('Хранение ключей этой версии требует Windows DPAPI.')
-        buffer=ctypes.create_string_buffer(value);source=Blob(len(value),ctypes.cast(buffer,ctypes.POINTER(ctypes.c_ubyte)));dest=Blob()
-        crypt=ctypes.windll.crypt32;free=ctypes.windll.kernel32.LocalFree
-        free.argtypes=[ctypes.c_void_p];free.restype=ctypes.c_void_p
-        fn=crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
-        ok=fn(ctypes.byref(source),None,None,None,None,1,ctypes.byref(dest))
-        if not ok:raise ValueError('Не удалось открыть защищённое хранилище Windows.')
-        try:return ctypes.string_at(dest.data,dest.size)
-        finally:free(ctypes.cast(dest.data,ctypes.c_void_p))
-
-    def put(self,token):
-        if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9._-]{30,4096}',token):raise ValueError('Некорректный формат ключа VK.')
-        ref=uuid.uuid4().hex
-        with (self.root/(ref+'.dpapi')).open('xb') as f:
-            f.write(self._crypt(token.encode()));f.flush();os.fsync(f.fileno())
-        return ref
-
-    def get(self,ref):
-        if not re.fullmatch('[0-9a-f]{32}',ref):raise ValueError('Некорректная ссылка на ключ.')
-        return self._crypt((self.root/(ref+'.dpapi')).read_bytes(),True).decode()
 
 
 class VkClient:

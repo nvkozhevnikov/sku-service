@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from content_studio.app import create_app
 from content_studio.storage import Store,uid
 from content_studio.vk import VkService,TARGET
-from content_studio.vk_transport import VkClient,VkError,WindowsVault
+from content_studio.vk_transport import VkClient,VkError
 from test_studio import media
 
 SECRET='vk1.a.'+'SENSITIVE_TEST_VALUE_'*4
@@ -195,9 +195,11 @@ def test_local_routes_require_csrf_and_prepare_before_network(tmp_path):
     assert c.post('/api/vk/prepare/missing',json={},headers={'X-CSRF-Token':csrf}).status_code==404
 
 
-def test_windows_vault_ciphertext_and_reopen(tmp_path):
+def test_server_vault_ciphertext_and_reopen(tmp_path):
     import os
-    if os.name!='nt':pytest.skip('Windows DPAPI contract')
-    v=WindowsVault(tmp_path);ref=v.put(SECRET)
-    assert SECRET.encode() not in (tmp_path/(ref+'.dpapi')).read_bytes()
-    assert WindowsVault(tmp_path).get(ref)==SECRET
+    from cryptography.fernet import Fernet
+    from content_studio.secret_store import ServerVault
+    key=tmp_path/'master.key';key.write_bytes(Fernet.generate_key());os.chmod(key,0o600)
+    v=ServerVault(tmp_path/'vk',key);ref=v.put(SECRET)
+    assert SECRET.encode() not in (tmp_path/'vk'/(ref+'.fernet')).read_bytes()
+    assert ServerVault(tmp_path/'vk',key).get(ref)==SECRET

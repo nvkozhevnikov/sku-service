@@ -4,35 +4,17 @@ from datetime import datetime,timezone
 import os,sys,json,uuid,subprocess,time
 
 def process_identity(pid):
-    if os.name!='nt':
-        try:return {'pid':pid,'created':Path(f'/proc/{pid}/stat').read_text().split()[21],'executable':os.readlink(f'/proc/{pid}/exe')}
-        except FileNotFoundError:return None
-        except OSError:return {'pid':pid,'unknown':True}
-    import ctypes
-    from ctypes import wintypes
-    k=ctypes.WinDLL('kernel32',use_last_error=True);k.OpenProcess.restype=wintypes.HANDLE
-    k.CloseHandle.argtypes=[wintypes.HANDLE]
-    k.GetProcessTimes.argtypes=[wintypes.HANDLE]+[ctypes.POINTER(wintypes.FILETIME)]*4
-    k.GetExitCodeProcess.argtypes=[wintypes.HANDLE,ctypes.POINTER(wintypes.DWORD)]
-    k.QueryFullProcessImageNameW.argtypes=[wintypes.HANDLE,wintypes.DWORD,wintypes.LPWSTR,ctypes.POINTER(wintypes.DWORD)]
-    k.IsProcessInJob.argtypes=[wintypes.HANDLE,wintypes.HANDLE,ctypes.POINTER(wintypes.BOOL)]
-    h=k.OpenProcess(0x1000,False,pid)
-    if not h:return None if ctypes.get_last_error()==87 else {'pid':pid,'unknown':True}
-    try:
-        exit_code=wintypes.DWORD()
-        if k.GetExitCodeProcess(h,ctypes.byref(exit_code)) and exit_code.value!=259:return None
-        times=[wintypes.FILETIME() for _ in range(4)];buf=ctypes.create_unicode_buffer(32768);size=wintypes.DWORD(len(buf))
-        if not k.GetProcessTimes(h,*[ctypes.byref(t) for t in times]) or not k.QueryFullProcessImageNameW(h,0,buf,ctypes.byref(size)):return {'pid':pid,'unknown':True}
-        in_job=wintypes.BOOL();job_known=bool(k.IsProcessInJob(h,None,ctypes.byref(in_job)))
-        return {'pid':pid,'created':(times[0].dwHighDateTime<<32)+times[0].dwLowDateTime,'executable':buf.value,'in_job':bool(in_job.value) if job_known else None}
-    finally:k.CloseHandle(h)
+    """Linux /proc identity: start time in clock ticks plus executable path."""
+    try:return {'pid':pid,'created':Path(f'/proc/{pid}/stat').read_text().split()[21],'executable':os.readlink(f'/proc/{pid}/exe')}
+    except FileNotFoundError:return None
+    except OSError:return {'pid':pid,'unknown':True}
 
 def liveness(identity):
     if not identity or identity.get('unknown'):return 'UNKNOWN'
     actual=process_identity(identity['pid'])
     if actual is None:return 'GONE'
     if actual.get('unknown'):return 'UNKNOWN'
-    return 'ALIVE' if actual['created']==identity['created'] and os.path.normcase(actual['executable'])==os.path.normcase(identity['executable']) else 'PID_REUSED'
+    return 'ALIVE' if actual['created']==identity['created'] and actual['executable']==identity['executable'] else 'PID_REUSED'
 
 def load(path):
     try:return json.loads(Path(path).read_text(encoding='utf-8'))
@@ -75,17 +57,8 @@ def submit(service,origin,selected_sources,max_pages):
             request_path=runtime/'requests'/f'{request_id}.json';request_path.parent.mkdir(exist_ok=True)
             atomic_json(request_path,request);atomic_json(runtime/'worker-dispatch.json',request)
             try:
-                flags=(subprocess.CREATE_NO_WINDOW|subprocess.CREATE_BREAKAWAY_FROM_JOB) if os.name=='nt' else 0
-                executable=sys.executable;env=os.environ.copy()
-                if os.name=='nt':
-                    # The Windows venv redirector creates its own Job Object.
-                    # Launch the same base runtime directly, retaining the exact
-                    # active environment's packages, with no redirector parent.
-                    import site
-                    executable=str(Path(sys.base_prefix)/'python.exe')
-                    env['PYTHONPATH']=os.pathsep.join(site.getsitepackages()+([env['PYTHONPATH']] if env.get('PYTHONPATH') else []))
                 with (runtime/'worker-process.log').open('ab') as output:
-                    proc=subprocess.Popen([executable,'-m','competitor_intel.worker','--request',str(request_path.resolve())],cwd=Path(__file__).resolve().parents[1],stdin=subprocess.DEVNULL,stdout=output,stderr=output,env=env,close_fds=True,creationflags=flags,start_new_session=os.name!='nt')
+                    proc=subprocess.Popen([sys.executable,'-m','competitor_intel.worker','--request',str(request_path.resolve())],cwd=Path(__file__).resolve().parents[1],stdin=subprocess.DEVNULL,stdout=output,stderr=output,close_fds=True,start_new_session=True)
                 request['launcher_identity']=process_identity(proc.pid)
                 atomic_json(runtime/'worker-dispatch.json',request)
             except Exception as error:
