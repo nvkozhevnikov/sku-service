@@ -176,6 +176,22 @@ pass; find out why the database changed.
    rights on the new tables, as in RELEASE_20261116.md steps 2–3.
 7. `$C up -d web`. Check `/ready` (§6.1), a login, and one page per role.
 
+Competitor collector rights. `RUNTIME_GRANTS_REFERENCE.json` from the
+27.11.2026 package gives `competitor_runtime` only SELECT/INSERT. The
+collector also needs UPDATE: it writes the run result and uses
+`ON CONFLICT DO UPDATE`. Without it every manual run fails with
+`execution/report InsufficientPrivilege` (HTTP 503 in the panel) and leaves a
+`RUNNING` row that blocks the next start (`START_BLOCKED_ORPHAN`). Grant once
+after a restore:
+
+```sql
+GRANT UPDATE ON competitor.competitor_runs, competitor.competitor_pages,
+  competitor.competitor_page_versions, competitor.competitor_source_surfaces,
+  competitor.competitor_ai_analysis TO competitor_runtime;
+```
+
+No DELETE and no DDL are needed.
+
 ### 6.4 Backup
 
 `scripts/server_backup.py` does not apply: it works only with the old
