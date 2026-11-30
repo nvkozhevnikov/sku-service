@@ -1,48 +1,17 @@
 # RUNBOOK — operator procedures
 
-There are two deployments (see [ARCHITECTURE.md](ARCHITECTURE.md), "Deployments"):
+The service runs only on Linux: a server in deployment contract mode
+(`compose.release.yml`) — §6. The former local Windows cluster
+(system identifier 7698346631476390904) was retired on 2026-11-30; its
+procedure is in git history.
 
-- the historical local Windows cluster — §1;
-- a server in deployment contract mode (`compose.release.yml`) — §6.
-
-§2–§5 apply to both. No procedure here performs a LIVE supplier request,
+§2–§5 apply to the server. No procedure here performs a LIVE supplier request,
 production write, push, merge or import unless it says so and names the
 approval it needs.
 
-## 1. Local Windows cluster: PostgreSQL 55461 after a reboot
+## 1. (removed)
 
-This section applies only to the historical local deployment on the
-operator's Windows machine. For a server see §6.
-
-Cluster: PG 17.11, port 55461, database `rc_verify_vi_20261019`,
-system identifier **7698346631476390904**.
-PGDATA: `C:/Users/man503/.codex/visualizations/2026/10/19/01a153ff-dc7c-77b3-a6be-d05f81a86e5c/rc-pg-20261019`
-Binaries: `D:\tools\pg17-runtime\bin` (PG17.11 including lib/plpgsql.dll).
-The historical temporary runtime is incomplete and must not be used for restore.
-This reduced local runtime lacks UTC/Europe-Moscow timezone aliases; use a fixed
-+00:00 offset for canonical backup hashes. Linux needs a complete PG distribution.
-
-1. Check it is really down: port 55461 must not be listening and no
-   `postgres.exe` holds it (`netstat -ano -p tcp | findstr :55461`).
-2. If `postmaster.pid` exists and its PID is dead (Windows killed the
-   postmaster at shutdown): PRESERVE it first — copy to
-   `postmaster.pid.original.<timestamp>` — then remove the original.
-   Never clear pid/lock files silently; never initdb or overwrite PGDATA.
-3. Start (PowerShell, from any directory):
-
-```bash
-powershell -NoProfile -Command "& 'D:\tools\pg17-runtime\bin\pg_ctl.exe' start -D 'C:/Users/man503/.codex/visualizations/2026/10/19/01a153ff-dc7c-77b3-a6be-d05f81a86e5c/rc-pg-20261019' -l '<PGDATA>/restart-<date>.log' -w -t 60"
-```
-
-4. Verify identity before ANY further step (expected exactly):
-   db `rc_verify_vi_20261019`, version `17.11`, system id
-   `7698346631476390904`, port 55461. WAL redo after an unclean OS shutdown
-   is normal; the log must end with `database system is ready to accept
-   connections`.
-5. Stop (planned maintenance only): same pg_ctl with `stop -m fast`.
-
-The former Windows rc-local 55449 cluster script was removed; the service now runs on Linux only
-(Docker, `compose.release.yml`, see `README_SERVER.md`).
+The local Windows cluster procedure was removed with Windows support.
 
 ## 2. Pre-flight before any LIVE window (checklist)
 

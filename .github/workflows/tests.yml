@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest]
         python-version: ["3.12"]
     steps:
       - uses: actions/checkout@v4
@@ -87,9 +87,7 @@ jobs:
       - name: Apply migrations 001+ (verifies immutable checksums)
         run: python scripts/docker_postgres_migrate.py
       # Only the scratch-DB suites. Not run here: the operator receipt-pinned mode
-      # (reports/ SCRATCH_READY receipt + LOCALAPPDATA runtime.json on port 55451),
-      # RC dumps, and Windows PowerShell 5.1 restart tests (tests/test_rc_restart_safety.py,
-      # exercised by the windows-latest unit job instead).
+      # (reports/ SCRATCH_READY receipt on port 55451) and RC dumps.
       - name: Run scratch-DB tests (fail if the opt-in silently skipped them)
         shell: bash
         run: |

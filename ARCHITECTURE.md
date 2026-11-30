@@ -22,9 +22,10 @@ in QUALITY_GATES.md.
     the server's system identifier and PGDATA; host, port, database and
     version stay fixed.
   - Details and the release procedure: docs/unified-rc/RELEASE_20261116.md.
-- **Local historical cluster**: the original Windows cluster started by
-  `pg_ctl` (RUNBOOK.md §1). Without a deployment contract the code expects
-  its identity.
+- **Default identity**: without a deployment contract the code expects the
+  production Linux cluster (`pinned.DEFAULT_SYSTEM_IDENTIFIER`,
+  `DEFAULT_PGDATA`). The former Windows workstation cluster was retired on
+  2026-11-30; jobs signed for it cannot resume.
 
 ## Components
 

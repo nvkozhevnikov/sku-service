@@ -56,7 +56,6 @@ ARCHITECTURE_DECISIONS.md.
 - `scripts/` — operator entry points. The service runs on Linux only (Docker, `compose.release.yml`);
   Windows workstation scripts (`*.ps1`, LOCALAPPDATA-bound one-off runners) were removed, see git history:
   - `rc_runtime.py` — permanent local UI + competitor runner.
-  - `rc_prepare_database.py` — RC cluster/DB preparation (55461 constants).
   - 2026-11-28: 260 unreferenced one-off stage/supplier scripts were removed.
     Find one with `git log --diff-filter=D --oneline -- scripts/<name>` and
     restore it with `git show <commit>^:scripts/<name>`. Application code
@@ -85,7 +84,7 @@ resume), `test_host_fetch.py` (policy digest, limiter),
 
 ## Database
 
-`127.0.0.1:55461/rc_verify_vi_20261019` (see RUNBOOK §1). Key tables:
+`127.0.0.1:55461/rc_verify_vi_20261019` (see RUNBOOK §6). Key tables:
 `suppliers`, `source_products`, `offers`, `supplier_http_captures`,
 `offer_commercial_observations`, `product_matches`, `crawl_jobs`,
 `crawl_runs`, `app_users`, `audit_events`.

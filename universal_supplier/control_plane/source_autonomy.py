@@ -1,4 +1,4 @@
-"""Bounded, one-use Windows session around the existing LIVE11 worker."""
+"""Bounded, one-use session around the existing LIVE11 worker."""
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import hashlib

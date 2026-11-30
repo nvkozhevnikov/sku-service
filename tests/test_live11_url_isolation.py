@@ -17,6 +17,8 @@ from universal_supplier.control_plane import source_recovery as recovery, source
 from universal_supplier.control_plane.source_resume import classify, pending_manifest, digest
 from universal_supplier.control_plane.source_runtime import run_source, LEASED_HOST
 
+pytestmark=pytest.mark.usefixtures('windows_era_target')  # frozen Windows-era evidence
+
 BAD='https://www.bekamak.com/urun/bmdo-120-xs/en'
 FIX=Path(__file__).parent/'fixtures/live11_recovery/bmdo120_conflict.html.gz'
 
