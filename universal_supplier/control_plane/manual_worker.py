@@ -64,6 +64,11 @@ def run(job_id):
     finally:
         MANUAL_EXECUTION.reset(token)
         worker.pool.shutdown(wait=True)
+        try:
+            from .resource_guard import peak_rss_mb
+            queue.record_worker_peak(job.id, peak_rss_mb())
+        except Exception:
+            pass  # sizing evidence only; never changes the job outcome
 
 
 if __name__=='__main__':

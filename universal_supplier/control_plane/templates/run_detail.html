@@ -103,6 +103,7 @@
   <dl>
     <dt>Новых карточек</dt><dd>{{item.new_count if item.new_count is not none and (not rt or rt.sql_counts is not none) else 'Нет данных'}}</dd>
     <dt>Изменено карточек</dt><dd>{{item.changed_count if item.changed_count is not none and (not rt or rt.sql_counts is not none) else 'Нет данных'}}</dd>
+    {% if (item.metadata or {}).worker_peak_rss_mb is number %}<dt>Пик памяти сборщика</dt><dd>{{(item.metadata or {}).worker_peak_rss_mb}} МБ</dd>{% endif %}
   </dl>
   {% if item.history_groups %}
   <ul>{% for group in item.history_groups %}<li>{{group.field_group}}: {{group.count}}</li>{% endfor %}</ul>
