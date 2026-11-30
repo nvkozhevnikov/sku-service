@@ -129,3 +129,19 @@ def test_probe_binds_discovered_entry_without_source_product_id_by_url():
         assert backend.probe(entry, receipt) == 'UNKNOWN'
     finally:
         saved.proven_wire_refusal = original
+
+
+def test_parallel_cap_from_environment(monkeypatch):
+    from universal_supplier.control_plane.manual_collection import parallel_cap, parallel_limit
+    from universal_supplier.control_plane.source_jobs import RUNTIME_SOURCES
+    monkeypatch.delenv('STERBRUST_MAX_PARALLEL_SUPPLIERS', raising=False)
+    assert parallel_cap() == len(RUNTIME_SOURCES)
+    monkeypatch.setenv('STERBRUST_MAX_PARALLEL_SUPPLIERS', '4')
+    assert parallel_cap() == 4 and parallel_limit(4) == 4
+    with pytest.raises(ValueError, match='от 1 до 4'):
+        parallel_limit(5)
+    for bad in ('0', '-1', 'x', ''):
+        monkeypatch.setenv('STERBRUST_MAX_PARALLEL_SUPPLIERS', bad)
+        assert parallel_cap() == len(RUNTIME_SOURCES)
+    monkeypatch.setenv('STERBRUST_MAX_PARALLEL_SUPPLIERS', '999')
+    assert parallel_cap() == len(RUNTIME_SOURCES)
