@@ -52,6 +52,9 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
     elif code=='ivstankomaster':
         from test_ivstankomaster import URL,card
         body,url,charset,_=card('<p>280600 (с НДС)</p>').encode(),URL,'utf-8',None
+    elif code=='cnc1_metalcraft':
+        from test_cnc1_metalcraft import URL,card
+        body,url,charset,_=card().encode(),URL,'utf-8',None
     else:body,url,charset,_=saved_case(code)
     clock=Clock();calls=[];backend=backend or Backend()
     from universal_supplier.ltt_uss_capture import sanitise_for_charset
@@ -79,6 +82,14 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
         def get_validated(self,target,*,validator,timeout_seconds):
             validator(target);self.before_request(target);calls.append((target,clock.monotonic(),timeout_seconds))
             if target.endswith('/robots.txt'):return HttpResponse(target,200,'text/plain',robots.encode())
+            if code=='cnc1_metalcraft':
+                from test_cnc1_metalcraft import CATEGORY, listing
+                if target in root_urls(code):
+                    content=(f'<h1 id="pagetitle">Станки</h1><div class="catalog_section_list">'
+                             f'<a class="item_block_href" href="{CATEGORY}">Токарные станки</a></div>')
+                    return HttpResponse(target,200,'text/html',content.encode())
+                if target==CATEGORY:
+                    return HttpResponse(target,200,'text/html',listing(url).encode())
             if target in root_urls(code):
                 if code=='kami':
                     content=f'<div class="productCard"><a class="productCard__name" href="{url}">Machine</a></div>'
@@ -107,7 +118,7 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
     return run,job,backend,calls,url
 
 
-@pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster'))
+@pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster','cnc1_metalcraft'))
 def test_manual_new_search_uses_real_adapter_after_discovery(code):
     run,job,backend,calls,url=setup(code,'DISCOVERY',new_search=True)
     result=run()
@@ -116,6 +127,9 @@ def test_manual_new_search_uses_real_adapter_after_discovery(code):
     assert result['canary']['product_requests']==[url]
     assert result['canary']['robots_requests']==1
     assert not result['deactivation_allowed'] and not result['matching_applied']
+    if code=='cnc1_metalcraft':
+        from test_cnc1_metalcraft import CATEGORY
+        assert [target for target,_,_ in calls]==['https://cnc1.ru/robots.txt',*root_urls(code),CATEGORY,url]
 
 
 @pytest.mark.parametrize('all_known',[False,True])

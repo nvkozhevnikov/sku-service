@@ -1,5 +1,5 @@
 {% set cfg=parsing.settings %}
-{% set minimum_pause=20 if item.code=='intervesp' else 2 if item.code=='ivstankomaster' else 0.001 %}
+{% set minimum_pause=20 if item.code=='intervesp' else 2 if item.code in ('ivstankomaster', 'cnc1_metalcraft') else 0.001 %}
 {% set default_search=item.code=='ivstankomaster' or item.products==0 %}
 {% set displayed_min=[minimum_pause,cfg.delay_min_seconds]|max %}
 {% set displayed_max=[minimum_pause,cfg.delay_max_seconds]|max %}
@@ -30,5 +30,5 @@
 <label>Количество карточек<input type="number" name="max_products" min="1" max="100000" required placeholder="Например, 100"></label>
 {% if current_user.role=='ADMIN' %}<label>Лимит времени, часов<input type="number" name="duration_hours" min="1" max="24" step="1" placeholder="По настройкам источника"></label>{% endif %}
 {% if not item.enabled %}<p class="form-hint">Запуск включит этот источник. Другие поставщики и расписание не изменятся.</p>{% endif %}
-<button class="manual-start-button">Начать парсинг</button><p class="form-hint manual-form-hint" role="status">{% if item.code=='ivstankomaster' %}В карточках сохраняются цены с НДС. {% endif %}Найденные товары сохраняются в панели. Импорт на сайт не выполняется.</p>
+<button class="manual-start-button">Начать парсинг</button><p class="form-hint manual-form-hint" role="status">{% if item.code=='cnc1_metalcraft' %}Собираются станки MetalCraft и подтверждённые цены с НДС. {% elif item.code=='ivstankomaster' %}В карточках сохраняются цены с НДС. {% endif %}Найденные товары сохраняются в панели. Импорт на сайт не выполняется.</p>
 </form>{% endif %}<p><a href="/suppliers/{{item.id}}/parsing">Дополнительные настройки и история</a></p>

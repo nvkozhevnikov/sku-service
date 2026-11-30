@@ -121,6 +121,10 @@ def job_message(value):
         return 'Не удалось получить правила сайта (robots.txt). До карточек сбор не дошёл.'
     if upper in {'ROBOTS_NOT_PROVEN','ROBOTS_NOT_TEXT'}:
         return 'Сайт не предоставил пригодный robots.txt. Карточки не запрашивались.'
+    if upper == 'CNC1_QUERY_PAGINATION_DISALLOWED':
+        return 'CNC1 предлагает следующую страницу через адрес, запрещённый правилами сайта. Обход не завершён.'
+    if upper == 'CNC1_METALCRAFT_MACHINE_NOT_CONFIRMED':
+        return 'На странице не подтверждено, что это станок MetalCraft. Карточка пропущена.'
     if upper == 'SOURCE_CARD_HTTP_FAILED':
         return 'На товарной странице произошёл сетевой сбой. Подробности сохранены в запуске.'
     if upper == 'CANARY_URL_OUTSIDE_FROZEN_BATCH':

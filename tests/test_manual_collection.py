@@ -3,6 +3,8 @@ from copy import deepcopy
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import json
+import sys
+from types import SimpleNamespace
 import pytest
 from test_automation_admin import client, csrf
 from universal_supplier.control_plane import manual_collection
@@ -44,7 +46,8 @@ class DB:
                 if 'SELECT DISTINCT address.url' in self.sql:return []
                 if 'WITH known AS' in self.sql:
                     path={'beka_mak':'/product/test-{i}/','beka_mak_tr':'/urun/model-{i}/en',
-                          'vekprom':'/catalog/test/model-{i}/','ivstankomaster':'/item/test-{i}/'}.get(db.code,'/catalog/test-{i}/')
+                          'vekprom':'/catalog/test/model-{i}/','ivstankomaster':'/item/test-{i}/',
+                          'cnc1_metalcraft':'/catalog/stanki/tokarnye_stanki/model-{i}/'}.get(db.code,'/catalog/test-{i}/')
                     return [(i,str(1000+i),'https://'+HOSTS[db.code]+path.format(i=i),100) for i in range(1,self.args[1]+1)]
                 raise AssertionError(self.sql)
         return C()
@@ -90,6 +93,19 @@ def test_intervesp_safe_pause_is_shown_and_validated_before_enqueue():
     with pytest.raises(PermissionError,match='20 секунд'):
         db.queue().enqueue(1,trigger_type='manual',crawl_type='full',source_mode='REFRESH',
                            source_limit=5,manual_request=approval)
+    assert not db.snapshots
+
+
+def test_cnc1_rejects_fast_start_before_queueing():
+    code = 'cnc1_metalcraft'
+    saved = {'delay_min_seconds': 1, 'delay_max_seconds': 1.5}
+    assert manual_collection.manual_launch_settings(code, saved) == {
+        'delay_min_seconds': 2, 'delay_max_seconds': 2}
+    db = DB(code)
+    approval = ManualRequest(AuthUser(1,'qa','QA','ADMIN'),KEY,'1','3',0,'DISCOVERY')
+    with pytest.raises(PermissionError, match='от двух секунд'):
+        db.queue().enqueue(1, trigger_type='manual', crawl_type='full', source_mode='DISCOVERY',
+                           source_limit=5, manual_request=approval)
     assert not db.snapshots
 
 
@@ -201,7 +217,9 @@ def test_exact_claim_cannot_touch_foreign_jobs_or_run_with_changed_signature():
     (11, 0, 12, True), (12, 0, 12, False), (3, 1, 12, False), (2, 0, None, False),
     (2, 0, 5, False),
 ])
-def test_parallel_manual_claim_respects_capacity_and_signed_limit(running,background,signed_limit,claim):
+def test_parallel_manual_claim_respects_capacity_and_signed_limit(running,background,signed_limit,claim,monkeypatch):
+    monkeypatch.setitem(sys.modules, 'universal_supplier.control_plane.resource_guard',
+                        SimpleNamespace(has_headroom=lambda: True))
     db = DB('uss_stanko')
     queue = db.queue()
     request = ManualRequest(AuthUser(1,'qa','QA','ADMIN'),KEY,'2','3',0,
@@ -274,8 +292,9 @@ def test_parallel_page_signs_a_separate_job_for_every_supported_supplier(tmp_pat
     result=c.post(endpoint,data=form)
     assert result.status_code==200
     assert len(requests)==len(launches)==len(RUNTIME_SOURCES)
-    assert requests[-1][1]['source_mode']=='DISCOVERY'
     for sid,options in requests:
+        code=RUNTIME_SOURCES[sid-1]
+        assert options['source_mode']==('DISCOVERY' if code=='ivstankomaster' else 'REFRESH')
         assert options['source_limit']==10+sid
         assert options['manual_request'].max_parallel_suppliers==len(RUNTIME_SOURCES)
         assert options['manual_request'].duration_hours==4
@@ -327,7 +346,7 @@ def test_parallel_resume_uses_exact_selected_parents_and_isolates_refusals(tmp_p
     assert c.post(endpoint,data=form).status_code==403
     form['csrf_token']=csrf(page)
     assert c.post(endpoint,data={**form,'resume_1':'20'}).status_code==400
-    assert c.post(endpoint,data={**form,'max_parallel_suppliers':'13'}).status_code==400
+    assert c.post(endpoint,data={**form,'max_parallel_suppliers':str(len(RUNTIME_SOURCES)+1)}).status_code==400
     assert c.post(endpoint,data={**form,'resume_999':'99'}).status_code==400
     assert c.post(endpoint,data={**form,'hours_1':'25'}).status_code==400
     assert not requests and not launches

@@ -60,10 +60,12 @@ def resume_duration_override(snapshot):
 
 
 def manual_launch_settings(code, settings):
-    if code != 'intervesp':
+    from universal_supplier.adapters import cnc1_metalcraft
+    minimum = {'intervesp': INTERVESP_MIN_PAUSE, cnc1_metalcraft.CODE: cnc1_metalcraft.MIN_PAUSE}.get(code)
+    if minimum is None:
         return settings
-    return {**settings, 'delay_min_seconds':max(INTERVESP_MIN_PAUSE, settings['delay_min_seconds']),
-            'delay_max_seconds':max(INTERVESP_MIN_PAUSE, settings['delay_max_seconds'])}
+    return {**settings, 'delay_min_seconds':max(minimum, settings['delay_min_seconds']),
+            'delay_max_seconds':max(minimum, settings['delay_max_seconds'])}
 
 
 def parallel_cap():
@@ -152,6 +154,7 @@ class ManualRequest:
     def preview(self, queue, connection, cursor, sid, supplier, limit):
         code, adapter, base, is_enabled, crawl, old_rate = supplier
         from .source_jobs import RUNTIME_SOURCES
+        from universal_supplier.adapters import cnc1_metalcraft
         from universal_supplier.adapters.ivstankomaster import CODE as IVSTANKOMASTER
         require(code in RUNTIME_SOURCES and code == adapter, 'Сбор для этого источника не поддерживается')
         cfg=settings_for({'rate_settings':old_rate,'crawl_settings':crawl})
@@ -168,6 +171,9 @@ class ManualRequest:
         if code==IVSTANKOMASTER:
             require(rate['min_request_interval_seconds']>=2 and rate['max_concurrency']==1,
                     'Для Ивстанкомастер нужна пауза от двух секунд и один поток')
+        if code==cnc1_metalcraft.CODE:
+            require(rate['min_request_interval_seconds']>=cnc1_metalcraft.MIN_PAUSE and rate['max_concurrency']==1,
+                    'Для CNC1 нужна пауза от двух секунд и один поток')
         self.nonce=secrets.token_hex(16)
         self.supplier_id=sid
         modified=deepcopy(crawl or {})

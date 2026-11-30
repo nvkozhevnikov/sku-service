@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from universal_supplier.models import FetchRecord
+from universal_supplier.adapters import cnc1_metalcraft
 from universal_supplier.adapters.ivstankomaster import CODE as IVSTANKOMASTER
 from universal_supplier.http_capture import MAX_RESPONSE_BYTES,has_blocking_interstitial,sanitise_html
 from universal_supplier.commercial_persistence import HttpCapture,product_card_from_snapshot
@@ -21,9 +22,12 @@ from universal_supplier.http_capture import CaptureStatus
 SOURCES=('beka_mak','beka_mak_tr','intervesp','vekprom','kami','ltt_msk','ltt_sib','ltt_yug','uss_stanko')
 NATIVE_SOURCES=('partner_st','optimum')
 FROZEN_LIVE11_SOURCES=SOURCES+NATIVE_SOURCES
-RUNTIME_SOURCES=FROZEN_LIVE11_SOURCES+(IVSTANKOMASTER,)
+PASSIVE_RUNTIME_SOURCES=SOURCES+(IVSTANKOMASTER,cnc1_metalcraft.CODE)
+RUNTIME_SOURCES=FROZEN_LIVE11_SOURCES+(IVSTANKOMASTER,cnc1_metalcraft.CODE)
 
 def validate_url(code,url):
+    if code==cnc1_metalcraft.CODE:
+        return cnc1_metalcraft.checked_url(url,detail=True)
     if code==IVSTANKOMASTER:
         from universal_supplier.adapters.ivstankomaster import checked_url, DETAIL
         return checked_url(url, DETAIL)
@@ -50,6 +54,8 @@ def validate_url(code,url):
     return url
 
 def parse_existing(code,text,url,status=200):
+    if code==cnc1_metalcraft.CODE:
+        return cnc1_metalcraft.parse_detail(text,source_url=url)
     if code==IVSTANKOMASTER:
         from universal_supplier.adapters.ivstankomaster import parse_detail
         return parse_detail(text,source_url=url)
@@ -117,7 +123,7 @@ def load_manifest(settings,code,*,deadline,clock):
     return path,data
 
 def make_source_runner(code,*,repository_factory=None,transport_factory=None,clock=time.monotonic,runtime_backend_factory=None,runtime_clock=None):
-    if code not in (*SOURCES,IVSTANKOMASTER):raise ValueError('UNKNOWN_SOURCE_RUNNER')
+    if code not in PASSIVE_RUNTIME_SOURCES:raise ValueError('UNKNOWN_SOURCE_RUNNER')
     def run(job,config):
         if job.supplier_code!=code or job.adapter_name!=code:raise ValueError('SOURCE_JOB_NAMESPACE_MISMATCH')
         settings=job.settings_snapshot.get('crawl_settings') or {}
@@ -208,5 +214,5 @@ def make_source_runner(code,*,repository_factory=None,transport_factory=None,clo
     return run
 
 def register_source_jobs(registry):
-    for code in (*SOURCES,IVSTANKOMASTER):
+    for code in PASSIVE_RUNTIME_SOURCES:
         registry.register(code,make_source_runner(code),supported_crawl_types={'full'})
