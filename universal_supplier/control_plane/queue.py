@@ -241,6 +241,14 @@ class PostgresJobQueue:
         from .crash_reconciliation import reconcile
         return reconcile(cursor, code, int(owner), sha, run_id, started_at)
 
+    def record_worker_peak(self, job_id, peak_mb):
+        """Store the manual worker's peak memory in its run metadata (sizing evidence)."""
+        if type(job_id) is not int or type(peak_mb) is not int or peak_mb < 0:
+            raise ValueError('WORKER_PEAK_INVALID')
+        with self._connect() as connection, connection.transaction(), connection.cursor() as cursor:
+            cursor.execute("""UPDATE crawl_runs SET metadata=coalesce(metadata,'{}'::jsonb)||jsonb_build_object('worker_peak_rss_mb',%s::int)
+                WHERE id=(SELECT crawl_run_id FROM crawl_jobs WHERE id=%s)""", (peak_mb, job_id))
+
     def reconcile_crashed_manual_job(self, supplier_id, job_id, *, actor_id=None):
         """Reconcile a manual job already closed after an expired lease."""
         from .admin_store import PostgresAdminStore
@@ -594,6 +602,12 @@ class PostgresJobQueue:
             effective_maximum = ordinary_maximum if len(capacity) > 1 and capacity[1] else maximum
             if capacity[0] >= effective_maximum:
                 return None
+            if job_id is not None and capacity[0] > 0:
+                # Memory headroom is a second slot rule for manual workers; the
+                # first job always starts so the queue cannot stall on itself.
+                from .resource_guard import has_headroom
+                if not has_headroom():
+                    return None
             # Frozen deadlines remain evidence. An exact approved extension must
             # also govern queue expiry, before per-snapshot dispatch validation.
             protected_batch = protected_until = None
