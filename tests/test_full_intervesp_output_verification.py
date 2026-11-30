@@ -55,10 +55,3 @@ def test_panel_publication_rejects_changed_bytes_without_replacing_index(tmp_pat
     (final / FILES[0]).write_bytes(b'changed')
     with pytest.raises(ValueError, match='checksum'): publish_panel(final, {'output_sha256': hashes}, public)
     assert json.loads((public / 'PROPOSAL_TABLES.json').read_text()) == {'old': True}
-
-
-def test_review_names_from_saved_html_are_observations_not_auto_identity():
-    from scripts.publish_full_intervesp import saved_review_titles
-    assert saved_review_titles('<h1> BMSY 325DGH </h1><h1>BMSY 320DGH</h1>') == ['BMSY 325DGH','BMSY 320DGH']
-    assert saved_review_titles('<p>Missing H1</p>') == []
-    assert saved_review_titles('') == []

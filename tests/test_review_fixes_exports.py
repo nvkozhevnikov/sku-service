@@ -229,9 +229,8 @@ def test_stage6e_baseline_pins_001_015_with_runner_checksums():
 # 6/9. operational scripts --------------------------------------------------------
 
 def test_backup_scripts_write_partial_then_rename():
-    for name in ("docker_postgres_backup.sh", "docker_postgres_backup.ps1"):
-        text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
-        assert '-f "/backups/$1.partial"' in text and 'mv "/backups/$1.partial" "/backups/$1"' in text
+    text = (ROOT / "scripts" / "docker_postgres_backup.sh").read_text(encoding="utf-8")
+    assert '-f "/backups/$1.partial"' in text and 'mv "/backups/$1.partial" "/backups/$1"' in text
     shell = (ROOT / "scripts/docker_postgres_backup.sh").read_text(encoding="utf-8")
     assert 'BACKUP_DIR="$ROOT/backups"' in shell and "${1:-" not in shell
 

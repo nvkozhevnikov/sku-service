@@ -25,13 +25,12 @@ $env:CONTROL_PLANE_INSECURE_HTTP='YES' # explicit loopback-only UI; external sou
 URL:http://127.0.0.1:58161/competitor-monitoring/overview; existing ADMIN login.
 The same app serves /suppliers,/products,/runs,/review. No worker, supplier activation or automigration is started by opening the UI.
 
-```powershell
-powershell.exe -NoProfile -File scripts\run_competitor_scheduled.ps1 -PreflightOnly
-```
+The Windows wrapper `run_competitor_scheduled.ps1` was removed. On Linux the scheduled collection runs
+through the `competitor-worker` service of `compose.release.yml` (`scripts/rc_runtime.py --scheduled-competitors`).
 
 Preflight prints exact DB/role/search_path/12sources;0sourceHTTP/0collection. PostgreSQL must already run; the wrapper waits up to the existing5minute readiness budget and does not initialize/start/restore any DB.
 
-The single existing STERBRUST-COMPETITOR-DAILY-COLLECTION task now calls run_competitor_scheduled.ps1. Triggers/principal/settings unchanged:08:00Europe/Moscow. Native45pages/source,1800seconds, existing pacing/retries/source isolation/YouMetMANUAL_PENDING retained. No second daily task. No restart/replay of supplier LIVE11/R13.
+The single existing STERBRUST-COMPETITOR-DAILY-COLLECTION task formerly called the removed run_competitor_scheduled.ps1. Triggers/principal/settings unchanged:08:00Europe/Moscow. Native45pages/source,1800seconds, existing pacing/retries/source isolation/YouMetMANUAL_PENDING retained. No second daily task. No restart/replay of supplier LIVE11/R13.
 
 Manual source collection uses the same CollectionService via `scripts/rc_runtime.py --collect-competitors --source <existing-source> --max-pages <approved-bound>`. It requires an operator-authorized scope. The one MetalMaster/max1 integration canary is spent; do not repeat it as part of setup. Scheduled invocation uses --scheduled-competitors and the configured twelve sources.
 

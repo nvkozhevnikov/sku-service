@@ -41,8 +41,8 @@ powershell -NoProfile -Command "& 'D:\tools\pg17-runtime\bin\pg_ctl.exe' start -
    connections`.
 5. Stop (planned maintenance only): same pg_ctl with `stop -m fast`.
 
-Recovery of the 55449 rc-local cluster has its own guarded script
-(`scripts/start_local_rc_postgres.ps1`, `-RecoverStalePid`); do not mix the two.
+The former Windows rc-local 55449 cluster script was removed; the service now runs on Linux only
+(Docker, `compose.release.yml`, see `README_SERVER.md`).
 
 ## 2. Pre-flight before any LIVE window (checklist)
 
@@ -94,7 +94,8 @@ Exact LIVE launch conditions (all mandatory, in order):
    requires a new choice).
 2. New approval drafted against the NEW HEAD (code with the exception
    mechanism), SHA256 recorded; `requires_operator_confirmation` honored via
-   `start_supplier_system_once.ps1 -Approval <file> -Sha256 <sha> -ConfirmSha <sha> -Start`.
+   the approval/confirm flow of the Linux deployment (the Windows launcher
+   `start_supplier_system_once.ps1` was removed; see `README_SERVER.md`).
 3. Preflight §2 fully green, executed against the new HEAD.
 4. Execution window ≤24 h and time budget agreed (320 × 5 s ≈ 27 min pure
    pacing for A; ≈107 min for B) — the approval carries its own deadline.

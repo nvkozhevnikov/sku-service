@@ -83,48 +83,9 @@ def test_docker_runtime_contains_yml_policy():
     assert (ROOT / "config/yml_feed.json").is_file()
 
 
-def test_preview_selects_source_only_by_exact_working_volume_mount():
-    script = (ROOT / "scripts/start_admin_preview.ps1").read_text(encoding="utf-8")
-    assert '$mount.Name -eq $WorkingVolume' in script
-    assert '$mount.Destination -eq "/var/lib/postgresql/data"' in script
-    assert 'if ($name -match "postgres")' not in script
-
-
-def test_preview_database_is_detected_by_complete_schema():
-    script = (ROOT / "scripts/start_admin_preview.ps1").read_text(encoding="utf-8")
-    for table in ("source_products", "offers", "catalog_products", "catalog_offer_selection"):
-        assert f"public.{table}" in script
-    assert "Найдено несколько неразличимых баз со схемой" in script
-    assert "$databaseCandidates -contains $MaintenanceDatabase" in script
-    assert "pg_stat_database" in script and "xact_commit" in script
-    assert "$ranked[0].Commits -gt $ranked[1].Commits" in script
-
-
-def test_preview_has_no_silent_packaged_fallback_and_is_ps51_compatible():
-    script = (ROOT / "scripts/start_admin_preview.ps1").read_text(encoding="utf-8")
-    assert "falling back" not in script.lower()
-    assert "Get-Content $dump -AsByteStream" not in script
-    assert "docker cp" in script and "pg_dump" in script and "pg_restore" in script
-    assert "Assert-LoopbackPortAvailable $PreviewPort" in script
-    assert "Stop-PreviewWebQuietly" in script
-
-
-def test_preview_clean_restore_and_working_volume_never_deleted():
-    start = (ROOT / "scripts/start_admin_preview.ps1").read_text(encoding="utf-8")
-    stop = (ROOT / "scripts/stop_admin_preview.ps1").read_text(encoding="utf-8")
-    assert "DROP DATABASE IF EXISTS $PreviewDatabase" in start
-    assert "CREATE DATABASE $PreviewDatabase OWNER $PreviewRole" in start
-    assert "docker compose down -v" not in (start + stop)
-    assert "docker volume rm $WorkingVolume" not in (start + stop)
-    assert "docker volume rm $PreviewVolume" in stop
-
-
-def test_admin_unicode_uses_utf8_base64_transport_without_persisting_password():
-    helper = (ROOT / "scripts/create_preview_admin.ps1").read_text(encoding="utf-8")
+def test_admin_unicode_uses_utf8_base64_transport():
     create = (ROOT / "scripts/create_admin.py").read_text(encoding="utf-8")
-    assert "ToBase64String" in helper and "FIRST_ADMIN_DISPLAY_NAME_B64" in helper
     assert "base64.b64decode" in create and 'decode("utf-8")' in create
-    assert "Remove-Item Env:FIRST_ADMIN_PASSWORD" in helper
 
 
 class _TimestampCursor:

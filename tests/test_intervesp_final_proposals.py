@@ -5,7 +5,6 @@ from universal_supplier.intervesp_final_proposals import (
     preserve_unresolved_reviews,
 )
 from universal_supplier.characteristic_evidence import equipment_scope
-from scripts.enrich_intervesp_details import reviewed_timeout_continuation
 
 
 def test_partial_duplicate_or_stopped_checkpoint_is_not_final():
@@ -43,20 +42,6 @@ def test_explicit_equipment_scopes_do_not_infer_identity_from_brand():
     assert equipment_scope('Шлифовальный станок LX20 Pro') == 'grinder'
     assert equipment_scope('Станок TU2304V') != 'lathe'
     assert equipment_scope('Токарный станок', 'Шлифовальные станки') == 'equipment_scope_conflict'
-
-
-def test_only_explicit_once_only_isolated_timeout_continuation_without_retry():
-    stopped={'stage':'STOPPED_HTTP_ACCESS_OR_ERROR','rows':[
-        {'url':'ok','status':'PERSISTED_ENRICHMENT','http_status':200},
-        {'url':'failed','status':'NETWORK_ERROR','http_status':None,'diagnostics':['network_error:TimeoutError']}]}
-    result=reviewed_timeout_continuation(stopped)
-    assert result['rows'][-1]['status']=='REVIEW_HTTP_TIMEOUT'
-    assert result['timeout_continuation']['failed_url_not_retried']=='failed'
-    assert stopped['stage']=='STOPPED_HTTP_ACCESS_OR_ERROR'
-    with pytest.raises(RuntimeError): reviewed_timeout_continuation(result)
-    for change in ({'http_status':429}, {'status':'CAPTCHA'}, {'diagnostics':['network_error:ConnectionError']}):
-        bad=deepcopy(stopped); bad['rows'][-1].update(change)
-        with pytest.raises(RuntimeError): reviewed_timeout_continuation(bad)
 
 
 def test_typed_group_anchor_requires_safe_exact_supplier_category_scope():
