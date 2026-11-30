@@ -85,11 +85,13 @@ def register(app, ctx) -> None:
     def parallel_collection_page(request: Request):
         parallel_collection_guard(request)
         sources = parallel_collection_sources()
-        count = len(sources) if any(row['limit'] > 0 and not row['busy'] for row in sources) else 0
+        from ..manual_collection import parallel_cap
+        cap = parallel_cap()
+        count = min(len(sources), cap) if any(row['limit'] > 0 and not row['busy'] for row in sources) else 0
         resume_candidates = queue.manual_resume_candidates()
         return templates.TemplateResponse(request, 'manual_parallel.html',
             context(request, active='suppliers', sources=sources, parallel_options=range(1, count + 1),
-                    resume_candidates=resume_candidates, resume_options=range(1, len(sources) + 1)))
+                    resume_candidates=resume_candidates, resume_options=range(1, min(len(sources), cap) + 1)))
 
     def launch_parallel_jobs(planned, user_id, key):
         from ..manual_collection import launch

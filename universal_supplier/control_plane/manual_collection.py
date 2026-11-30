@@ -66,11 +66,22 @@ def manual_launch_settings(code, settings):
             'delay_max_seconds':max(INTERVESP_MIN_PAUSE, settings['delay_max_seconds'])}
 
 
-def parallel_limit(value):
-    from .source_jobs import RUNTIME_SOURCES
+def parallel_cap():
+    """Server ceiling for simultaneous manual collections (each is a worker process).
 
-    if type(value) is not int or not 1 <= value <= len(RUNTIME_SOURCES):
-        raise ValueError(f'Укажите число одновременных сборов от 1 до {len(RUNTIME_SOURCES)}')
+    STERBRUST_MAX_PARALLEL_SUPPLIERS caps it below the number of sources; size it
+    to the host memory. Unset or invalid means the number of sources.
+    """
+    from .source_jobs import RUNTIME_SOURCES
+    raw = os.environ.get('STERBRUST_MAX_PARALLEL_SUPPLIERS', '')
+    cap = int(raw) if raw.isdigit() and int(raw) >= 1 else len(RUNTIME_SOURCES)
+    return min(cap, len(RUNTIME_SOURCES))
+
+
+def parallel_limit(value):
+    cap = parallel_cap()
+    if type(value) is not int or not 1 <= value <= cap:
+        raise ValueError(f'Укажите число одновременных сборов от 1 до {cap}')
     return value
 
 
