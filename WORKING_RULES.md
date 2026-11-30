@@ -1,3 +1,15 @@
+# Working rules
+
+## Branches and deployment (owner rule, 2026-11-30)
+
+- `develop` is for development only. Feature and fix branches merge into it;
+  CI must be green there. Nothing is deployed from `develop`.
+- `production` is the only source for the server (`sku.tocomm.ru`, VM 103).
+  It moves only by fast-forward (or merge) from a `develop` commit whose CI is
+  green; never commit to it directly, never force-push or delete it.
+- Deploy only `production` (RUNBOOK.md §6.3). The server checkout stays on the
+  `production` branch, and `RELEASE_GIT_SHA` equals `origin/production`.
+
 # Policy V2 working rules
 
 OPERATOR-CONFIRMED 2026-10-08 (`bf5d1d67`) authorizes current V2.1 feature

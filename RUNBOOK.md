@@ -136,7 +136,10 @@ pass; find out why the database changed.
 2. Know the cost: new code changes the engine fingerprint. Pending jobs,
    approvals and "continue collection" links of the old code become invalid.
 3. Make a backup (§6.4).
-4. Put the reviewed revision into the checkout. Write its full SHA into
+4. Deploy only the `production` branch (WORKING_RULES.md, "Branches and
+   deployment"). First move `production` to the reviewed `develop` commit with
+   green CI (fast-forward), push it, then put exactly that revision into the
+   server checkout on its `production` branch. Write its full SHA into
    `RELEASE_GIT_SHA` in `.env.release`.
 5. `$C build web`.
 6. Only if the revision has new migrations: run
