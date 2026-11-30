@@ -1,10 +1,6 @@
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-from unittest.mock import patch
-
-from scripts.run_local_rc_ui import LocalRcReadOnlyStore
-from universal_supplier.control_plane.store import PostgresControlPlaneStore
 
 
 def test_rc_matching_page_shows_status_filters_both_sides_and_evidence():
@@ -40,17 +36,7 @@ def test_rc_matching_page_shows_status_filters_both_sides_and_evidence():
     assert "WP2 != base" in body and "Предполагаемый ID 18077" in body
 
 
-def test_rc_dashboard_labels_snapshot_and_passive_sources_truthfully():
-    rows = [{"code": "partner_st"}, {"code": "optimum"},
-            {"code": "beka_mak"}, {"code": "beka_mak_tr"}]
-    with patch.object(PostgresControlPlaneStore, "dashboard", return_value=rows):
-        labelled = object.__new__(LocalRcReadOnlyStore).dashboard()
-    assert all("55449" in row["data_source"] for row in labelled)
-    assert all("исторический снимок" in row["source_reason"] for row in labelled[:2])
-    assert "справочный источник" in labelled[-1]["source_reason"]
-    with patch.object(PostgresControlPlaneStore, "dashboard", return_value=[{"code": "partner_st"}]):
-        detail = object.__new__(LocalRcReadOnlyStore).suppliers()[0]
-    assert "исторический снимок" in detail["source_reason"]
+def test_rc_dashboard_templates_label_sources_and_link_proposals():
     # Dashboard since d5fe127: workspace grid + _supplier_cards partial; the proposals
     # link lives in the shared navigation (base.html). The former "не включают
     # отдельные диагностические предложения" note was removed from the UI there.

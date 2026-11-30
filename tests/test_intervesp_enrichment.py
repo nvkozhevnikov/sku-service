@@ -36,12 +36,3 @@ def test_brand_contradiction_is_not_auto_corrected():
 def test_base_model_does_not_match_suffixed_detail():
     row={**ROW,'model_candidate':'TU2304','title':'Станок JET TU2304'}
     with pytest.raises(ValueError): enrich_saved_detail(HTML.replace('LX20 Pro','TU2304V'),row,source_url=URL)
-
-
-def test_windows_robots_newlines_require_exact_original_digest():
-    import hashlib
-    from scripts.enrich_intervesp_details import verified_robots_text
-    body=b'User-agent: *\r\nCrawl-delay: 20\r\n'
-    expected=hashlib.sha256(body).hexdigest()
-    assert 'Crawl-delay: 20' in verified_robots_text(body.replace(b'\n',b'\r\n'),expected)
-    with pytest.raises(RuntimeError): verified_robots_text(body.replace(b'20',b'1'),expected)

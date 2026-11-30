@@ -98,19 +98,9 @@ rate/robots/SQL/identity guards и запрет импорта. Совмести
 истекло, draft остаётся evidence, а run отвергается. Нужен явно утверждённый новый
 execution window с сохранением исходного как evidence; этот commit его не выдаёт.
 
-Независимый Windows-host проверяется без БД/HTTP/worker:
-
-```powershell
-.\scripts\start_supplier_system_once.ps1 -Probe
-```
-
-Default inspect и будущий запуск используют один и тот же существующий CLI:
-
-```powershell
-.\scripts\start_supplier_system_once.ps1 -Approval "NEW_NOT_APPROVED.json" -Sha256 EXACT_SHA
-# Только после решения TLS, действующего окна и exact HEAD/SHA подтверждения:
-.\scripts\start_supplier_system_once.ps1 -Approval "NEW_NOT_APPROVED.json" -Sha256 EXACT_SHA -ConfirmSha EXACT_SHA -Start
-```
+Windows-launcher `start_supplier_system_once.ps1` и `one_shot_supplier_host.py` удалены: сервис
+работает только на Linux (Docker, `compose.release.yml`, см. `README_SERVER.md`).
+Исторический порядок inspect/confirm/start см. в `docs/history/`.
 
 Start перед созданием процесса проверяет подтверждение, SHA, SELECT-preflight и окно.
 Через local Windows CIM создаётся один скрытый исходный pythonw, без Windows Task,

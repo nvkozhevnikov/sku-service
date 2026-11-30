@@ -8,12 +8,10 @@
 
 Python 3.12+. Отдельное окружение: `.venv`. Зависимости см.
 `competitor_intel/requirements.txt`; Playwright использует установленный Edge.
-Первоначальная локальная инициализация: `python -m scripts.setup_competitor_dev_db`.
-Она разрешена только для NEW каталога `competitor-data/pg17` и свободного 55454.
-Повторный старт после остановки: `python -m scripts.start_competitor_dev_db`.
-Бинарники PG17.11 читаются из существующего runtime; приложение не запускает
-Docker, Windows service, cron или чужой кластер. Каталог runtime, пароль и локальный
-DSN находятся в `competitor-data/`, полностью исключённом из Git.
+Локальные Windows-скрипты `setup_competitor_dev_db` и `start_competitor_dev_db` удалены:
+сервис работает только на Linux (Docker, `compose.release.yml`, см. `README_SERVER.md`).
+Каталог runtime, пароль и локальный DSN находятся в `competitor-data/`,
+полностью исключённом из Git.
 
 ```powershell
 python -m competitor_intel --dev-config competitor-data/dev-config.json init-db

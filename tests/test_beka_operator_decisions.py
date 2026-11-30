@@ -23,12 +23,3 @@ def test_unrelated_card_not_relaxed_and_coolant_exclusion_specific():
     assert apply_decision(a)['ledger_disposition']=='EXCLUDED_OPERATOR_INSUFFICIENT_IDENTITY'
     other={**a,'url':'https://beka-mak.su/product/another-consumable/'}
     assert apply_decision(other)==other
-
-def test_operator_ledger_closed_without_global_suffix_change():
-    from scripts.close_beka_operator_ledger import prepare
-    audits,pairs=prepare()
-    assert len(audits)==29 and len(pairs)==3
-    assert sum(a['verdict']==RESOLVED for a in audits)==27
-    assert all(p.manufacturer_article is None for p,c in pairs)
-    assert len({p.site_internal_id for p,c in pairs})==3
-    assert normalize_model('BMSO-440CDGS')!=normalize_model('BMSO-440CDGS NC')

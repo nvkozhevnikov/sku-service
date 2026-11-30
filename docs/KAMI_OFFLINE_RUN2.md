@@ -33,19 +33,10 @@ change, matching, exports, scheduler, deployment, Sterbrust/ESOL writes.
 
 ## Two distinct runners
 
-* `scripts/run2_kami_products.py`: original LIVE runner, unchanged; requests
-  robots and product pages. NOT authorized under the current offline contract.
-* `scripts/run2_kami_offline.py`: frozen-only runner; no HTTP fallback. Default
-  invocation validates filesystem evidence only, with no database connections.
-  Future `--execute` is a distinct explicitly authorized operation, NOT part of
-  preparation and NOT executed merely because a DB becomes reachable.
-
-From the KAMI feature worktree with Python3.12 and repository PYTHONPATH:
-
-```powershell
-$env:PYTHONPATH=(Get-Location).Path
-& '..\sku-service\.venv-audit\Scripts\python.exe' -X utf8 scripts/run2_kami_offline.py
-```
+Both runners (`run2_kami_products.py`, LIVE; `run2_kami_offline.py`, frozen-only) were Windows-workstation
+one-off scripts and have been removed (service is Linux-only). Restore from git history if needed:
+`git log --diff-filter=D --oneline -- scripts/run2_kami_offline.py`.
+The offline contract stays: no HTTP fallback, filesystem-only validation, `--execute` a separate authorized step.
 
 ## Frozen pinning
 

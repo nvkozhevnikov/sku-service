@@ -7,7 +7,8 @@ on55461; new feature/QA/serving boundaries and pending migration018 are document
 [SUPPLIER_AUTOMATION.md](SUPPLIER_AUTOMATION.md). The frozen LIVE11/R13 checkout
 and original batch scope/HEAD approval remain separate; no new LIVE was executed.
 
-Serving application remains `../sku-service/scripts/run_local_rc_ui.py`, localhost
+Serving application remained the former Windows-only `run_local_rc_ui.py` (removed; the service now runs on
+Linux/Docker, see `README_SERVER.md`), localhost
 58097, existing authentication and templates. The sibling feature is not mounted
 as a second application and never inherits the serving DB config.
 

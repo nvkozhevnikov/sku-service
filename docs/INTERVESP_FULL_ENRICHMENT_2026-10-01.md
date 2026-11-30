@@ -41,7 +41,7 @@ Resume only `--identity-critical-only --resume-paused`. Minimum 125 GET / 2500 s
 After identity-critical coverage closes:
 
 1. `verify_intervesp_saved_replay.py --apply-replay`: all 1642 saved listings plus actually fetched successful details, backup first, fresh identity guards, advisory lock, exact no-op database replay; counts and current commercial projection must remain identical. Deferred buckets are recorded. Zero public GET. This is explicitly not full live RUN2.
-2. `publish_full_intervesp.py --output <new versioned final directory>`: read-only snapshot, full matching, strict NEW/characteristic/absence gates, no matching/selection SQL mutation; refuses partial coverage and existing output paths.
+2. `publish_full_intervesp.py` (removed with the Windows-only intervesp runners; restore from git history) `--output <new versioned final directory>`: read-only snapshot, full matching, strict NEW/characteristic/absence gates, no matching/selection SQL mutation; refuses partial coverage and existing output paths.
 3. `build_proposed_workbooks.mjs`: four diagnostic XLSX views from that final JSON, followed by render/visual inspection.
 4. `verify_full_intervesp_outputs.py --final ... --replay ... --publish-panel`: validate all actual files, hashes, XML UTF-8, rows, identities, NEW groups, NULL prices and exact saved replay; preserve old panel index and files, atomically expose a versioned local result.
 

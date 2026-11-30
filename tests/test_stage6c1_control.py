@@ -212,14 +212,3 @@ def test_qa_web_port_binding_is_explicit_loopback_58080():
     assert "host_ip: 127.0.0.1" in qa
     assert 'published: "55432"' in qa
     assert "${QA_VOLUME_NAME:-universal_supplier_stage6c1_qa_pgdata}" in qa
-
-
-def test_web_restart_preserves_host_binding_verification_path():
-    script = (ROOT / "scripts" / "verify_stage6c1_host_web.ps1").read_text(encoding="utf-8")
-
-    assert "docker port" in script
-    assert "NetworkSettings.Ports" in script
-    assert "Invoke-WebRequest" in script
-    assert "restart web" in script
-    assert "HostConfig.PortBindings" in script
-    assert "postgres_not_public = \"PASS\"" in script
