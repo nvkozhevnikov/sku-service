@@ -15,6 +15,7 @@ from .transport_diagnostics import MANUAL_DISCONNECT, MANUAL_TIMEOUT, MANUAL_TLS
 
 STATES=frozenset({'COMMITTED','HTTP_CAPTURED_NOT_COMMITTED','FAILED','NOT_REQUESTED','UNCERTAIN','QUARANTINED'})
 MANUAL_TRANSPORT_ERRORS = frozenset({MANUAL_TIMEOUT, MANUAL_DISCONNECT})
+CRASH_PROOF_KINDS = frozenset({'PRODUCT_SQL_ABSENT', 'DISCOVERY_NODE_WRITES_NO_SQL'})
 MANUAL_REDIRECT = 'manual_out_of_scope_redirect'
 MANUAL_STOP_INTERRUPTED = 'manual_stop_interrupted'
 STOPPED_REQUEST = 'RequestAborted:HOST_STOPPED'
@@ -344,6 +345,27 @@ class SourceCheckpoint:
             self.state['terminal'][url]={'state':'NOT_REQUESTED','receipt':deepcopy(receipt),'history':history}
             self.state['inflight'].pop(url)
             if url not in self.state['frontier']:self.state['frontier'].insert(0,url)
+    def reconcile_crashed_claims(self,proofs):
+        """Operator crash reconciliation after an expired lease (see crash_reconciliation).
+
+        A claim left in flight by a dead worker re-enters the frontier only with
+        an explicit proof: SQL shows nothing from this URL was committed in the
+        crashed run, or the claim is a discovery node, which writes no SQL.
+        The proof stays in the receipt history; claims without proof stay in flight.
+        """
+        with self._change():
+            origin={'source':self.state['source'],'job_id':self.state['job_id'],'manifest_sha256':self.state['manifest_sha256']}
+            for url,proof in proofs.items():
+                self.validator(url)
+                if (url not in self.state['inflight'] or not isinstance(proof,dict) or proof.get('sql_absent') is not True
+                        or proof.get('kind') not in CRASH_PROOF_KINDS):
+                    raise ValueError('CRASH_RECONCILIATION_PROOF_REQUIRED')
+                receipt={'url':url,'state':'NOT_REQUESTED','transport_started':None,
+                         'crash_reconciliation':deepcopy(proof),'origin':origin}
+                history=self.state['terminal'].get(url,{}).get('history',[])+[deepcopy(receipt)]
+                self.state['terminal'][url]={'state':'NOT_REQUESTED','receipt':receipt,'history':history}
+                self.state['inflight'].pop(url)
+                if url not in self.state['frontier']:self.state['frontier'].insert(0,url)
     def reauthorize_uncertain(self,urls):
         """Operator-signed mixed recovery only: proven no-response UNCERTAIN
         claims re-enter the frontier; receipt history is preserved."""

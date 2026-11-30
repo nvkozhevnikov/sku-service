@@ -218,10 +218,59 @@ class PostgresJobQueue:
                         WHERE id=%s""", (reason, run_id))
             cursor.execute("""UPDATE crawl_jobs SET status='stale_failed',finished_at=now(),
                 lease_expires_at=NULL,error_message=%s,updated_at=now() WHERE id=%s""", (reason, job_id))
+            reconciliation = self._reconcile_crash(cursor, run_id)
             PostgresAdminStore._audit(cursor, actor_id, 'MANUAL_COLLECTION_EXPIRED_CLOSED', 'crawl_job', job_id,
                 {'status':'running','run_id':run_id,'run_status':run_status,'heartbeat_at':heartbeat,'lease_expires_at':lease_expiry},
-                {'status':'stale_failed','run_id':run_id,'run_status':'partial' if run_status=='running' else run_status},
-                'Expired manual lease closed without starting a job or changing receipts')
+                {'status':'stale_failed','run_id':run_id,'run_status':'partial' if run_status=='running' else run_status,
+                 'crash_reconciliation':reconciliation},
+                'Expired manual lease closed; in-flight claims returned to the queue only with SQL proof')
+            return reconciliation
+
+    @staticmethod
+    def _reconcile_crash(cursor, run_id):
+        """Caller holds the domain advisory lock: no live worker owns the checkpoint."""
+        if run_id is None:
+            return None
+        cursor.execute("""SELECT s.code,r.started_at,r.metadata->'source_runtime'->>'owner_job_id',
+                   r.metadata->'source_runtime'->>'input_sha256'
+            FROM crawl_runs r JOIN suppliers s ON s.id=r.supplier_id WHERE r.id=%s""", (run_id,))
+        row = cursor.fetchone()
+        if not row or not row[1] or not row[2] or not row[3]:
+            return None
+        code, started_at, owner, sha = row
+        from .crash_reconciliation import reconcile
+        return reconcile(cursor, code, int(owner), sha, run_id, started_at)
+
+    def reconcile_crashed_manual_job(self, supplier_id, job_id, *, actor_id=None):
+        """Reconcile a manual job already closed after an expired lease."""
+        from .admin_store import PostgresAdminStore
+        from .source_canary import validate_config, validate_connection
+        validate_config(self.config)
+        with self._connect() as connection, connection.transaction(), connection.cursor() as cursor:
+            validate_connection(connection)
+            cursor.execute("""SELECT j.crawl_run_id,j.settings_snapshot->>'domain',s.base_url
+                FROM crawl_jobs j JOIN suppliers s ON s.id=j.supplier_id
+                WHERE j.id=%s AND j.supplier_id=%s AND j.status='stale_failed'
+                  AND j.error_message='ORCHESTRATOR_LEASE_EXPIRED_UNCERTAIN_RESULT'
+                  AND j.settings_snapshot ? 'manual_collection'
+                  AND NOT EXISTS (SELECT 1 FROM crawl_jobs newer WHERE newer.supplier_id=j.supplier_id
+                      AND newer.id>j.id AND newer.status<>'skipped_already_queued')
+                FOR UPDATE OF j""", (job_id, supplier_id))
+            row = cursor.fetchone()
+            if not row:
+                raise ValueError('Сверка доступна только для последнего задания, закрытого после сбоя.')
+            run_id, stored_domain, base_url = row
+            domain = normalized_domain(base_url)
+            if stored_domain != domain:
+                raise PermissionError('Домен задания не совпадает с доменом поставщика')
+            cursor.execute('SELECT pg_try_advisory_xact_lock(%s)', (advisory_lock_key(domain),))
+            if cursor.fetchone() != (True,):
+                raise PermissionError('Исполнитель ещё держит блокировку сайта. Проверьте статус позже.')
+            reconciliation = self._reconcile_crash(cursor, run_id)
+            PostgresAdminStore._audit(cursor, actor_id, 'MANUAL_COLLECTION_CRASH_RECONCILED', 'crawl_job', job_id,
+                None, {'run_id':run_id,'crash_reconciliation':reconciliation},
+                'In-flight claims returned to the queue only with SQL proof')
+            return reconciliation
 
     def recover_queued_manual_job(self, supplier_id, job_id, actor, key, *, cancel):
         """Recover or close the exact manual job before it has been claimed."""

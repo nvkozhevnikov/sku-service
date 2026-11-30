@@ -151,6 +151,28 @@ class SourceBackend:
             from .manual_saved_recovery import proven_wire_refusal
             if not proven_wire_refusal(receipt,entry):return 'UNKNOWN'
             proof = receipt['wire_evidence']
+        if proof and 'source_product_id' not in entry:
+            # A DISCOVERY entry is a newly found URL: no source product existed when
+            # it was planned. Bind by URL; any capture, product touch, observation or
+            # change history in the proof job's run window keeps the result UNKNOWN.
+            with self.repo.connection.cursor() as q:
+                q.execute("""SELECT j.settings_snapshot->'source_input',
+                    EXISTS(SELECT 1 FROM supplier_http_captures c
+                        WHERE c.supplier_id=s.id AND c.requested_url=%(url)s
+                        AND c.observed_at>=r.started_at AND (r.finished_at IS NULL OR c.observed_at<=r.finished_at)),
+                    EXISTS(SELECT 1 FROM source_products sp WHERE sp.supplier_id=s.id
+                        AND (sp.source_url=%(url)s OR sp.canonical_url=%(url)s)
+                        AND (sp.created_at>=r.started_at OR sp.updated_at>=r.started_at
+                             OR EXISTS(SELECT 1 FROM offer_commercial_observations o WHERE o.source_product_id=sp.id
+                                       AND o.observed_at>=r.started_at)
+                             OR EXISTS(SELECT 1 FROM entity_change_history h WHERE h.crawl_run_id=r.id
+                                       AND h.source_product_id=sp.id)))
+                    FROM crawl_jobs j JOIN crawl_runs r ON r.id=j.crawl_run_id
+                    JOIN suppliers s ON s.id=j.supplier_id
+                    WHERE j.id=%(job)s AND s.code=%(code)s""",
+                    {'url':entry['url'],'job':proof['job_id'],'code':self.code})
+                row=q.fetchone()
+            return 'NOT_FOUND' if row and digest(row[0])==receipt['origin']['manifest_sha256'] and not any(row[1:]) else 'UNKNOWN'
         if proof:
             with self.repo.connection.cursor() as q:
                 q.execute("""SELECT j.settings_snapshot->'source_input',
