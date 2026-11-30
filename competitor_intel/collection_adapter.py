@@ -118,7 +118,7 @@ def collect_source(repo,code,run,since,output,max_pages,deadline):
                     target=canonical(target)
                     if h.permitted(target) and target not in scheduled:queue.append((target,target_kind));scheduled.add(target)
             except Exception as error:
-                reason=type(error).__name__;stats['errors'].append({'url':url,'reason':reason})
+                reason=str(error) if isinstance(error,(SourceBlocked,ValueError)) and str(error) else type(error).__name__;stats['errors'].append({'url':url,'reason':reason})
                 with repo.store.conn.transaction(),repo.store.conn.cursor() as c:
                     c.execute("UPDATE competitor_source_surfaces sf SET status='ERROR',fetch_status=%s,reason='ACTUAL_ACCESS_FAILURE',observed_at=now() FROM competitor_sources s WHERE sf.source_id=s.id AND s.code=%s AND sf.canonical_url=%s",('HTTP_BLOCKED' if isinstance(error,SourceBlocked) else 'ERROR',code,url))
                 if isinstance(error,(SourceBlocked,TimeoutError)):break

@@ -78,7 +78,11 @@ def challenge(html):
     s = BeautifulSoup(html, 'html.parser')
     title = s.title.get_text(' ', strip=True).lower() if s.title else ''
     # A SmartCaptcha footer/script on a working shop is not a challenge.
-    return any(t in title for t in ('captcha','access denied','just a moment','доступ ограничен','проверка браузера'))
+    if any(t in title for t in ('captcha','access denied','just a moment','доступ ограничен','проверка браузера')): return True
+    # ServicePipe JS interstitial (nnov.kuvalda.ru since 2026-11): HTTP 200, no <title>, a
+    # tiny page whose only job is to run a browser challenge. A working shop that merely
+    # embeds a servicepipe script is large and has its own content, so it never matches.
+    return len(html) < 20000 and 'js-challenge-loader' in html and 'servicepipe.tech' in html
 
 class HttpTransport:
     def __init__(self, capture_dir, sleeper=time.sleep, rng=None):
