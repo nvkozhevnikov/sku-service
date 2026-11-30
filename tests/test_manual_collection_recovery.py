@@ -844,6 +844,7 @@ def test_close_expired_job_requires_expiry_released_lock_and_same_owner(expired,
             if 'FOR UPDATE OF j' in self.sql:
                 return (67,None,None,'beka-mak.su','https://beka-mak.su/') if expired else None
             if 'pg_try_advisory_xact_lock' in self.sql:return (lock_acquired,)
+            if "'source_runtime'" in self.sql:return ('beka_mak',None,None,None)  # crash reconciliation: no checkpoint
             if 'FROM crawl_runs' in self.sql:return ('running',run_owner)
             raise AssertionError(self.sql)
 
