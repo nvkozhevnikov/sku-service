@@ -117,3 +117,22 @@ def _no_external_dns(monkeypatch):
         return real(host, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", guarded)
+
+
+# Frozen production evidence (LIVE11 recovery, commercial receipts) was captured on
+# the retired Windows workstation cluster and pins its identity. Production code
+# now expects the Linux cluster; replay tests opt into the capture-era identity.
+WINDOWS_ERA_TARGET = {
+    'host': '127.0.0.1', 'port': 55461, 'dbname': 'rc_verify_vi_20261019',
+    'system_identifier': '7698346631476390904',
+    'pgdata': 'C:\\Users\\man503\\.codex\\visualizations\\2026\\10\\19\\01a153ff-dc7c-77b3-a6be-d05f81a86e5c\\rc-pg-20261019',
+}
+
+
+@pytest.fixture
+def windows_era_target(monkeypatch):
+    from universal_supplier.control_plane import source_canary
+    monkeypatch.setattr(source_canary, 'TARGET', dict(WINDOWS_ERA_TARGET))
+    monkeypatch.setattr(source_canary, 'SYSTEM', WINDOWS_ERA_TARGET['system_identifier'])
+    monkeypatch.setattr(source_canary, 'PGDATA', Path(WINDOWS_ERA_TARGET['pgdata']))
+    return source_canary.TARGET

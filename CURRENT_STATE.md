@@ -21,7 +21,9 @@ The structure is in [ARCHITECTURE.md](ARCHITECTURE.md).
 - `develop` contains all feature branches (merged 2026-11-26) and the second
   developer's supplier-recovery work (merged 2026-11-27).
 - Review of 2026-11-26 and its fixes: [docs/REVIEWS/2026-11-26.md](docs/REVIEWS/2026-11-26.md).
-  CI is green on Ubuntu and Windows plus a scratch-PostgreSQL migration job.
+  CI runs on Ubuntu plus a scratch-PostgreSQL migration job.
+- Since 2026-11-30 the service is Linux-only: Windows code paths, DPAPI
+  vaults, PowerShell and LOCALAPPDATA scripts were removed.
 - Migrations 001–023. 018 was renamed to 022 (`RENAMED_MIGRATIONS` in the
   migration runner).
 - Cleanup of 2026-11-28: unused scripts and unreachable core modules removed,

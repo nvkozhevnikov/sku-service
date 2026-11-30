@@ -18,14 +18,8 @@ TARGET={'host':DATABASE[0],'port':DATABASE[1],'dbname':DATABASE[2],
         'system_identifier':SYSTEM,'pgdata':str(PGDATA)}
 
 def same_database(saved):
-    """Database identity equality; pgdata compared OS-neutrally.
-
-    str(Path('C:/...')) renders with backslashes on Windows and slashes elsewhere,
-    so a snapshot saved on the operator's Windows host must still match on Linux.
-    """
-    if not isinstance(saved,dict) or set(saved)!=set(TARGET):return False
-    norm=lambda d:{**d,'pgdata':str(d.get('pgdata') or '').replace('\\','/')}
-    return norm(saved)==norm(TARGET)
+    """Exact database identity equality (host, port, name, cluster id, PGDATA)."""
+    return isinstance(saved,dict) and saved==TARGET
 
 def limit_value(value):
     if type(value) is not int or not 1<=value<=100000:raise ValueError('Общий лимит должен быть целым от 1 до 100000')

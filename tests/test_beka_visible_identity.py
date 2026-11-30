@@ -62,17 +62,6 @@ def test_saved29_scope_regression():
     assert Counter(a['verdict'] for a in result)=={RESOLVED:24,CONTRADICTION:3,INSUFFICIENT:1,STALE:1}
     assert sum(a['verdict']==RESOLVED for a,r in zip(result,rows) if r['origin']=='HUMAN')==19
 
-def test_scoped_bilingual_view_preserves_raw_identity_and_aliases():
-    from scripts.match_beka_visible_identity import visible_context
-    raw={'supplier_code':'beka_mak_tr','name':'BMSY-320DGH','raw_data':{
-        'source_identity':{'raw_model':'BMSY-320DGH'},
-        'source_content':{'source_category':'Band saw','technical_properties':[['Blade Dimensions','4160x34x1.1 mm']]}}}
-    import copy
-    before=copy.deepcopy(raw); view=visible_context(raw)
-    assert raw==before and view['name']==raw['name']
-    assert view['raw_data']['source_identity']==raw['raw_data']['source_identity']
-    assert 'ленточнопильный станок' in view['raw_data']['source_content']['source_category']
-
 def test_current_proposal_keeps_prior1802_and_never_confirms_alias_only():
     from scripts.audit_beka_visible_identity import load,OUT,PRIOR
     current=load(OUT/'CANONICAL_VISIBLE_CONTEXT/MATCHING_AFTER.json')['rows']

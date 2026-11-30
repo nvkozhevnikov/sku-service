@@ -1,11 +1,10 @@
 """Server-side encrypted credentials; master key is provisioned outside data/Git.
 
-Missing Linux credentials require an administrator to reconnect. DPAPI bytes are
-never imported or decrypted. No raw key is returned to API clients or exporters.
+Missing credentials require an administrator to reconnect. Keys stored by the
+former Windows DPAPI vault are never imported. No raw key is returned to API clients or exporters.
 """
 import os
 import re
-import stat
 from pathlib import Path
 from .storage import uid
 
@@ -14,12 +13,12 @@ class ServerVault:
     def __init__(self,directory,key_file=None):
         self.root=Path(directory).resolve();self.key_file=Path(key_file).resolve() if key_file else None
         self.root.mkdir(parents=True,exist_ok=True,mode=0o700)
-        if os.name!='nt' and self.root.stat().st_mode & 0o077:
+        if self.root.stat().st_mode & 0o077:
             raise ValueError('Каталог ключей должен иметь права0700.')
 
     def _cipher(self):
         if not self.key_file or not self.key_file.is_file():raise ValueError('Администратор должен настроить серверное хранилище и повторно подключить ключ.')
-        if os.name!='nt' and self.key_file.stat().st_mode & 0o077:raise ValueError('Файл master key должен иметь права0600/0400.')
+        if self.key_file.stat().st_mode & 0o077:raise ValueError('Файл master key должен иметь права0600/0400.')
         from cryptography.fernet import Fernet
         return Fernet(self.key_file.read_bytes().strip())
 

@@ -32,27 +32,23 @@ def isolated_store(tmp_path_factory):
         # Not configured on this machine (e.g. CI): an explicit setting that is wrong still fails below.
         pytest.skip('isolated PostgreSQL runtime not configured (COMPETITOR_TEST_PG_BIN / pg_ctl on PATH)')
     pg_ctl = Path(binary) / 'pg_ctl' if binary else Path(found)
-    suffix = '.exe' if os.name == 'nt' else ''
-    pg_ctl = pg_ctl.with_suffix(suffix)
     if not pg_ctl.is_file():
         pytest.fail('Set COMPETITOR_TEST_PG_BIN; an isolated PostgreSQL runtime is required')
     root = tmp_path_factory.mktemp('surface_pg')
     data = root / 'data'
-    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
 
     def command(args):
-        # Windows server descendants may retain pipe handles even with pg_ctl
-        # -l. File output avoids waiting for a running server to close a pipe.
+        # File output avoids waiting for a running server to close a pipe.
         with (root / 'commands.log').open('ab') as output:
             return subprocess.run(args, check=True, stdout=output, stderr=output,
-                                  timeout=40, creationflags=flags)
+                                  timeout=40)
 
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     # New cluster and new sequences only; never contact the business port55454.
     assert port != 55454
-    command([str(pg_ctl.parent / ('initdb' + suffix)), '-D', str(data),
+    command([str(pg_ctl.parent / 'initdb'), '-D', str(data),
              '-U', 'competitor_dev', '--auth=trust', '--encoding=UTF8', '--no-locale'])
     started = False
     store = None
@@ -62,15 +58,7 @@ def isolated_store(tmp_path_factory):
         started = True
         params = dict(host='127.0.0.1', port=port, user='competitor_dev')
         with psycopg.connect(**params, dbname='postgres', autocommit=True) as conn:
-            # PostgreSQL on Windows can return a native-codepage path setting
-            # despite UTF8 database encoding; preserve its bytes for identity.
-            raw = conn.execute("SELECT current_setting('data_directory')::bytea").fetchone()[0]
-            try:
-                actual = raw.decode('utf-8')
-            except UnicodeDecodeError:
-                if os.name != 'nt':
-                    raise
-                actual = raw.decode('mbcs')
+            actual = conn.execute("SELECT current_setting('data_directory')").fetchone()[0]
             assert Path(actual).resolve() == data.resolve()
             conn.execute('CREATE DATABASE sterbrust_competitor_intel')
         # Explicit test adapter: reuse actual Store.save/query methods against

@@ -1,8 +1,6 @@
-"""Bounded, one-use Windows session around the existing LIVE11 worker."""
-from contextlib import contextmanager
+"""Bounded, one-use session around the existing LIVE11 worker."""
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import ctypes
 import hashlib
 import json
 import os
@@ -55,19 +53,6 @@ def execution_deadline(value):
     p = policy(value); s = context(value)
     # Before launch this is only a launch deadline, never a running lease.
     return datetime.fromisoformat(s['work_until'] if s else p['launch_not_after'])
-
-
-@contextmanager
-def keep_awake(api=None):
-    """Thread-scoped idle-sleep request; screen, power plan and security remain unchanged."""
-    if api is None:
-        if os.name != 'nt': raise RuntimeError('WINDOWS_REQUIRED')
-        api = ctypes.windll.kernel32.SetThreadExecutionState
-        api.argtypes = [ctypes.c_uint32]; api.restype = ctypes.c_uint32
-    if not api(0x80000001): raise RuntimeError('WINDOWS_KEEP_AWAKE_FAILED')
-    try: yield
-    finally:
-        if not api(0x80000000): raise RuntimeError('WINDOWS_KEEP_AWAKE_RELEASE_FAILED')
 
 
 class Controller:

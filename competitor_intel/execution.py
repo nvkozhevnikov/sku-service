@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
-import json, logging, os, time, uuid
+import fcntl, json, logging, os, time, uuid
 from logging.handlers import RotatingFileHandler
 
 SOURCES={'kuvalda_nnov','metalmaster','jet_online','stanki_ru','titaniumgroup','youmet','jettools_ru','rustan','belmash','harvey_rus','amur_stan','lasercut_ru'}
@@ -34,29 +34,16 @@ def execution_lock(directory):
     try:
         if f.seek(0,2)==0:f.write(b'0');f.flush()
         f.seek(0)
-        try:
-            if os.name=='nt':
-                import msvcrt
-                msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
-            else:
-                import fcntl
-                fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except OSError:raise AlreadyRunning() from None
         try:yield
-        finally:
-            f.seek(0)
-            if os.name=='nt':msvcrt.locking(f.fileno(),msvcrt.LK_UNLCK,1)
-            else:fcntl.flock(f,fcntl.LOCK_UN)
+        finally:fcntl.flock(f,fcntl.LOCK_UN)
     finally:f.close()
 
 def atomic_json(path,value):
     path=Path(path);tmp=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
     tmp.write_text(json.dumps(value,ensure_ascii=False,indent=2,default=str),encoding='utf-8')
-    for attempt in range(20):
-        try:os.replace(tmp,path);return
-        except PermissionError:
-            if os.name!='nt' or attempt==19:raise
-            time.sleep(.025)  # Windows readers may briefly deny delete sharing.
+    os.replace(tmp,path)
 
 def stop_requested(runtime,result):
     """A STOP belongs to exactly this run/process, never a future scheduled run."""

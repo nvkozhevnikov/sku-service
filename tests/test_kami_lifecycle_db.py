@@ -19,7 +19,6 @@ from universal_supplier.yml_feed import PostgresFeedStore,FeedPolicy,build_yml
 from universal_supplier.yml_feed import selected_row_violations
 from universal_supplier.xml_export import generate_canonical_xml
 from universal_supplier.control_plane.store import PostgresControlPlaneStore,ProductFilters
-from scripts.recover_kami_selection_predelete import exact_missing
 
 ROOT=Path(__file__).resolve().parents[1]
 DB='universal_supplier_kami_lifecycle_test_20261006'
@@ -52,11 +51,7 @@ def scratch_config():
             pytest.fail('Ephemeral mode must never target the operator scratch port')
         return ScratchConfig(host,port,DB,os.environ.get('KAMI_LIFECYCLE_TEST_USER','kami_app'),
                              os.environ['KAMI_LIFECYCLE_TEST_PASSWORD'],'disable')
-    receipt=json.loads((ROOT/'reports/KAMI_INTEGRATION_2026-10-05/CANONICAL_AUTHORITY_RC_2026-10-06/SCRATCH_READY.json').read_bytes())
-    assert receipt['database']==DB and receipt['system_identifier']=='7693098812512405428'
-    private=Path(os.environ['LOCALAPPDATA'])/'UniversalSupplier/kami-rc-20261005/runtime.json'
-    values=json.loads(private.read_bytes())
-    return ScratchConfig('127.0.0.1',OPERATOR_SCRATCH_PORT,DB,'kami_app',values['DB_PASSWORD'],'disable')
+    pytest.skip('Operator scratch cluster was Windows-only; use KAMI_LIFECYCLE_TEST_EPHEMERAL=YES with a loopback container')
 
 
 @pytest.fixture
@@ -195,12 +190,6 @@ def test_matching_quarantine_rollback(fixture):
 
 def test_canonical_apply_twice_noop(fixture):
     f=fixture;f['store'].apply(f['store'].evaluate_all(POLICY));second=f['store'].apply(f['store'].evaluate_all(POLICY));assert second['changed']==0
-
-
-def test_recovery_plan_guarded_noop_from_actual_db(fixture):
-    f=fixture;rows=[r[0] for r in f['c'].execute('SELECT to_jsonb(t) FROM catalog_offer_selection t ORDER BY catalog_product_id')]
-    assert exact_missing(rows,rows,{f['catalog']})==[]
-    assert [r[0] for r in f['c'].execute('SELECT to_jsonb(t) FROM catalog_offer_selection t ORDER BY catalog_product_id')]==rows
 
 
 def test_ordinary_reconciliation_no_SQL_or_DELETE(fixture):

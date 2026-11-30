@@ -41,7 +41,7 @@ python -m pytest -q
 ```
 
 Run the suite serially: some tests are parametrized by timestamps and break
-under `pytest -n`. CI (`.github/workflows/tests.yml`) runs it on Ubuntu and Windows
+under `pytest -n`. CI (`.github/workflows/tests.yml`) runs it on Ubuntu
 and also applies the migrations to a scratch PostgreSQL.
 
 Any change to `*.py` under `universal_supplier/` or `sterbrust_matching/`
@@ -59,5 +59,5 @@ Do not use `docker-compose.server.yml` on a server. It is the older FINAL RC
 topology with its own PostgreSQL container; see the warning in
 [README_SERVER.md](README_SERVER.md).
 
-`docker-compose.yml` is the historical local Windows setup. Its instructions are
+`docker-compose.yml` is the historical local setup. Its instructions are
 in [docs/history/README_STAGE6E.md](docs/history/README_STAGE6E.md).

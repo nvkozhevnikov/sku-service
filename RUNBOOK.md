@@ -1,48 +1,17 @@
 # RUNBOOK — operator procedures
 
-There are two deployments (see [ARCHITECTURE.md](ARCHITECTURE.md), "Deployments"):
+The service runs only on Linux: a server in deployment contract mode
+(`compose.release.yml`) — §6. The former local Windows cluster
+(system identifier 7698346631476390904) was retired on 2026-11-30; its
+procedure is in git history.
 
-- the historical local Windows cluster — §1;
-- a server in deployment contract mode (`compose.release.yml`) — §6.
-
-§2–§5 apply to both. No procedure here performs a LIVE supplier request,
+§2–§5 apply to the server. No procedure here performs a LIVE supplier request,
 production write, push, merge or import unless it says so and names the
 approval it needs.
 
-## 1. Local Windows cluster: PostgreSQL 55461 after a reboot
+## 1. (removed)
 
-This section applies only to the historical local deployment on the
-operator's Windows machine. For a server see §6.
-
-Cluster: PG 17.11, port 55461, database `rc_verify_vi_20261019`,
-system identifier **7698346631476390904**.
-PGDATA: `C:/Users/man503/.codex/visualizations/2026/10/19/01a153ff-dc7c-77b3-a6be-d05f81a86e5c/rc-pg-20261019`
-Binaries: `D:\tools\pg17-runtime\bin` (PG17.11 including lib/plpgsql.dll).
-The historical temporary runtime is incomplete and must not be used for restore.
-This reduced local runtime lacks UTC/Europe-Moscow timezone aliases; use a fixed
-+00:00 offset for canonical backup hashes. Linux needs a complete PG distribution.
-
-1. Check it is really down: port 55461 must not be listening and no
-   `postgres.exe` holds it (`netstat -ano -p tcp | findstr :55461`).
-2. If `postmaster.pid` exists and its PID is dead (Windows killed the
-   postmaster at shutdown): PRESERVE it first — copy to
-   `postmaster.pid.original.<timestamp>` — then remove the original.
-   Never clear pid/lock files silently; never initdb or overwrite PGDATA.
-3. Start (PowerShell, from any directory):
-
-```bash
-powershell -NoProfile -Command "& 'D:\tools\pg17-runtime\bin\pg_ctl.exe' start -D 'C:/Users/man503/.codex/visualizations/2026/10/19/01a153ff-dc7c-77b3-a6be-d05f81a86e5c/rc-pg-20261019' -l '<PGDATA>/restart-<date>.log' -w -t 60"
-```
-
-4. Verify identity before ANY further step (expected exactly):
-   db `rc_verify_vi_20261019`, version `17.11`, system id
-   `7698346631476390904`, port 55461. WAL redo after an unclean OS shutdown
-   is normal; the log must end with `database system is ready to accept
-   connections`.
-5. Stop (planned maintenance only): same pg_ctl with `stop -m fast`.
-
-Recovery of the 55449 rc-local cluster has its own guarded script
-(`scripts/start_local_rc_postgres.ps1`, `-RecoverStalePid`); do not mix the two.
+The local Windows cluster procedure was removed with Windows support.
 
 ## 2. Pre-flight before any LIVE window (checklist)
 
@@ -94,7 +63,8 @@ Exact LIVE launch conditions (all mandatory, in order):
    requires a new choice).
 2. New approval drafted against the NEW HEAD (code with the exception
    mechanism), SHA256 recorded; `requires_operator_confirmation` honored via
-   `start_supplier_system_once.ps1 -Approval <file> -Sha256 <sha> -ConfirmSha <sha> -Start`.
+   the approval/confirm flow of the Linux deployment (the Windows launcher
+   `start_supplier_system_once.ps1` was removed; see `README_SERVER.md`).
 3. Preflight §2 fully green, executed against the new HEAD.
 4. Execution window ≤24 h and time budget agreed (320 × 5 s ≈ 27 min pure
    pacing for A; ≈107 min for B) — the approval carries its own deadline.
@@ -175,6 +145,22 @@ pass; find out why the database changed.
    Then grant `rc_runtime` (and `competitor_runtime` where relevant) the
    rights on the new tables, as in RELEASE_20261116.md steps 2–3.
 7. `$C up -d web`. Check `/ready` (§6.1), a login, and one page per role.
+
+Competitor collector rights. `RUNTIME_GRANTS_REFERENCE.json` from the
+27.11.2026 package gives `competitor_runtime` only SELECT/INSERT. The
+collector also needs UPDATE: it writes the run result and uses
+`ON CONFLICT DO UPDATE`. Without it every manual run fails with
+`execution/report InsufficientPrivilege` (HTTP 503 in the panel) and leaves a
+`RUNNING` row that blocks the next start (`START_BLOCKED_ORPHAN`). Grant once
+after a restore:
+
+```sql
+GRANT UPDATE ON competitor.competitor_runs, competitor.competitor_pages,
+  competitor.competitor_page_versions, competitor.competitor_source_surfaces,
+  competitor.competitor_ai_analysis TO competitor_runtime;
+```
+
+No DELETE and no DDL are needed.
 
 ### 6.4 Backup
 

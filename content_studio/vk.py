@@ -10,7 +10,8 @@ from threading import RLock
 
 from .content import square_jpeg
 from .storage import Conflict, now, packed, uid
-from .vk_transport import VkClient,VkError,WindowsVault
+from .vk_transport import VkClient,VkError
+from .secret_store import ServerVault
 from .vk_setup import user_token_input, photo_setup
 
 TARGET=68800619
@@ -18,7 +19,7 @@ TARGET=68800619
 
 class VkService:
     def __init__(self,store,client=None,vault=None):
-        self.store=store;self.client=client or VkClient();self.vault=vault or WindowsVault(store.root/'credentials');self.lock=RLock()
+        self.store=store;self.client=client or VkClient();self.vault=vault or ServerVault(store.root/'credentials');self.lock=RLock()
         if store.initialize_schema:
             with store.connection() as c:
                 c.executescript('''

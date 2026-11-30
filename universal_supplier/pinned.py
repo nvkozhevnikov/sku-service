@@ -16,9 +16,11 @@ TARGET_PG_VERSION = "17.11"
 TARGET_ADDRESS = (TARGET_HOST, TARGET_PORT, TARGET_DATABASE)
 TARGET_RUNTIME_ROLE = "rc_runtime"
 
-# Local historical cluster identity; the default when no deployment contract is set.
-HISTORICAL_SYSTEM_IDENTIFIER = "7698346631476390904"
-HISTORICAL_PGDATA = "C:/Users/man503/.codex/visualizations/2026/10/19/01a153ff-dc7c-77b3-a6be-d05f81a86e5c/rc-pg-20261019"
+# Production Linux cluster (VM 103, PostgreSQL container, since 27.11.2026); the
+# default when no deployment contract is set. The former Windows workstation
+# cluster (7698346631476390904) is retired: jobs signed for it do not resume.
+DEFAULT_SYSTEM_IDENTIFIER = "7712806569708572710"
+DEFAULT_PGDATA = "/var/lib/postgresql/data"
 
 # Unified RC database on the same cluster/port.
 UNIFIED_RC_DATABASE = "sterbrust_unified_rc_20261019"

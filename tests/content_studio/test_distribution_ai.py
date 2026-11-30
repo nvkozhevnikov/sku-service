@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from content_studio.ai import AIClient, AIService, AIVault, endpoint
+from content_studio.ai import AIClient, AIService, endpoint
 from content_studio.app import create_app
 from content_studio.composition import generate
 from content_studio.distribution import detect_tags, normalize_tags, site_link, apply_footer
@@ -167,10 +167,12 @@ def test_ai_redirect_never_follows_or_retries_or_echoes_provider_error():
         connect.return_value.request.assert_called_once()
 
 
-def test_ai_key_encrypted_with_real_windows_dpapi(tmp_path):
+def test_ai_key_encrypted_with_server_vault(tmp_path):
     import os
-    if os.name!='nt':pytest.skip('Windows DPAPI only')
-    vault=AIVault(tmp_path)
+    from cryptography.fernet import Fernet
+    from content_studio.secret_store import ServerVault
+    key=tmp_path/'master.key';key.write_bytes(Fernet.generate_key());os.chmod(key,0o600)
+    vault=ServerVault(tmp_path/'ai',key)
     ref=vault.put(KEY)
     assert vault.get(ref)==KEY
-    assert KEY.encode() not in (tmp_path/(ref+'.dpapi')).read_bytes()
+    assert KEY.encode() not in (tmp_path/'ai'/(ref+'.fernet')).read_bytes()

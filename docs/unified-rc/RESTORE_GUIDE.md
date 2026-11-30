@@ -14,7 +14,9 @@ checks and existing-user login receipts are in the current handoff manifest.
 3. Restore the eight immutable Studio media files into the new configured persistent
    media directory and verify SHA values. There is no SQLite fallback.
 4. Reapply the reviewed current runtime grants from DATABASE_METADATA.json using
-   separate owner/runtime roles (rc_runtime/competitor_runtime). Runtime must remain
+   separate owner/runtime roles (rc_runtime/competitor_runtime). competitor_runtime
+   also needs UPDATE on five competitor tables (RUNBOOK.md §6.3, "Competitor
+   collector rights"); the 27.11 grants reference omits it. Runtime must remain
    NOSUPERUSER/NOCREATEDB/NOCREATEROLE and without CREATE in content_studio. Provision
    actual credentials privately; passwords/master/API keys are excluded from code
    and evidence ZIPs. API refs require separate reconnect; external calls stayNO.

@@ -111,7 +111,7 @@ OPERATOR-CONFIRMED: develop/production immutable; current KAMI RUN2 must use
 frozen evidence with supplier HTTP0. Stop if existing runner requires HTTP.
 REPOSITORY-VERIFIED: all9 predecessor file hashes match; KAMI feature HEAD
 292bd0cf27f2fc8f6f4577560cbb1d824b0880ae and existing dirty changes retained.
-Current run2_kami_products.py requires supplier robots/product GET. NOT EXECUTED;
+Former run2_kami_products.py (removed, Windows-only) required supplier robots/product GET. NOT EXECUTED;
 no offline replay substituted or matching gate relaxed. Isolated55451 read-only
 connection failed; today's live DB identity/migrations/counts UNKNOWN.
 Historical RUN1 remains VERIFIED5264products/5264inactive offers/no links; this

@@ -358,4 +358,4 @@ def launch(job_id, *, key=None):
     if key is not None:env['SESSION_SIGNING_SECRET']=key
     subprocess.Popen([sys.executable,'-B','-m','universal_supplier.control_plane.manual_worker','--job-id',str(job_id)],
         cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),close_fds=True,env=env)
+        close_fds=True,env=env)

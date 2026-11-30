@@ -17,6 +17,8 @@ from test_source_runtime import Backend
 from test_host_fetch import Clock
 from test_partner_pilot import CFG
 
+pytestmark=pytest.mark.usefixtures('windows_era_target')  # frozen Windows-era evidence
+
 
 @pytest.fixture
 def stopped(monkeypatch,tmp_path):

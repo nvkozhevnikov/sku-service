@@ -19,6 +19,8 @@ from test_partner_pilot import CFG
 from test_source_runtime import Backend
 from test_host_fetch import Clock
 
+pytestmark=pytest.mark.usefixtures('windows_era_target')  # frozen Windows-era evidence
+
 
 def denied(*a,**kw):
     raise AssertionError('OFFLINE_NO_NETWORK_OR_POSTGRES')

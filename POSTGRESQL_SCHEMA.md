@@ -87,7 +87,7 @@ Run it as the database owner. In `compose.release.yml` neither `web` nor the wor
 PostgreSQL 17.11 in both deployments (see ARCHITECTURE.md, "Deployments"):
 
 - Server, contract mode: a host service on `127.0.0.1:55461`, database `rc_verify_vi_20261019`, outside Compose.
-- Historical local Windows cluster: the same port and database name; see RUNBOOK.md §1.
+- The former local Windows cluster used the same port and database name; it was retired on 2026-11-30.
 
 The Stage 3D Compose setup (`docker-compose.yml`, volume `universal_supplier_pgdata`) is historical; `docs/POSTGRES_DOCKER_DEPLOYMENT.md` and `docs/POSTGRES_BACKUP.md` describe it.
 
