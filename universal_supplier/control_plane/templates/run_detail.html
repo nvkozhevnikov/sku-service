@@ -33,11 +33,17 @@
   {% endif %}
   {% if stop_reason or item.status=='failed' %}
     <p>{{ job_message(stop_reason or meta.get('failure')) or 'Сбор остановлен. Подробности доступны администратору.' }}</p>
-  {% elif item.status=='partial' and rt.get('remaining')==0 and rt.get('discovery_remaining',0)==0 %}
+  {% elif item.status=='partial' and rt.get('remaining')==0 and rt.get('discovery_remaining',0)==0 and not rt.get('skipped_pagination_sections') %}
     <p>Очередь обработана. Ниже причины, по которым часть карточек не сохранилась.</p>
   {% endif %}
   {% if rt.get('remaining') %}<p>В очереди осталось карточек: {{rt.remaining}}</p>{% endif %}
   {% if rt.get('discovery_remaining') %}<p>Осталось проверить страниц каталога: {{rt.discovery_remaining}}</p>{% endif %}
+  {% if rt.get('skipped_pagination_sections') %}
+    <p>Разделов с пропущенными страницами: {{rt.skipped_pagination_sections|length}}. Полнота каталога не подтверждена.</p>
+    <details><summary>Разделы с пропущенными страницами</summary>
+      <pre>{{rt.skipped_pagination_sections|join('\n')}}</pre>
+    </details>
+  {% endif %}
   {% if rt.get('network_retry_count') %}<p>Повторный сбор сетевых ошибок. Карточек в этой попытке: {{rt.network_retry_count}}</p>{% endif %}
   {% if rt.get('run_duration_budget_seconds') %}<p>Лимит этого продолжения: {{(rt.run_duration_budget_seconds // 3600)|int}} ч.</p>{% endif %}
   {% if manual_resume_available %}

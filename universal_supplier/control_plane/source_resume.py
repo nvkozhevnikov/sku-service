@@ -424,7 +424,7 @@ class SourceCheckpoint:
             if previous.get('state') not in (None,'NOT_REQUESTED'):raise ValueError('REUSED_SCOPE_CANNOT_DOWNGRADE')
             self.state['frontier'].remove(url)
             self.state['terminal'][url]={'state':'QUARANTINED','receipt':deepcopy(receipt),'history':previous['history']+[deepcopy(receipt)]}
-    def complete_discovery_node(self,url,children,*,evidence_sha256,products=()):
+    def complete_discovery_node(self,url,children,*,evidence_sha256,products=(),pagination_skipped=False):
         children=list(children)
         if len(evidence_sha256)!=64 or any(c not in '0123456789abcdef' for c in evidence_sha256):raise ValueError('DISCOVERY_EVIDENCE_SHA256')
         with self._change():
@@ -437,11 +437,19 @@ class SourceCheckpoint:
             self.state['inflight'].pop(url);self.state['visited'].append(url)
             prior=self.state['terminal'].pop(url,None)
             receipt={'evidence_sha256':evidence_sha256,'children':list(children),'products':deepcopy(list(products))}
+            if pagination_skipped:
+                receipt['pagination_skipped']=True
             if prior:receipt['history']=prior['history']
             self.state['discovery_receipts'][url]=receipt
     def finish_discovery(self,*,category_failures=()):
         with self._change():
             self.state['discovery_finished']=True;self.state['category_failures']=list(category_failures)
     @property
+    def skipped_pagination_sections(self):
+        return sorted(url for url,receipt in self.state['discovery_receipts'].items()
+                      if receipt.get('pagination_skipped') is True)
+    @property
     def complete(self):
-        return bool(self.state['discovery_finished'] and not self.state['category_failures'] and not self.state['frontier'] and not self.state['inflight'] and all(r['state']=='COMMITTED' for r in self.state['terminal'].values()))
+        return bool(self.state['discovery_finished'] and not self.state['category_failures']
+                    and not self.skipped_pagination_sections and not self.state['frontier']
+                    and not self.state['inflight'] and all(r['state']=='COMMITTED' for r in self.state['terminal'].values()))

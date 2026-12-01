@@ -47,7 +47,9 @@ def validate_node(code,url):
 def decode_node(code,url,body):
     """Return (child discovery nodes, provisional product entries)."""
     if code==stanko_tech.CODE:return stanko_tech.decode_catalog(url,body)
-    if code==cnc1_metalcraft.CODE:return cnc1_metalcraft.decode_catalog(url,body)
+    if code==cnc1_metalcraft.CODE:
+        children,products,_=cnc1_metalcraft.decode_catalog(url,body)
+        return children,products
     if code==IVSTANKOMASTER:return decode_iv_catalog(url,body)
     if code=='kami':
         from universal_supplier.adapters.kami import parse_listing

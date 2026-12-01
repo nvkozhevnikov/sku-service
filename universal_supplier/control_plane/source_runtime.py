@@ -18,6 +18,7 @@ from .source_discovery import HOSTS, root_urls, validate_node, decode_node
 from .source_jobs import RUNTIME_SOURCES, NATIVE_SOURCES, validate_url, parse_existing
 from .rate_control import SystemClock
 from .source_backend import SourceUpdateRejected
+from universal_supplier.adapters import cnc1_metalcraft
 from universal_supplier.adapters.intervesp import IntervespCategoryPage
 from universal_supplier.commercial_persistence import HttpCapture, product_card_from_snapshot
 from universal_supplier.http_capture import (ProductTargetOutsideBatch, UrllibPublicHttpClient,
@@ -590,7 +591,11 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     if not outcomes or outcomes[0].error or outcomes[0].response.status_code!=200:raise ValueError(fetcher.stop_reason or 'DISCOVERY_HTTP_FAILED')
                     network_backoff=0
                     rec=records[node];body=read_body(rec)
-                    children,products=decode_node(code,node,body)
+                    pagination_skipped=False
+                    if code==cnc1_metalcraft.CODE:
+                        children,products,pagination_skipped=cnc1_metalcraft.decode_catalog(node,body)
+                    else:
+                        children,products=decode_node(code,node,body)
                     if new_discovery:
                         candidates=[]
                         for candidate in products:
@@ -600,7 +605,8 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                                 candidates.append(candidate)
                         products=candidates
                     # Source parser validates every detail candidate before SQL.
-                    discovery.complete_discovery_node(node,children,evidence_sha256=rec['evidence_sha256'],products=products)
+                    discovery.complete_discovery_node(node,children,evidence_sha256=rec['evidence_sha256'],
+                                                      products=products,pagination_skipped=pagination_skipped)
                     consecutive_card_errors=0
                     found=len({p['url'] for r in discovery.state['discovery_receipts'].values() for p in r.get('products',[])})
                     if backend:backend.progress({'collection_mode':mode,'phase':'DISCOVERY','found':found,'processed':0,'remaining':found,'discovery_visited':len(discovery.state['visited']),'discovery_remaining':len(discovery.state['frontier']),'request_metrics':fetcher.metrics.as_metadata()})
@@ -610,7 +616,12 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 if not discovery.state['frontier']:discovery.finish_discovery()
                 candidates={p['url']:p for r in discovery.state['discovery_receipts'].values() for p in r.get('products',[])}
                 entries=[candidates[u] for u in sorted(candidates)[:limit]]
-                frozen_json(folder/'manifest.json',{'format':'source-discovered-manifest/v1','supplier_code':code,'input_sha256':sha,'entries':entries,'traversal_finished':not bool(discovery.state['frontier']),'external_catalog_completeness':'NOT_PROVEN'})
+                skipped_sections=discovery.skipped_pagination_sections
+                manifest={'format':'source-discovered-manifest/v1','supplier_code':code,'input_sha256':sha,
+                          'entries':entries,'traversal_finished':not (discovery.state['frontier'] or skipped_sections),
+                          'external_catalog_completeness':'NOT_PROVEN'}
+                if skipped_sections:manifest['skipped_pagination_sections']=skipped_sections
+                frozen_json(folder/'manifest.json',manifest)
                 if new_discovery:
                     frozen_urls={entry['url'] for entry in entries}
                     wire_scope={public_transport_url(url):url for url in frozen_urls}
@@ -875,6 +886,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
         # Result always describes actual commits and checkpoints, even if SQL
         # raised after committing but before a local terminal receipt was saved.
         metrics=fetcher.metrics.as_metadata() if fetcher else {}
+        skipped_sections=discovery.skipped_pagination_sections
         if original['mode']=='DISCOVERY':
             candidates={p['url']:p for r in discovery.state['discovery_receipts'].values() for p in r.get('products',[])}
             entries=[candidates[u] for u in sorted(candidates)[:limit]]
@@ -889,21 +901,22 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                        if item['receipt'].get('isolation',{}).get('category') in MANUAL_TRANSPORT_ERRORS]
         deferred=len(deferred_urls)
         quarantined=[x['receipt'] for x in cp.state['terminal'].values() if x['state']=='QUARANTINED']
-        result={'status':'partial' if termination or errors or remaining or deferred or (manual and quarantined) else 'succeeded','supplier_code':code,'collection_mode':mode,
+        result={'status':'partial' if termination or errors or remaining or deferred or skipped_sections or (manual and quarantined) else 'succeeded','supplier_code':code,'collection_mode':mode,
             'crawl_run_id':run_id,'owner_job_id':owner,'input_sha256':sha,'checkpoint':str(cp.path),
             'manifest':str(manifest_path),'manifest_sha256':hashlib.sha256(manifest_path.read_bytes()).hexdigest(),'found':len(locals().get('entries',[])),
             'processed':sum(x['state']!='NOT_REQUESTED' for x in cp.state['terminal'].values()),'remaining':remaining,'discovery_visited':len(discovery.state['visited']),
             'discovery_remaining':len(discovery.state['frontier'])+len(discovery.state['inflight']),
             'discovered_urls_total':len(candidates) if original['mode']=='DISCOVERY' else len(entries),'selected_urls':len(entries),
             'discovery_complete':bool(original['mode']=='DISCOVERY' and discovery.state['discovery_finished']
-                                      and not discovery.state['frontier'] and not deferred_count(discovery)),
+                                      and not discovery.state['frontier'] and not deferred_count(discovery)
+                                      and not skipped_sections),
             'external_catalog_completeness':'NOT_PROVEN','deactivation_allowed':False,
             'sql_committed':sum(x['state']=='COMMITTED' for x in cp.state['terminal'].values()),
             'deferred':deferred,'deferred_urls':deferred_urls,'network_pauses':network_pauses,
             'network_retry_count':len(retry_network) if retry_network is not None else None,
             'sql_committed_this_job':len(committed),'rows':rows,'errors':len(errors)+len(quarantined),'error_details':errors,
             'quarantined':quarantined,
-            'collection_complete':not termination and not errors and not remaining and not deferred
+            'collection_complete':not termination and not errors and not remaining and not deferred and not skipped_sections
                                   and not any(x['state']!='COMMITTED' for x in cp.state['terminal'].values()),
             'sql_counts':sql_counts if counts_known else None,
             'parsed_this_job':len(rows),
@@ -913,6 +926,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             'resume_uncertain':locals().get('plan',{}).get('uncertain',[]),'matching_applied':identity.get('matching_applied',False),
             'robots_policy_exception_applied':robots_exception_applied,
             'identity_post_processing':identity}
+        if skipped_sections:result['skipped_pagination_sections']=skipped_sections
         result['transport_errors']=[o.error_diagnostics for o in fetcher.outcomes if o.error_diagnostics] if fetcher else []
         if robots_pacing is not None:result['robots_pacing']=robots_pacing
         if source_pacing is not None:result['source_pacing']=source_pacing

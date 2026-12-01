@@ -42,6 +42,22 @@ def test_real_run_route_separates_all_phases_and_escapes_sql_error():
     assert '<SQL failed>' not in r.text
 
 
+def test_run_shows_cnc1_skipped_catalog_pages_when_all_cards_were_saved():
+    section = 'https://cnc1.ru/catalog/stanki/tokarnye_stanki/'
+
+    class Store(UnavailableControlPlaneStore):
+        def run(self, run_id):
+            return {'id':run_id,'supplier_name':'CNC1','status':'partial','fetched_count':2,'errors':[],
+                    'metadata':{'source_runtime':{'remaining':0,'discovery_remaining':0,
+                                                  'skipped_pagination_sections':[section]}}}
+
+    client = TestClient(create_app(store=Store('offline'),auth_required=False))
+    page = client.get('/runs/161')
+    assert page.status_code == 200
+    assert 'Разделов с пропущенными страницами: 1' in page.text and section in page.text
+    assert 'часть карточек не сохранилась' not in page.text
+
+
 def test_history_covers_offer_events_and_separates_timestamps_for_partner():
     class Cursor:
         def __enter__(self):return self

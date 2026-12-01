@@ -71,6 +71,7 @@ def _catalog_link(source_url, href, *, detail=False):
 
 
 def decode_catalog(source_url, body):
+    """Return legal child sections, on-page candidates and a pagination warning."""
     checked_url(source_url)
     dom = BeautifulSoup(body, "html.parser")
     if dom.select_one(PRODUCT) or not dom.select_one("h1#pagetitle"):
@@ -87,14 +88,18 @@ def decode_catalog(source_url, body):
         target_path = urlsplit(target).path
         if target_path != path and target_path.startswith(path):
             children.add(target)
+    pagination_skipped = False
     for link in dom.select('a[rel~="next"][href], .module-pagination a[href], .ajax_load_btn[data-url]'):
-        href = link.get("href") or link.get("data-url")
-        if urlsplit(urljoin(source_url, href)).query:
-            # CNC1 robots.txt disallows query URLs. Do not substitute an AJAX call.
-            raise ValueError("CNC1_QUERY_PAGINATION_DISALLOWED")
-        target = _catalog_link(source_url, href)
-        if target != BASE + path:
-            raise ValueError("CNC1_PAGINATION_SECTION_CHANGED")
+        # CNC1 paginates via query URLs or AJAX. Keep only products already on
+        # this page and ordinary category links; never enqueue a pager URL.
+        if link.get("data-url"):
+            pagination_skipped = True
+            continue
+        try:
+            if _catalog_link(source_url, link.get("href") or source_url) != BASE + path:
+                pagination_skipped = True
+        except ValueError:
+            pagination_skipped = True
     for link in dom.select(f"{LISTING} a.js-notice-block__title[href]"):
         # The catalog table can display only the model and code in the link
         # body. Its title carries the full name for each machine variant.
@@ -109,7 +114,7 @@ def decode_catalog(source_url, body):
         if urlsplit(target).path != path and urlsplit(target).path.startswith(path):
             products.add(target)
     return sorted(children), [{"url": url, "discovery_evidence": "cnc1_metalcraft_machine_link"}
-                              for url in sorted(products)]
+                              for url in sorted(products)], pagination_skipped
 
 
 def _amount(raw):

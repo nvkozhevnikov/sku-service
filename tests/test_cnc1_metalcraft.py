@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from universal_supplier.adapters.cnc1_metalcraft import BASE, CODE, MSL_SECTION, ROOT, parse_detail
+from universal_supplier.adapters.cnc1_metalcraft import BASE, CODE, MSL_SECTION, ROOT, decode_catalog, parse_detail
 from universal_supplier.commercial import PriceState
 from universal_supplier.commercial_persistence import normalize_availability
 from universal_supplier.control_plane.adapter_registry import default_adapter_registry
@@ -127,8 +127,18 @@ def test_discovery_is_limited_to_machine_catalog_without_query_pagination():
                 CATEGORY.replace("cnc1.ru", "cnc1.ru.evil.invalid"), BASE + "/catalog/tool/"):
         with pytest.raises(ValueError):
             (validate_url if bad.startswith(URL) else validate_node)(CODE, bad)
-    with pytest.raises(ValueError, match="QUERY_PAGINATION_DISALLOWED"):
-        decode_node(CODE, CATEGORY, (listing() + '<a rel="next" href="?PAGEN_2=2">2</a>').encode())
+
+
+@pytest.mark.parametrize("pager", [
+    '<a rel="next" href="?PAGEN_2=2">2</a>',
+    '<a class="ajax_load_btn" href="#" data-url="/ajax/items.php">Показать ещё</a>',
+    '<a rel="next" href="https://evil.invalid/catalog/stanki/pages/">2</a>',
+])
+def test_disallowed_pagination_preserves_visible_products_and_is_recorded(pager):
+    children, products, skipped = decode_catalog(CATEGORY, (listing() + pager).encode())
+    assert not children
+    assert [item["url"] for item in products] == [URL]
+    assert skipped
 
 
 def test_msl_series_can_be_discovered_with_unbranded_listing_title():

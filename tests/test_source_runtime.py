@@ -40,7 +40,8 @@ def isolation(monkeypatch,tmp_path):
 
 def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',backend=None,config=None,
           new_search=False,known_card=False,all_known=False,redirect_to_known=False,
-          rate_options=None,respect_live_robots_pace=False,admin_pace_priority=False,intervesp_categories=()):
+          rate_options=None,respect_live_robots_pace=False,admin_pace_priority=False,
+          intervesp_categories=(),cnc1_pagination=False):
     from xml.sax.saxutils import escape
     from universal_supplier.control_plane.manual_collection import MANUAL_EXECUTION
 
@@ -54,8 +55,10 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
         from test_ivstankomaster import URL,card
         body,url,charset,_=card('<p>280600 (с НДС)</p>').encode(),URL,'utf-8',None
     elif code=='cnc1_metalcraft':
-        from test_cnc1_metalcraft import URL,card
+        from test_cnc1_metalcraft import BASE, ROOT, URL, card
         body,url,charset,_=card().encode(),URL,'utf-8',None
+        second_category=BASE+ROOT+'zatochnye_stanki/'
+        second_product=second_category+'stanok-2/'
     elif code=='stanko_tech':
         from test_stanko_tech import URL,card
         body,url,charset,_=card().encode(),URL,'utf-8',None
@@ -83,7 +86,7 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
         if respect_live_robots_pace:crawl['respect_live_robots_pace']=True
         if admin_pace_priority:crawl['admin_pace_priority']=True
         supplier=(code,code,base+'/',True,crawl,rate.snapshot())
-        snapshot=build_preview(1,supplier,[],config,1,'DISCOVERY',
+        snapshot=build_preview(1,supplier,[],config,2 if cnc1_pagination else 1,'DISCOVERY',
                                discovery_known_urls=[known] if known_card or all_known else [])['snapshot']
         snapshot['manual_collection']={'robots_attempts':1}
         job=replace(job,settings_snapshot=snapshot)
@@ -103,10 +106,18 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
                 from test_cnc1_metalcraft import CATEGORY, listing
                 if target in root_urls(code):
                     content=(f'<h1 id="pagetitle">Станки</h1><div class="catalog_section_list">'
-                             f'<a class="item_block_href" href="{CATEGORY}">Токарные станки</a></div>')
+                             f'<a class="item_block_href" href="{CATEGORY}">Токарные станки</a>')
+                    if cnc1_pagination:
+                        content+=f'<a class="item_block_href" href="{second_category}">Заточные станки</a>'
+                    content+='</div>'
                     return HttpResponse(target,200,'text/html',content.encode())
+                if cnc1_pagination and target==second_category:
+                    return HttpResponse(target,200,'text/html',listing(second_product).encode())
                 if target==CATEGORY:
-                    return HttpResponse(target,200,'text/html',listing(url).encode())
+                    extra='<a rel="next" href="?PAGEN_2=2">2</a>' if cnc1_pagination else ''
+                    return HttpResponse(target,200,'text/html',(listing(url)+extra).encode())
+                if cnc1_pagination and target==second_product:
+                    return HttpResponse(target,200,'text/html',card(second_product,identifier='75001').encode())
             if code=='stanko_tech':
                 from test_stanko_tech import CATEGORY, listing
                 if target in root_urls(code):
@@ -159,6 +170,30 @@ def test_manual_new_search_uses_real_adapter_after_discovery(code):
     if code=='stanko_tech':
         from test_stanko_tech import CATEGORY
         assert [target for target,_,_ in calls]==['https://stanko-tech.ru/robots.txt',*root_urls(code),CATEGORY,url]
+
+
+def test_cnc1_pagination_skips_followup_and_saves_cards_from_both_sections():
+    from test_cnc1_metalcraft import BASE, CATEGORY, CODE, ROOT
+    from universal_supplier.control_plane.source_runtime import evidence_root
+
+    run,_,backend,calls,first_product=setup(CODE,'DISCOVERY',new_search=True,cnc1_pagination=True)
+    second_section=BASE+ROOT+'zatochnye_stanki/'
+    second_product=second_section+'stanok-2/'
+    result=run()
+    assert result['status']=='partial' and result['termination_reason'] is None
+    assert not result['discovery_complete'] and not result['collection_complete']
+    assert result['remaining']==result['discovery_remaining']==0
+    assert result['sql_committed']==len(backend.writes)==2
+    assert not result['deactivation_allowed'] and not result['matching_applied']
+    assert result['skipped_pagination_sections']==[CATEGORY]
+    assert [target for target,_,_ in calls]==[
+        BASE+'/robots.txt',BASE+ROOT,CATEGORY,second_section,first_product,second_product]
+    manifest=json.loads(Path(result['manifest']).read_text(encoding='utf-8'))
+    assert not manifest['traversal_finished'] and manifest['skipped_pagination_sections']==[CATEGORY]
+    checkpoint=evidence_root()/'discovery'/CODE/'job-1'/'checkpoint.json'
+    state=json.loads(checkpoint.read_text(encoding='utf-8'))
+    assert state['discovery_finished'] and not state['inflight'] and not state['frontier']
+    assert state['discovery_receipts'][CATEGORY]['pagination_skipped'] is True
 
 
 @pytest.mark.parametrize('all_known',[False,True])
