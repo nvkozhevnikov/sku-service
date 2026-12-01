@@ -121,6 +121,8 @@ def job_message(value):
         return 'Не удалось получить правила сайта (robots.txt). До карточек сбор не дошёл.'
     if upper in {'ROBOTS_NOT_PROVEN','ROBOTS_NOT_TEXT'}:
         return 'Сайт не предоставил пригодный robots.txt. Карточки не запрашивались.'
+    if upper == 'ROBOTS_REQUIRES_SLOWER_PROFILE':
+        return 'Правила сайта требуют более длинной паузы. Проверьте настройки скорости перед запуском.'
     if upper == 'CNC1_QUERY_PAGINATION_DISALLOWED':
         return 'CNC1 предлагает следующую страницу через адрес, запрещённый правилами сайта. Обход не завершён.'
     if upper == 'CNC1_METALCRAFT_MACHINE_NOT_CONFIRMED':
@@ -195,6 +197,8 @@ def collection_issue_message(receipt):
         return job_message(reason) if 'EXISTING_LINK_CONFLICT' in str(reason) else 'Обновление требует проверки сопоставления.'
     if category == 'identity':
         return 'Не удалось подтвердить, что это тот же товар. Карточка пропущена.'
+    if category == 'page_role' and reason == 'INTERVESP_CATEGORY_NOT_PRODUCT':
+        return 'По этому адресу открыт раздел каталога. Адрес пропущен.'
     if category == 'parse':
         return 'Не удалось разобрать данные карточки. Карточка пропущена.'
     if category == 'http':

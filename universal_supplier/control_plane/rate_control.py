@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from email.utils import parsedate_to_datetime
 import random
 import threading
@@ -178,6 +178,23 @@ class DomainRateLimiter:
         self.random_uniform = random_uniform or random.uniform
         self._lock = threading.Lock()
         self._next_start = 0.0
+
+    def raise_minimum_interval(self, minimum: float) -> DomainRatePolicy:
+        """Increase the site minimum without releasing or resetting the start gate."""
+        with self._lock:
+            policy = self.policy
+            if minimum <= policy.min_request_interval_seconds:
+                return policy
+            configured_minimum = policy.min_request_interval_seconds
+            self.policy = replace(
+                policy, min_request_interval_seconds=minimum,
+                jitter_min_seconds=max(0.0, configured_minimum + policy.jitter_min_seconds - minimum),
+                jitter_max_seconds=max(0.0, configured_minimum + policy.jitter_max_seconds - minimum),
+            )
+            # The robots request has completed. Waiting from now also respects
+            # the greater interval before the first catalog request.
+            self._next_start = max(self._next_start, self.clock.monotonic() + minimum)
+            return self.policy
 
     def wait(self, metrics: RequestMetrics | None = None,
              *, deadline: float | None = None) -> float:

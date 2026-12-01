@@ -139,6 +139,10 @@ def original_capture_present(receipt,entry):
 
 def quarantine_evidence_present(receipt,entry):
     category=receipt.get('isolation',{}).get('category')
+    if category == 'page_role':
+        return (receipt.get('origin',{}).get('source')=='intervesp'
+                and receipt['isolation'].get('reason')=='INTERVESP_CATEGORY_NOT_PRODUCT'
+                and original_capture_present(receipt,entry))
     if category == MANUAL_STOP_INTERRUPTED:
         try:return _manual_stop_proven(receipt, entry)
         except (OSError,ValueError,KeyError,TypeError):return False
@@ -211,7 +215,7 @@ def classify(entries,receipts,sql_probe,*,source,parent_job_id,manifest_sha256):
             if state=='HTTP_CAPTURED_NOT_COMMITTED' and not original_capture_present(receipt,entry):state='UNCERTAIN'
             if state=='QUARANTINED' and not quarantine_evidence_present(receipt,entry):state='UNCERTAIN'
             if state=='QUARANTINED' and not (receipt.get('isolation',{}).get('before_ingest') is True and
-                    receipt['isolation'].get('category') in ('parse','identity','http','matching','operator_scope',
+                    receipt['isolation'].get('category') in ('parse','identity','http','matching','operator_scope','page_role',
                                                             MANUAL_REDIRECT,MANUAL_STOP_INTERRUPTED,MANUAL_TLS_EOF,
                                                             *MANUAL_TRANSPORT_ERRORS)):state='UNCERTAIN'
             if state=='QUARANTINED' and receipt['isolation']['category']=='matching':

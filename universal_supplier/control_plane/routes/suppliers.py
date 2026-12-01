@@ -64,7 +64,6 @@ def register(app, ctx) -> None:
         return user, raw
 
     def parallel_collection_sources():
-        from ..manual_collection import manual_launch_settings
         from ..source_jobs import RUNTIME_SOURCES
         from ..supplier_automation import settings_for
         from universal_supplier.adapters.ivstankomaster import CODE as discovery_source
@@ -78,7 +77,7 @@ def register(app, ctx) -> None:
             sources.append(dict(id=row['id'], name=row.get('name') or row['code'],
                                 mode='DISCOVERY' if row['code']==discovery_source or not available else 'REFRESH',
                                 busy=bool(busy),limit=available or 20,
-                                settings=manual_launch_settings(row['code'], settings_for(row))))
+                                settings=settings_for(row)))
         return sources
 
     @app.get('/suppliers/manual-parallel', response_class=HTMLResponse)
@@ -222,12 +221,15 @@ def register(app, ctx) -> None:
 
     @app.get("/suppliers/{supplier_id}", response_class=HTMLResponse)
     def supplier_detail(request: Request, supplier_id: int):
-        guard(request); item = next((x for x in store.suppliers() if int(x["id"]) == supplier_id), None)
+        user=guard(request); item = next((x for x in store.suppliers() if int(x["id"]) == supplier_id), None)
         if not item: raise HTTPException(404, "Поставщик не найден")
         policies = effective_crawl_settings(item.get("crawl_settings"))
+        from ..manual_collection import manual_form_defaults
         from ..supplier_automation import public_settings
+        parsing=public_settings(item)
         return templates.TemplateResponse(request, "supplier_detail.html", context(request, item=item,
-            parsing=public_settings(item), policies=policies, active="suppliers"))
+            parsing=parsing, manual_defaults=manual_form_defaults(item,parsing['settings'],can_edit=user.role=='ADMIN'),
+            policies=policies, active="suppliers"))
 
     @app.post('/suppliers/{supplier_id}/manual-start')
     async def manual_start(request: Request,supplier_id: int):

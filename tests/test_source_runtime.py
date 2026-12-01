@@ -39,7 +39,8 @@ def isolation(monkeypatch,tmp_path):
     monkeypatch.setattr('psycopg.connect',deny)
 
 def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',backend=None,config=None,
-          new_search=False,known_card=False,all_known=False,redirect_to_known=False):
+          new_search=False,known_card=False,all_known=False,redirect_to_known=False,
+          rate_options=None,respect_live_robots_pace=False,intervesp_categories=()):
     from xml.sax.saxutils import escape
     from universal_supplier.control_plane.manual_collection import MANUAL_EXECUTION
 
@@ -60,9 +61,12 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
     from universal_supplier.ltt_uss_capture import sanitise_for_charset
     clean=sanitise_for_charset(body,charset)
     product=parse_existing(code,clean.decode(),url);ext=product.external_id if code in ('kami','partner_st','optimum') else product.site_internal_id
-    rate=compile_policy(code,'https://'+HOSTS[code],{'jitter_max_seconds':0})
+    rate=compile_policy(code,'https://'+HOSTS[code],{'jitter_max_seconds':0, **(rate_options or {})})
+    refresh_entries=[{'url':address,'source_external_id':str(90000+i)}
+                     for i,address in enumerate(intervesp_categories)]
+    refresh_entries.append({'url':url,'source_external_id':ext})
     value={'format':'source-runtime-input/v1','supplier_code':code,'mode':mode,
-        'entries':[{'url':url,'source_external_id':ext}] if mode=='REFRESH' else [],
+        'entries':refresh_entries if mode=='REFRESH' else [],
         'seeds':root_urls(code) if mode=='DISCOVERY' else [],'rate_policy':rate.snapshot(),'engine_sha256':engine_fingerprint()}
     job=CrawlJob(1,1,code,code,'https://'+HOSTS[code]+'/','manual','full','running',datetime.now(timezone.utc),
         {'source_input':value,'rate_settings':rate.snapshot(),'crawl_settings':{'collection_mode':mode,'persist_source_data':True,'max_products':5,'max_discovery_pages':5,'host_policy_approval':approval_for('https://'+HOSTS[code])}})
@@ -72,7 +76,9 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
         from test_source_canary import CFG
         from universal_supplier.control_plane.source_canary import build_preview
         config=CFG
-        supplier=(code,code,base+'/',True,{'host_policy_approval':approval_for(base)},rate.snapshot())
+        crawl={'host_policy_approval':approval_for(base)}
+        if respect_live_robots_pace:crawl['respect_live_robots_pace']=True
+        supplier=(code,code,base+'/',True,crawl,rate.snapshot())
         snapshot=build_preview(1,supplier,[],config,1,'DISCOVERY',
                                discovery_known_urls=[known] if known_card or all_known else [])['snapshot']
         snapshot['manual_collection']={'robots_attempts':1}
@@ -82,6 +88,12 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
         def get_validated(self,target,*,validator,timeout_seconds):
             validator(target);self.before_request(target);calls.append((target,clock.monotonic(),timeout_seconds))
             if target.endswith('/robots.txt'):return HttpResponse(target,200,'text/plain',robots.encode())
+            if target in intervesp_categories:
+                category_page=b'''<h1>Catalog category</h1><main class="section-catalog-main">
+                    <div id="products-wrapper" itemtype="https://schema.org/ItemList">
+                      <article class="product-wrapper" data-entity="item" itemprop="itemListElement"></article>
+                    </div></main>'''
+                return HttpResponse(target,200,'text/html; charset=utf-8',category_page)
             if code=='cnc1_metalcraft':
                 from test_cnc1_metalcraft import CATEGORY, listing
                 if target in root_urls(code):
@@ -203,6 +215,51 @@ def test_real_lease_required_before_transport_or_backend():
 def test_robots_stricter_policy_stops_before_product():
     run,job,backend,calls,url=setup('kami',robots='User-agent: *\nCrawl-delay: 30\nAllow: /\n')
     result=run();assert 'ROBOTS_REQUIRES_SLOWER' in result['termination_reason'] and len(calls)==1 and not backend.writes
+
+
+@pytest.mark.parametrize(('code','document','signed_adjustment','termination','expected_floor'), [
+    ('intervesp', 'Crawl-delay: 20\nAllow: /\n', True, None, 20),
+    ('kami', 'Crawl-delay: 20\nAllow: /\n', True, None, 20),
+    ('intervesp', 'Allow: /\n', True, None, 1),
+    ('cnc1_metalcraft', 'Allow: /\n', True, None, 2),
+    ('ivstankomaster', 'Crawl-delay: 20\nAllow: /\n', True, None, 20),
+    ('intervesp', 'Crawl-delay: 20\nAllow: /\n', False, 'ROBOTS_REQUIRES_SLOWER_PROFILE', 1),
+    ('intervesp', 'Crawl-delay: 20\nDisallow: /\n', True, 'ROBOTS_DISALLOW', 20),
+])
+def test_manual_uses_source_and_site_minima_within_the_signed_scope(
+        code,document,signed_adjustment,termination,expected_floor):
+    run,_,backend,calls,url=setup(code,'DISCOVERY',new_search=True,
+        robots='User-agent: *\n'+document,
+        rate_options={'min_request_interval_seconds':1,'jitter_max_seconds':1},
+        respect_live_robots_pace=signed_adjustment)
+    result=run()
+    assert result['status']==('partial' if termination else 'succeeded'), result
+    assert result['termination_reason']==termination
+    assert result['effective_rate_policy']['min_request_interval_seconds']==expected_floor
+    if result.get('robots_pacing'):
+        assert result['robots_pacing']['requested_minimum_seconds']==1
+        assert result['effective_rate_policy']['jitter_max_seconds']==0
+    if code in ('cnc1_metalcraft','ivstankomaster'):
+        assert result['source_pacing']=={'requested_minimum_seconds':1,'minimum_seconds':2}
+    if termination is None:
+        assert len(calls)==(4 if code=='cnc1_metalcraft' else 3)
+        assert calls[-1][0]==url and len(backend.writes)==1
+        assert all(right[1]-left[1]>=expected_floor for left,right in zip(calls,calls[1:]))
+    else:
+        assert len(calls)==1 and not backend.writes
+
+
+def test_intervesp_categories_do_not_break_the_card_queue():
+    base='https://intervesp.ru/catalog/'
+    categories=(base+'5-ti-osevye-obrabatyvayushchie-tsentry/',base+'aspiratsiya-derevo/',
+                base+'additional-section/')
+    run,_,backend,calls,url=setup('intervesp',intervesp_categories=categories)
+    result=run()
+    assert result['termination_reason'] is None and result['remaining']==0
+    assert [capture.requested_url for capture in backend.writes]==[url]
+    assert [receipt['url'] for receipt in result['quarantined']]==list(categories)
+    assert all(receipt['isolation']['category']=='page_role' for receipt in result['quarantined'])
+    assert [target for target,_,_ in calls][1:]==[*categories,url]
 
 def test_no_sql_readback_means_no_committed_receipt():
     backend=Backend();backend.probe=lambda *a:'UNKNOWN'

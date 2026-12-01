@@ -16,13 +16,31 @@ import subprocess
 from .supplier_automation import digest, settings_for, validate_settings, rate_for
 from .host_fetch import MANUAL_POLICIES, host_key, policy_digest
 from .rate_control import DomainRatePolicy
+from universal_supplier.adapters import cnc1_metalcraft
+from universal_supplier.adapters.ivstankomaster import CODE as IVSTANKOMASTER
 
 KIND = 'authenticated-manual-collection/v1'
 ROOT = Path(__file__).resolve().parents[2]
 MANUAL_EXECUTION = ContextVar('manual_collection_execution', default=None)
 TERMINAL = ('partial','failed','cancelled','stale_failed')
-INTERVESP_MIN_PAUSE = 20
 MAX_MANUAL_HOURS = 24
+MANUAL_SOURCE_MINIMUMS = {IVSTANKOMASTER: 2, cnc1_metalcraft.CODE: cnc1_metalcraft.MIN_PAUSE}
+MANUAL_PAUSE_RECOMMENDATIONS = {**MANUAL_SOURCE_MINIMUMS, 'intervesp': 20}
+
+
+def manual_form_defaults(supplier, settings, *, can_edit):
+    """Suggest familiar values in the form only. The submitted range is signed separately."""
+    minimum = MANUAL_PAUSE_RECOMMENDATIONS.get(supplier['code'],0) if can_edit else 0
+    rate = DomainRatePolicy.from_mapping(supplier.get('rate_settings'))
+    duration = (supplier.get('crawl_settings') or {}).get(
+        'max_run_duration_seconds',rate.max_run_duration_seconds)
+    hours = duration / 3600 if type(duration) in (int,float) and math.isfinite(duration) else 0
+    return {
+        'delay_min_seconds':max(minimum,settings['delay_min_seconds']),
+        'delay_max_seconds':max(minimum,settings['delay_max_seconds']),
+        'duration_hours':int(hours) if 1 <= hours <= MAX_MANUAL_HOURS and hours.is_integer() else None,
+        'duration_minutes':duration / 60 if hours > 0 else None,
+    }
 
 
 def resume_time_suggestion(runtime, elapsed_seconds=None):
@@ -57,15 +75,6 @@ def resume_duration_override(snapshot):
             and 'retry_network_urls' not in resume and type(hours) is int and 1<=hours<=MAX_MANUAL_HOURS,
             'Неверный лимит времени продолжения')
     return hours*3600
-
-
-def manual_launch_settings(code, settings):
-    from universal_supplier.adapters import cnc1_metalcraft
-    minimum = {'intervesp': INTERVESP_MIN_PAUSE, cnc1_metalcraft.CODE: cnc1_metalcraft.MIN_PAUSE}.get(code)
-    if minimum is None:
-        return settings
-    return {**settings, 'delay_min_seconds':max(minimum, settings['delay_min_seconds']),
-            'delay_max_seconds':max(minimum, settings['delay_max_seconds'])}
 
 
 def parallel_cap():
@@ -154,8 +163,6 @@ class ManualRequest:
     def preview(self, queue, connection, cursor, sid, supplier, limit):
         code, adapter, base, is_enabled, crawl, old_rate = supplier
         from .source_jobs import RUNTIME_SOURCES
-        from universal_supplier.adapters import cnc1_metalcraft
-        from universal_supplier.adapters.ivstankomaster import CODE as IVSTANKOMASTER
         require(code in RUNTIME_SOURCES and code == adapter, 'Сбор для этого источника не поддерживается')
         cfg=settings_for({'rate_settings':old_rate,'crawl_settings':crawl})
         require(cfg['revision']==self.revision, 'Настройки изменились. Обновите страницу')
@@ -165,18 +172,14 @@ class ManualRequest:
             saved=(crawl or {}).get('host_policy_approval') or {}
             require(saved.get('approved_rate_sha256')==digest(rate_for(cfg,old_rate)), 'Скорость должен сначала подтвердить администратор')
         rate=rate_for(changed,old_rate)
-        if code=='intervesp':
-            require(rate['min_request_interval_seconds']>=INTERVESP_MIN_PAUSE,
-                    'Для Intervesp нужна минимальная пауза 20 секунд по правилам сайта')
         if code==IVSTANKOMASTER:
-            require(rate['min_request_interval_seconds']>=2 and rate['max_concurrency']==1,
-                    'Для Ивстанкомастер нужна пауза от двух секунд и один поток')
+            require(rate['max_concurrency']==1, 'Для Ивстанкомастер нужен один поток')
         if code==cnc1_metalcraft.CODE:
-            require(rate['min_request_interval_seconds']>=cnc1_metalcraft.MIN_PAUSE and rate['max_concurrency']==1,
-                    'Для CNC1 нужна пауза от двух секунд и один поток')
+            require(rate['max_concurrency']==1, 'Для CNC1 нужен один поток')
         self.nonce=secrets.token_hex(16)
         self.supplier_id=sid
         modified=deepcopy(crawl or {})
+        modified['respect_live_robots_pace']=True
         if self.duration_hours is not None:
             rate['max_run_duration_seconds']=self.duration_hours*3600
             modified['max_run_duration_seconds']=rate['max_run_duration_seconds']
@@ -291,8 +294,14 @@ class ManualRequest:
         robots_attempts=getattr(self,'robots_attempts',min(2,snapshot['rate_settings']['max_attempts']))
         override=resume_duration_override(snapshot)
         now=datetime.now(timezone.utc)
-        start_by=now+timedelta(hours=MAX_MANUAL_HOURS) if override is not None else None
         execution_seconds=override or snapshot['crawl_settings']['max_run_duration_seconds']
+        start_by=None
+        if override is not None:
+            start_by=now+timedelta(hours=MAX_MANUAL_HOURS)
+        elif self.duration_hours is not None:
+            # Keep the existing claim window and give the signed execution
+            # budget its own deadline, even if the job spends time queued.
+            start_by=now+timedelta(seconds=execution_seconds+300)
         value={'format':KIND,'nonce':self.nonce,'target':TARGET,
             'actor_id':self.actor.id,'actor_role':self.actor.role,'actor_sv':self.actor.session_version,
             'head':revision,
@@ -330,10 +339,12 @@ def verify(snapshot, key, *, now=None):
     resume=snapshot.get('manual_resume')
     settings=snapshot['crawl_settings']
     override=resume_duration_override(snapshot)
-    if override is not None:
+    new_start_deadline='start_by' in marker and settings.get('collection_mode') in ('REFRESH','DISCOVERY')
+    if override is not None or new_start_deadline:
+        execution_seconds=override or settings['max_run_duration_seconds']
         require(marker.get('actor_role')=='ADMIN' and 'start_by' in marker
                 and datetime.fromisoformat(marker['expires_at'])-datetime.fromisoformat(marker['start_by'])
-                    ==timedelta(seconds=override+300), 'Лимит времени продолжения не подтверждён')
+                    ==timedelta(seconds=execution_seconds+300), 'Лимит времени сбора не подтверждён')
     else:
         require('start_by' not in marker,'Лимит ожидания запуска не подтверждён')
     if settings.get('collection_mode')=='RESUME':

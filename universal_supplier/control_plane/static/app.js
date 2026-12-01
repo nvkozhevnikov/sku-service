@@ -1,6 +1,18 @@
 document.querySelectorAll('.open-dialog').forEach(button=>button.addEventListener('click',()=>document.getElementById(button.dataset.dialog).showModal()));
 document.querySelectorAll('.close-dialog').forEach(button=>button.addEventListener('click',()=>button.closest('dialog').close()));
 document.querySelectorAll('[data-history-back]').forEach(button=>button.addEventListener('click',()=>history.back()));
+document.querySelectorAll('[data-supplier-selection-form]').forEach(form=>{
+  const controls=form.querySelector('[data-supplier-selection-controls]');
+  controls.querySelectorAll('[data-supplier-selection]').forEach(button=>{
+    button.addEventListener('click',()=>{
+      const checked=button.dataset.supplierSelection==='all';
+      form.querySelectorAll('input[data-supplier-choice]:enabled').forEach(input=>{
+        input.checked=checked;
+      });
+    });
+  });
+  controls.hidden=false;
+});
 document.querySelectorAll('.manual-start').forEach(form=>{
   const button=form.querySelector('.manual-start-button');
   const fields=[...form.querySelectorAll('input[type=number]')];

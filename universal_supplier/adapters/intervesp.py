@@ -25,6 +25,10 @@ from universal_supplier.price_semantics import typed_extraction
 _TAG_RE = re.compile(r"<[^>]+>")
 
 
+class IntervespCategoryPage(ValueError):
+    """The response is a confirmed catalog listing, with no own product."""
+
+
 def _text(value: str) -> str:
     return " ".join(unescape(_TAG_RE.sub(" ", value)).split())
 
@@ -79,6 +83,10 @@ def parse_intervesp_detail(source: str, *, source_url: str | None = None) -> Rea
     canonical = _match(source, r'<link\s+rel=["\']canonical["\']\s+href=["\']([^"\']+)')
     url = source_url or canonical
     dom=soup(source);own=dom.select_one('.el_Main[id]')
+    if own is None and dom.select_one(
+            '.section-catalog-main #products-wrapper[itemtype="https://schema.org/ItemList"] '
+            '.product-wrapper[data-entity="item"][itemprop="itemListElement"]'):
+        raise IntervespCategoryPage('INTERVESP_CATEGORY_NOT_PRODUCT')
     site_id_match = re.search(r'^bx_.+_(\d+)$',own.get('id','')) if own else None
     site_id = site_id_match.group(1) if site_id_match else None
     identity = model or name

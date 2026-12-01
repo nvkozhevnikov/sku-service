@@ -68,7 +68,7 @@ def no_external(monkeypatch):
 
 @pytest.mark.parametrize('code', sorted(RUNTIME_SOURCES))
 def test_all11_one_click_native_snapshot_is_signed_and_other_settings_preserved(code):
-    minimum=20 if code=='intervesp' else 2
+    minimum=1
     db=DB(code);q=db.queue();request=ManualRequest(AuthUser(1,'qa','QA','ADMIN'),KEY,str(minimum),str(minimum+1),0)
     result=q.enqueue(1,trigger_type='manual',crawl_type='full',requested_by_user_id=1,
         source_mode='REFRESH',source_limit=5,manual_request=request)
@@ -79,34 +79,25 @@ def test_all11_one_click_native_snapshot_is_signed_and_other_settings_preserved(
     assert snap['source_input']['canary']['selected']==5
     assert snap['rate_settings']['min_request_interval_seconds']==minimum
     assert snap['rate_settings']['jitter_max_seconds']==1
+    assert snap['crawl_settings']['respect_live_robots_pace'] is True
     assert MANUAL_POLICIES.get() is None
     assert not any('UPDATE suppliers SET rate_settings' in sql for sql,_ in db.sql)
     assert not any('UPDATE source_products' in sql for sql,_ in db.sql)
 
 
-def test_intervesp_safe_pause_is_shown_and_validated_before_enqueue():
-    initial={'delay_min_seconds':3,'delay_max_seconds':6}
-    assert manual_collection.manual_launch_settings('intervesp',initial)=={
-        'delay_min_seconds':20,'delay_max_seconds':20}
+def test_intervesp_signs_requested_pause_and_live_site_floor():
     db=DB('intervesp')
-    approval=ManualRequest(AuthUser(1,'qa','QA','ADMIN'),KEY,'19','20',0)
-    with pytest.raises(PermissionError,match='20 секунд'):
-        db.queue().enqueue(1,trigger_type='manual',crawl_type='full',source_mode='REFRESH',
-                           source_limit=5,manual_request=approval)
-    assert not db.snapshots
-
-
-def test_cnc1_rejects_fast_start_before_queueing():
-    code = 'cnc1_metalcraft'
-    saved = {'delay_min_seconds': 1, 'delay_max_seconds': 1.5}
-    assert manual_collection.manual_launch_settings(code, saved) == {
-        'delay_min_seconds': 2, 'delay_max_seconds': 2}
-    db = DB(code)
-    approval = ManualRequest(AuthUser(1,'qa','QA','ADMIN'),KEY,'1','3',0,'DISCOVERY')
-    with pytest.raises(PermissionError, match='от двух секунд'):
-        db.queue().enqueue(1, trigger_type='manual', crawl_type='full', source_mode='DISCOVERY',
-                           source_limit=5, manual_request=approval)
-    assert not db.snapshots
+    approval=ManualRequest(AuthUser(1,'qa','QA','ADMIN'),KEY,'1','2',0)
+    db.queue().enqueue(1,trigger_type='manual',crawl_type='full',source_mode='REFRESH',
+                       source_limit=5,manual_request=approval)
+    snapshot=db.snapshots[0]
+    assert snapshot['rate_settings']['min_request_interval_seconds']==1
+    assert snapshot['rate_settings']['jitter_max_seconds']==1
+    assert snapshot['crawl_settings']['respect_live_robots_pace'] is True
+    assert verify(snapshot,KEY)['matching_apply'] is False
+    snapshot['crawl_settings'].pop('respect_live_robots_pace')
+    with pytest.raises(PermissionError,match='Параметры запуска изменились'):
+        verify(snapshot,KEY)
 
 
 @pytest.mark.parametrize('field',['rate','scope','signature','target','expired'])
@@ -136,6 +127,39 @@ def test_button_post_starts_exactly_one_worker_without_an_extra_preview(tmp_path
     result=c.post('/suppliers/1/manual-start',data={'csrf_token':csrf(page),'revision':'0','max_products':'100','delay_min_seconds':'2','delay_max_seconds':'3'},follow_redirects=False)
     assert result.status_code==303 and '/runs?' in result.headers['location']
     assert launches==[44] and len(calls)==1 and calls[0]['source_limit']==100
+
+
+def test_manual_form_prefills_recommendation_and_signs_edits(tmp_path,monkeypatch):
+    from bs4 import BeautifulSoup
+
+    c,store=client(tmp_path,monkeypatch)
+    original=store.suppliers()[0]
+    monkeypatch.setattr(store,'suppliers',lambda:[{
+        **original,'code':'intervesp','rate_settings':DomainRatePolicy(
+            min_request_interval_seconds=1,jitter_max_seconds=1,max_run_duration_seconds=7200).snapshot(),
+        'crawl_settings':{'max_run_duration_seconds':7200},
+    }])
+    db=DB('intervesp');c.app.state.queue.enqueue=db.queue().enqueue
+    launched=[]
+    monkeypatch.setattr(manual_collection,'launch',lambda jid,**kwargs:launched.append((jid,kwargs['key'])))
+
+    page=c.get('/suppliers/1')
+    assert page.status_code==200
+    html=BeautifulSoup(page.text,'html.parser')
+    assert html.select_one('input[name=delay_min_seconds]')['value']=='20'
+    assert html.select_one('input[name=delay_max_seconds]')['value']=='20'
+    assert html.select_one('input[name=duration_hours]')['value']=='2'
+
+    response=c.post('/suppliers/1/manual-start',data={'csrf_token':csrf(page),'revision':'0',
+        'max_products':'10','delay_min_seconds':'1','delay_max_seconds':'2','duration_hours':'12'},
+        follow_redirects=False)
+    assert response.status_code==303 and launched[0][0]==44
+    snapshot,=db.snapshots
+    assert snapshot['rate_settings']['min_request_interval_seconds']==1
+    assert snapshot['rate_settings']['jitter_max_seconds']==1
+    assert snapshot['crawl_settings']['max_run_duration_seconds']==12*3600
+    proof=verify(snapshot,launched[0][1])
+    assert datetime.fromisoformat(proof['expires_at'])-datetime.fromisoformat(proof['start_by'])==timedelta(hours=12,minutes=5)
 
 
 def test_button_signs_with_baked_revision_without_git(tmp_path,monkeypatch):
@@ -281,6 +305,8 @@ def test_parallel_page_signs_a_separate_job_for_every_supported_supplier(tmp_pat
     page=c.get(endpoint)
     assert page.status_code==200 and 'Начать выбранные сборы' in page.text
     assert page.text.count('name="include_')==len(RUNTIME_SOURCES)
+    assert 'Выделить все' in page.text and 'Снять выделение' in page.text
+    assert '/static/app.js' in page.text
     form={'max_parallel_suppliers':str(len(RUNTIME_SOURCES)),'duration_hours':'4'}
     for sid in range(1,len(RUNTIME_SOURCES)+1):
         form.update({f'include_{sid}':'yes',f'limit_{sid}':str(10+sid),f'revision_{sid}':'0'})
@@ -339,6 +365,9 @@ def test_parallel_resume_uses_exact_selected_parents_and_isolates_refusals(tmp_p
     page=c.get('/suppliers/manual-parallel')
     assert page.status_code==200
     assert 'Продолжить выбранные сборы' in page.text and 'Начать выбранные сборы' in page.text
+    assert page.text.count('data-supplier-selection-form')==2
+    assert page.text.count('data-supplier-selection="all"')==2
+    assert page.text.count('data-supplier-selection="none"')==2
     assert 'name="resume_1" value="21"' in page.text and '/runs/31' in page.text
     assert 'name="hours_1" value="4"' in page.text and 'потребуется больше 24 ч' in page.text
     endpoint='/suppliers/manual-parallel/resume'

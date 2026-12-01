@@ -1,5 +1,11 @@
 {% extends 'base.html' %}
 {% from '_collection_progress.html' import progress_meter %}
+{% macro selection_buttons() %}
+<div class="actions" data-supplier-selection-controls hidden>
+  <button type="button" class="secondary" data-supplier-selection="all">Выделить все</button>
+  <button type="button" class="secondary" data-supplier-selection="none">Снять выделение</button>
+</div>
+{% endmacro %}
 {% block content %}
 <a class="back" href="/suppliers">← Поставщики</a>
 <div class="pagehead"><h2>Параллельный сбор</h2></div>
@@ -26,7 +32,7 @@
 <script type="module" src="{{ url_for('static',path='collection-progress.js') }}" nonce="{{ csp_nonce }}"></script>
 {% else %}
 {% if resume_candidates %}
-<form method="post" action="/suppliers/manual-parallel/resume" class="panel">
+<form method="post" action="/suppliers/manual-parallel/resume" class="panel" data-supplier-selection-form>
   <h3>Продолжить незавершённые сборы</h3>
   <p>Выберите поставщиков. Панель проверит сохранённые очереди и пропустит уже сохранённые карточки.</p>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -37,13 +43,14 @@
       {% endfor %}
     </select>
   </label>
+  {{ selection_buttons() }}
   <div class="table-wrap">
     <table>
       <thead><tr><th>Поставщик</th><th>Последний запуск</th><th>Карточек в очереди</th><th>Лимит, ч</th></tr></thead>
       <tbody>
       {% for row in resume_candidates %}
       <tr>
-        <td><label><input type="checkbox" name="resume_{{ row.id }}" value="{{ row.parent_job_id }}"> {{ row.name }}</label></td>
+        <td><label><input type="checkbox" name="resume_{{ row.id }}" value="{{ row.parent_job_id }}" data-supplier-choice> {{ row.name }}</label></td>
         <td><a href="/runs/{{ row.run_id }}">№{{ row.run_id }}</a></td>
         <td>{{ row.remaining if row.remaining else '—' }}</td>
         <td><input type="number" name="hours_{{ row.id }}" value="{{ row.time.hours }}" min="1" max="24" step="1" required
@@ -61,7 +68,7 @@
 {% if not parallel_options %}
 <p class="notice">Свободных поставщиков для запуска сейчас нет.</p>
 {% else %}
-<form method="post" action="/suppliers/manual-parallel" class="panel">
+<form method="post" action="/suppliers/manual-parallel" class="panel" data-supplier-selection-form>
   <h3>Запустить новые сборы</h3>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <label>Режим сбора
@@ -81,6 +88,7 @@
     <input type="number" name="duration_hours" min="1" max="24" placeholder="По настройкам источника">
   </label>
   <p>Лимит учитывает уже запущенные задания. Пауза берётся из настроек поставщика. Сайты с одним доменом собираются по очереди.</p>
+  {{ selection_buttons() }}
   <div class="table-wrap">
     <table>
       <thead><tr><th>Поставщик</th><th>Пауза, сек.</th><th>Карточек</th></tr></thead>
@@ -89,7 +97,7 @@
       <tr>
         <td>
           {% if row.limit and not row.busy %}
-          <label><input type="checkbox" name="include_{{ row.id }}" value="yes" checked> {{ row.name }}</label>
+          <label><input type="checkbox" name="include_{{ row.id }}" value="yes" data-supplier-choice checked> {{ row.name }}</label>
           <input type="hidden" name="revision_{{ row.id }}" value="{{ row.settings.revision }}">
           {% else %}
           {{ row.name }} · {{ 'Уже в работе' if row.busy else 'Нет сохранённых адресов' }}
@@ -110,6 +118,9 @@
   <p>Запуск включает выбранные источники. Прогресс каждого сбора виден в разделе «Сбор и запуски».</p>
   <button>Начать выбранные сборы</button>
 </form>
+{% endif %}
+{% if resume_candidates or parallel_options %}
+<script src="{{ url_for('static',path='app.js') }}?v=20261201-supplier-selection" nonce="{{ csp_nonce }}"></script>
 {% endif %}
 {% endif %}
 {% endblock %}

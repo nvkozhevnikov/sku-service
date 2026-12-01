@@ -18,6 +18,7 @@ from .source_discovery import HOSTS, root_urls, validate_node, decode_node
 from .source_jobs import RUNTIME_SOURCES, NATIVE_SOURCES, validate_url, parse_existing
 from .rate_control import SystemClock
 from .source_backend import SourceUpdateRejected
+from universal_supplier.adapters.intervesp import IntervespCategoryPage
 from universal_supplier.commercial_persistence import HttpCapture, product_card_from_snapshot
 from universal_supplier.http_capture import (ProductTargetOutsideBatch, UrllibPublicHttpClient,
                                              MAX_RESPONSE_BYTES, public_transport_url, sanitise_html)
@@ -68,7 +69,8 @@ def mass_identity_failure(terminal,gate_size):
     Count the whole actual phase, including earlier COMMITTED receipts, rather
     than treating three new ambiguous cards after59successes as site failure.
     """
-    attempted=[r for r in terminal.values() if r['state']!='NOT_REQUESTED']
+    attempted=[r for r in terminal.values() if r['state']!='NOT_REQUESTED'
+               and not (r['state']=='QUARANTINED' and r['receipt']['isolation']['category']=='page_role')]
     semantic=sum(r['state']=='QUARANTINED' and r['receipt'].get('isolation',{}).get('category')=='identity' for r in attempted)
     return semantic>=gate_size and semantic*2>=len(attempted)
 
@@ -145,7 +147,8 @@ def read_input(code,owner,sha,*,previous_engine=None):
 def runtime_enabled():return os.environ.get('STERBRUST_SOURCE_RUNTIME_ENABLED')=='YES'
 
 def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None):
-    from .manual_collection import resume_duration_override, running_manually
+    from .manual_collection import MANUAL_SOURCE_MINIMUMS, resume_duration_override, running_manually
+    from . import automation_execution
     manual=running_manually(job)
     manual_resume=job.settings_snapshot.get('manual_resume') if manual else None
     manual_marker = job.settings_snapshot.get('manual_collection') if manual else {}
@@ -159,6 +162,9 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
     if not runtime_enabled():raise PermissionError('SOURCE_RUNTIME_NOT_ENABLED')
     if LEASED_HOST.get()!=job.domain or job.domain!=host_key('https://'+HOSTS[code]):raise PermissionError('CURRENT_HOST_LEASE_REQUIRED')
     settings=job.settings_snapshot.get('crawl_settings') or {}
+    manual_pacing=(manual and settings.get('respect_live_robots_pace') is True
+                   and not (job.settings_snapshot.get('automation') or job.settings_snapshot.get('source_batch'))
+                   and automation_execution.ACTIVE is None)
     mode=settings.get('collection_mode','REFRESH')
     if mode not in MODES:raise ValueError('SOURCE_MODE')
     persist=settings.get('persist_source_data',False)
@@ -258,6 +264,8 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
     http_started=clock.monotonic();http_seconds=0.;sql_seconds=0.;parse_seconds=0.;matching_seconds=None
     identity={'status':'NOT_RUN','matching_applied':False,'total':0};records={};robot=None
     robots_exception_applied=None
+    robots_pacing=None
+    source_pacing=None
     isolated=[];consecutive_card_errors=0;network_pauses=0
     network_backoff=0
     from .source_resume import (MANUAL_TRANSPORT_ERRORS, MANUAL_TLS_EOF, STOPPED_REQUEST, manual_redirect_receipt,
@@ -372,6 +380,11 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             lease_acquired=True,clock=clock,stop_requested=stopped,source=code,approval=settings.get('host_policy_approval'),defer_first_start=True,isolate_timeouts=isolate_timeouts,
             prevent_unknown_retry=bool(job.settings_snapshot.get('automation')),robots_url=robots_url,
             manual_product_attempts=manual,manual_robots_attempts=manual_robots_attempts)
+        source_minimum=MANUAL_SOURCE_MINIMUMS.get(code,0)
+        if manual_pacing and source_minimum>rate.min_request_interval_seconds:
+            source_pacing={'requested_minimum_seconds':rate.min_request_interval_seconds,
+                           'minimum_seconds':source_minimum}
+            rate=fetcher.limiter.raise_minimum_interval(source_minimum)
         fetcher.stop_sink=lambda reason:frozen_json(run_folder/'FIRST_STOP.json',{'reason':reason,'job_id':job.id,'observed_at':datetime.now(timezone.utc).isoformat()})
         if dispatch_budget:
             def guard_dispatch(url):
@@ -496,7 +509,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             matching_pending.clear()
 
         def robots():
-            nonlocal robot,robots_exception_applied
+            nonlocal robot,robots_exception_applied,robots_pacing,rate
             try:
                 if manual and backend:backend.progress({'phase':'ROBOTS'})
                 outcomes=fetch([robots_url],request_scope='robots')
@@ -511,18 +524,24 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 delay=robot.crawl_delay(AGENT);rr=robot.request_rate(AGENT)
                 minimum=max(delay or 0,rr.seconds/rr.requests if rr else 0)
                 if minimum>rate.min_request_interval_seconds:
-                    # Slower-than-declared pacing needs the operator-signed
-                    # exception bound to these exact robots bytes; anything
-                    # else (no session, changed robots, faster profile) stops.
-                    exception=signed_robots_exception(code,hashlib.sha256(response.body).hexdigest(),minimum)
-                    if exception is None or exception['applied_min_request_interval_seconds']>rate.min_request_interval_seconds:
-                        raise PermissionError('ROBOTS_REQUIRES_SLOWER_PROFILE')
-                    robots_exception_applied={k:exception[k] for k in ('format','source','robots_sha256',
-                        'declared_minimum_seconds','applied_min_request_interval_seconds')}
+                    robots_sha=hashlib.sha256(response.body).hexdigest()
+                    if manual_pacing and minimum<=86400:
+                        requested=original['rate_policy']['min_request_interval_seconds']
+                        rate=fetcher.limiter.raise_minimum_interval(minimum)
+                        robots_pacing={'requested_minimum_seconds':requested,
+                            'declared_minimum_seconds':minimum,'robots_sha256':robots_sha}
+                    else:
+                        exception=signed_robots_exception(code,robots_sha,minimum)
+                        if exception is None or exception['applied_min_request_interval_seconds']>rate.min_request_interval_seconds:
+                            raise PermissionError('ROBOTS_REQUIRES_SLOWER_PROFILE')
+                        robots_exception_applied={k:exception[k] for k in ('format','source','robots_sha256',
+                            'declared_minimum_seconds','applied_min_request_interval_seconds')}
                 if manual and backend:
-                    backend.progress({'phase':'PRODUCTS' if original['mode']=='REFRESH' else 'DISCOVERY'})
+                    progress={'phase':'PRODUCTS' if original['mode']=='REFRESH' else 'DISCOVERY'}
+                    if robots_pacing is not None:progress['robots_pacing']=robots_pacing
+                    if source_pacing is not None:progress['source_pacing']=source_pacing
+                    backend.progress(progress)
             except (ValueError,PermissionError) as error:
-                from . import automation_execution
                 from .source_failure import ROBOTS_LOCAL
                 if str(error) in ROBOTS_LOCAL and automation_execution.ACTIVE is not None:
                     automation_execution.ACTIVE.pause_source(code,str(error))
@@ -677,6 +696,8 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 body=Path(cap.evidence_ref).read_bytes()
                 if hashlib.sha256(body).hexdigest()!=cap.evidence_sha256:raise ValueError('ARCHIVE_HASH_CHANGED')
                 try:product=parse_existing(code,body.decode('utf-8'),cap.final_url)
+                except IntervespCategoryPage as error:
+                    raise CardExtractionError(str(error),'page_role') from error
                 except (ValueError,UnicodeError) as error:
                     if any(marker in str(error).upper() for marker in ('CROSS_HOST','NAMESPACE','OUTSIDE_SCOPE','CHECKPOINT','CAPTURE','APPROVAL')):raise
                     raise CardExtractionError(str(error),'identity' if 'disagree' in str(error).lower() or 'model' in str(error).lower() else 'parse') from error
@@ -724,7 +745,8 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                         'origin':{'source':code,'job_id':owner,'manifest_sha256':sha}}
                 else:
                     cap=capture_from_record(record) if record else restore_capture(receipt['original_capture_metadata'])
-                    value=receipt_for(entry['url'],'QUARANTINED',cap,code,owner,sha,entry.get('source_external_id'))
+                    external=None if error.category=='page_role' else entry.get('source_external_id')
+                    value=receipt_for(entry['url'],'QUARANTINED',cap,code,owner,sha,external)
                 value['isolation']={'format':'source-url-isolation/v1','before_ingest':True,
                     'category':category or error.category,'reason':str(error)}
                 if error.proof is not None:value['isolation']['rejection_proof']=error.proof
@@ -733,7 +755,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 # quarantine, not evidence that the parser/site structure broke.
                 # Keep the original consecutive threshold for parse/HTTP failures.
                 missing_card=manual and category=='http' and record['http_status'] in (404,410)
-                consecutive_card_errors=0 if missing_card or value['isolation']['category'] in ('identity','matching') else consecutive_card_errors+1
+                consecutive_card_errors=0 if missing_card or value['isolation']['category'] in ('identity','matching','page_role') else consecutive_card_errors+1
                 if consecutive_card_errors>=rate.consecutive_error_threshold or mass_identity_failure(cp.state['terminal'],gate_size):
                     fetcher.stop('SOURCE_CARD_ERROR_THRESHOLD')
             for item in offline:
@@ -877,6 +899,8 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             'robots_policy_exception_applied':robots_exception_applied,
             'identity_post_processing':identity}
         result['transport_errors']=[o.error_diagnostics for o in fetcher.outcomes if o.error_diagnostics] if fetcher else []
+        if robots_pacing is not None:result['robots_pacing']=robots_pacing
+        if source_pacing is not None:result['source_pacing']=source_pacing
         from .source_failure import failure_scope
         from .automation_execution import stop_reason as global_stop_reason
         result['stop_scope']=failure_scope(termination,{'resume_uncertain':result['resume_uncertain'],'resume_available':result['resume_available']}) if termination else None
