@@ -120,6 +120,7 @@ class BoundedHostFetcher:
         self.breaker=CircuitBreaker(rate,clock=self.clock,metrics=self.metrics);self.stop_reason=None
         self._lock=threading.Lock();self.outcomes=[];self.receipt_sink=receipt_sink
         self.stop_sink=None
+        self.request_issue_sink = None
         self.request_start_guard=None
         self.isolate_timeouts=isolate_timeouts
         self.prevent_unknown_retry=prevent_unknown_retry
@@ -189,6 +190,8 @@ class BoundedHostFetcher:
                 try:
                     response=client.get_validated(url,validator=self._validate,timeout_seconds=min(self.rate.request_timeout_seconds,max(.001,deadline-self.clock.monotonic())))
                 except Exception as error:
+                    if self.request_issue_sink and not isinstance(error, RequestAborted):
+                        self.request_issue_sink(url, request_scope, error=error)
                     from .transport_diagnostics import exception_evidence,local_transport_error
                     if not (self.manual_robots_attempts is not None and request_scope=='robots'
                             and isinstance(error,RequestAborted) and diagnostics is not None):
@@ -243,6 +246,8 @@ class BoundedHostFetcher:
                     if category==MANUAL_DISCONNECT:raise RemoteDisconnectRefusal('REMOTE_DISCONNECTED_UNKNOWN') from error
                     if category==MANUAL_TLS_EOF:raise RemoteDisconnectRefusal('TLS_EOF_UNKNOWN') from error
                     raise ReadTimeoutRefusal(url) from error
+                if self.request_issue_sink and response.status_code != 200:
+                    self.request_issue_sink(url, request_scope, response=response)
                 self._validate(response.final_url)
                 for target in response.redirects:self._validate(target)
                 if response.status_code in (403,429):self.stop('SOURCE_BLOCKED_HTTP_'+str(response.status_code))

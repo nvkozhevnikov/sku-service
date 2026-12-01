@@ -11,6 +11,12 @@ MANUAL_DISCONNECT = 'manual_remote_disconnect'
 MANUAL_TLS_EOF = 'manual_tls_eof'
 
 
+def technical_code(value):
+    if isinstance(value, str) and re.fullmatch(r'[A-Z][A-Z0-9_]{2,95}', value):
+        return value
+    return None
+
+
 def manual_transport_category(exception, *, allow_tls_eof=False):
     """Recognize typed socket interruptions from live or archived evidence."""
     if not isinstance(exception,dict):

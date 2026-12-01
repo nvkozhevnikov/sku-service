@@ -41,7 +41,7 @@ def isolation(monkeypatch,tmp_path):
 def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',backend=None,config=None,
           new_search=False,known_card=False,all_known=False,redirect_to_known=False,
           rate_options=None,respect_live_robots_pace=False,admin_pace_priority=False,
-          intervesp_categories=(),cnc1_pagination=False):
+          intervesp_categories=(),cnc1_pagination=False,intervesp_card_responses=None):
     from xml.sax.saxutils import escape
     from universal_supplier.control_plane.manual_collection import MANUAL_EXECUTION
 
@@ -68,14 +68,15 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
     clean=sanitise_for_charset(body,charset)
     product=parse_existing(code,clean.decode(),url);ext=product.external_id if code in ('kami','partner_st','optimum') else product.site_internal_id
     rate=compile_policy(code,'https://'+HOSTS[code],{'jitter_max_seconds':0, **(rate_options or {})})
+    card_responses=intervesp_card_responses or {}
     refresh_entries=[{'url':address,'source_external_id':str(90000+i)}
-                     for i,address in enumerate(intervesp_categories)]
+                     for i,address in enumerate((*intervesp_categories,*card_responses))]
     refresh_entries.append({'url':url,'source_external_id':ext})
     value={'format':'source-runtime-input/v1','supplier_code':code,'mode':mode,
         'entries':refresh_entries if mode=='REFRESH' else [],
         'seeds':root_urls(code) if mode=='DISCOVERY' else [],'rate_policy':rate.snapshot(),'engine_sha256':engine_fingerprint()}
     job=CrawlJob(1,1,code,code,'https://'+HOSTS[code]+'/','manual','full','running',datetime.now(timezone.utc),
-        {'source_input':value,'rate_settings':rate.snapshot(),'crawl_settings':{'collection_mode':mode,'persist_source_data':True,'max_products':5,'max_discovery_pages':5,'host_policy_approval':approval_for('https://'+HOSTS[code])}})
+        {'source_input':value,'rate_settings':rate.snapshot(),'crawl_settings':{'collection_mode':mode,'persist_source_data':True,'max_products':max(5,len(refresh_entries)),'max_discovery_pages':5,'host_policy_approval':approval_for('https://'+HOSTS[code])}})
     base='https://'+HOSTS[code]
     known=url if all_known else base+'/known-card/'
     if new_search:
@@ -96,6 +97,8 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
             validator(target);self.before_request(target);calls.append((target,clock.monotonic(),timeout_seconds))
             if target.endswith('/robots.txt'):
                 return HttpResponse(target,200,'text/plain',robots if isinstance(robots,bytes) else robots.encode())
+            if target in card_responses:
+                return HttpResponse(target,200,'text/html; charset=utf-8',card_responses[target])
             if target in intervesp_categories:
                 category_page=b'''<h1>Catalog category</h1><main class="section-catalog-main">
                     <div id="products-wrapper" itemtype="https://schema.org/ItemList">
@@ -142,9 +145,9 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
             return HttpResponse(target,status,'text/html; charset='+charset,body,headers={'Retry-After':'120'})
     def run(j=job):
         token=LEASED_HOST.set(j.domain)
-        manual_token=MANUAL_EXECUTION.set(j.id if new_search else None)
+        manual_token=MANUAL_EXECUTION.set(j.id if j.settings_snapshot.get('manual_collection') else None)
         try:
-            if new_search or code in ('partner_st','optimum'):return run_source(j,config,client_factory=Client,backend_factory=lambda cfg,source:backend,clock=clock)
+            if j.settings_snapshot.get('manual_collection') or code in ('partner_st','optimum'):return run_source(j,config,client_factory=Client,backend_factory=lambda cfg,source:backend,clock=clock)
             return make_source_runner(code,transport_factory=Client,runtime_backend_factory=lambda cfg,source:backend,runtime_clock=clock)(j,config)
         finally:
             MANUAL_EXECUTION.reset(manual_token)
@@ -312,6 +315,48 @@ def test_intervesp_categories_do_not_break_the_card_queue():
     assert [receipt['url'] for receipt in result['quarantined']]==list(categories)
     assert all(receipt['isolation']['category']=='page_role' for receipt in result['quarantined'])
     assert [target for target,_,_ in calls][1:]==[*categories,url]
+
+
+@pytest.mark.parametrize('resume',[False,True])
+@pytest.mark.parametrize('reason',['SOURCE_IDENTITY_UNRESOLVED','SOURCE_EXTERNAL_ID_CHANGED'])
+def test_manual_intervesp_refresh_passes_identity_quarantines(resume,reason,monkeypatch):
+    from universal_supplier.control_plane import source_runtime
+
+    body,valid_url,_,_=saved_case('intervesp')
+    invalid_body=body if reason=='SOURCE_EXTERNAL_ID_CHANGED' else b'<h1>Product without its own identifier</h1>'
+    responses={f'https://intervesp.ru/catalog/old-product-{i}/':invalid_body for i in range(8)}
+    with monkeypatch.context() as prior_engine:
+        if resume:
+            prior_engine.setattr(source_runtime,'engine_fingerprint',lambda:'a'*64)
+        run,job,backend,calls,_=setup('intervesp',intervesp_card_responses=responses)
+        if resume:
+            snapshot=job.settings_snapshot['source_input']
+            snapshot['engine_sha256']=source_runtime.engine_fingerprint()
+            prior=run()
+    def matching(ids):
+        backend.matches.extend(ids)
+        return {'status':'succeeded','matching_applied':False}
+
+    backend.matching=matching
+    if resume:
+        assert prior['termination_reason']=='SOURCE_CARD_ERROR_THRESHOLD'
+        assert prior['remaining']>0 and not backend.writes
+        checkpoint=json.loads(Path(prior['checkpoint']).read_text(encoding='utf-8'))
+        settings={**job.settings_snapshot['crawl_settings'],'collection_mode':'RESUME',
+                  'resume_owner_job_id':job.id,'resume_input_sha256':prior['input_sha256']}
+        anchor={'previous_engine':snapshot['engine_sha256'],'checkpoint_sha256':checkpoint['checksum']}
+        job=replace(job,id=2,settings_snapshot={**job.settings_snapshot,'crawl_settings':settings,'manual_resume':anchor})
+    job=replace(job,settings_snapshot={**job.settings_snapshot,'manual_collection':{'signed':True}})
+
+    result=run(job)
+    assert result['status']=='partial' and result['termination_reason'] is None
+    assert result['remaining']==0 and result['processed']==9 and result['sql_committed']==1
+    assert not result['collection_complete'] and not result['matching_applied']
+    assert backend.matches==[result['rows'][0]['external_id']]
+    assert [capture.requested_url for capture in backend.writes]==[valid_url]
+    assert [target for target,_,_ in calls if not target.endswith('/robots.txt')]==[*responses,valid_url]
+    assert {r['url']:r['isolation']['reason'] for r in result['quarantined']}==dict.fromkeys(responses,reason)
+    assert all(r['isolation']['before_ingest'] for r in result['quarantined'])
 
 def test_no_sql_readback_means_no_committed_receipt():
     backend=Backend();backend.probe=lambda *a:'UNKNOWN'

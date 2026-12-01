@@ -148,6 +148,21 @@ def test_manual_transport_failure_moves_to_tail_once(fail_tail,product_error):
     assert any(summary.get('sql_committed')==1 and summary.get('deferred')==1 for summary in backend.summaries)
 
 
+def test_run_records_failed_requests_even_when_a_retry_succeeds(caplog):
+    run, job, backend, calls = native_manual(
+        robots_replies=iter([503, 200]), first_card_failures=1)
+    result = run(job)
+    assert result['status'] == 'succeeded'
+    assert calls == ['robots', 'robots', 1, 2, 3, 1] and len(backend.writes) == 3
+    assert backend.result['request_issues'] == result['request_issues']
+    robots, product = result['request_issues']
+    assert (robots['scope'], robots['status']) == ('robots', 503)
+    assert (product['scope'], product['error_type']) == ('product', 'TimeoutError')
+    assert robots['url'].endswith('/robots.txt') and product['url'].endswith('/item-1/')
+    assert robots['at'] and product['at']
+    assert 'stage=robots status=503' in caplog.text and 'error_type=TimeoutError' in caplog.text
+
+
 @pytest.mark.parametrize('product_error',[lambda message:URLError(TimeoutError(10060,message)),ConnectionResetError])
 def test_consecutive_transport_failures_stop_with_resumable_queue(product_error):
     run,job,backend,calls=native_manual(all_cards_fail=True,product_error=product_error,duration=600)
@@ -730,6 +745,41 @@ def test_partial_collection_separates_network_and_matching_for_operator(tmp_path
     assert payload['matching_conflicts']==1 and payload['other_card_issues']==1
     assert 'quarantined' not in payload
     assert c.post('/api/jobs/214/progress').status_code==403
+
+
+def test_collection_journal_lists_all_sources_with_actions_and_sanitized_evidence(tmp_path, monkeypatch):
+    c, store = client(tmp_path, monkeypatch, role='OPERATOR')
+    receipts = [
+        {'url': f'https://example.test/card-{i}',
+         'isolation': {'category': 'identity', 'reason': 'SOURCE_EXTERNAL_ID_CHANGED'}}
+        for i in range(51)
+    ]
+    run = {'id': 165, 'supplier_id': 5812, 'supplier_name': 'Intervesp', 'status': 'partial',
+           'metadata': {'source_runtime': {'remaining': 188, 'quarantined': receipts,
+                        'termination_reason': 'SOURCE_CARD_ERROR_THRESHOLD',
+                        'request_issues': [{'scope': 'robots', 'status': 429, 'retry_after': 60,
+                                            'url': 'https://user:priv-pass@example.test/robots.txt?token=private-sample'}],
+                        'error_details': [{'reason': 'SQL_COMMIT_NOT_PROVEN'}]}},
+           'errors': [{'error_type': 'HTTP_410', 'url': 'javascript:alert(1)'}]}
+    monkeypatch.setattr(store, 'run', lambda _: run)
+
+    first_page = c.get('/runs/165')
+    assert first_page.status_code == 200
+    assert 'Сбор остановлен по порогу ошибок карточек' in first_page.text
+    assert 'Записи 1–50 из 54' in first_page.text
+    assert 'Следующая страница' in first_page.text and 'card-50"' not in first_page.text
+    assert 'сверьте товар с сохранённой карточкой' in first_page.text
+
+    last_page = c.get('/runs/165?journal_page=2')
+    assert last_page.status_code == 200
+    assert 'Записи 51–54 из 54' in last_page.text and 'Страница 2 из 2' in last_page.text
+    assert 'href="https://example.test/card-50"' in last_page.text
+    assert 'Код ответа 429' in last_page.text and 'Сайт запросил паузу 60 сек.' in last_page.text
+    assert 'сверить сохранённые ответы, очередь и записи в базе' in last_page.text
+    assert 'перенёс ли поставщик товар на другой адрес' in last_page.text
+    assert 'href="https://example.test/robots.txt"' in last_page.text
+    for secret in ('priv-pass', 'private-sample', 'javascript:alert', 'SQL_COMMIT_NOT_PROVEN'):
+        assert secret not in last_page.text
 
 
 def test_drained_manual_collection_offers_a_separate_retry_action(tmp_path,monkeypatch):

@@ -5,10 +5,6 @@
 {% set rt=meta.get('source_runtime') or {} %}
 {% set progress=collection_progress|default(meta.get('progress') or {}) %}
 {% set latest_manual=item.manual_job_id and (item.latest_supplier_job_id is undefined or item.latest_supplier_job_id==item.manual_job_id) %}
-{% set stop_reason=meta.get('termination_reason') or rt.get('termination_reason') %}
-{% if stop_reason=='SOURCE_CARD_HTTP_FAILED' and (rt.get('request_metrics') or {}).get('circuit_breaker_trips') %}
-  {% set stop_reason='SOURCE_NETWORK_CIRCUIT_OPEN' %}
-{% endif %}
 <a class="back" href="/runs">← Запуски</a>
 <div class="pagehead">
   <div><span class="eyebrow">ЗАПУСК № {{item.id}}</span><h2>{{item.supplier_name}}</h2>
@@ -31,8 +27,12 @@
   {% if rt.get('new_product_search') and rt.get('discovery_complete') and item.status=='succeeded' and rt.get('found')==0 %}
     <p>В проверенных страницах каталога новых адресов карточек не найдено.</p>
   {% endif %}
-  {% if stop_reason or item.status=='failed' %}
-    <p>{{ job_message(stop_reason or meta.get('failure')) or 'Сбор остановлен. Подробности доступны администратору.' }}</p>
+  {% if collection_stop %}
+    <p><strong>Причина остановки.</strong> {{collection_stop.message}}</p>
+    <p><strong>Что делать.</strong> {{collection_stop.action}}</p>
+    {% if current_user and current_user.role=='ADMIN' and collection_stop.code %}
+      <details><summary>Код остановки</summary><p><code>{{collection_stop.code}}</code></p></details>
+    {% endif %}
   {% elif item.status=='partial' and rt.get('remaining')==0 and rt.get('discovery_remaining',0)==0 and not rt.get('skipped_pagination_sections') %}
     <p>Очередь обработана. Ниже причины, по которым часть карточек не сохранилась.</p>
   {% endif %}
@@ -40,9 +40,7 @@
   {% if rt.get('discovery_remaining') %}<p>Осталось проверить страниц каталога: {{rt.discovery_remaining}}</p>{% endif %}
   {% if rt.get('skipped_pagination_sections') %}
     <p>Разделов с пропущенными страницами: {{rt.skipped_pagination_sections|length}}. Полнота каталога не подтверждена.</p>
-    <details><summary>Разделы с пропущенными страницами</summary>
-      <pre>{{rt.skipped_pagination_sections|join('\n')}}</pre>
-    </details>
+    <p><a href="#collection-journal">Посмотреть причину пропуска</a></p>
   {% endif %}
   {% if rt.get('network_retry_count') %}<p>Повторный сбор сетевых ошибок. Карточек в этой попытке: {{rt.network_retry_count}}</p>{% endif %}
   {% if rt.get('run_duration_budget_seconds') %}<p>Лимит этого продолжения: {{(rt.run_duration_budget_seconds // 3600)|int}} ч.</p>{% endif %}
@@ -87,26 +85,30 @@
   {% endif %}
 </section>
 
-{% if collection_issues or item.errors %}
-<section class="panel">
-  <h3>Какие карточки не сохранились</h3>
-  {% if collection_issues %}
-  <ul>
+{% if collection_issues %}
+<section class="panel" id="collection-journal">
+  <h3>Журнал ошибок сбора</h3>
+  <p>Записи {{journal_offset + 1}}–{{journal_offset + collection_issues|length}} из {{collection_issues_total}}. Ошибка запроса и итог обработки карточки могут относиться к одному адресу.</p>
+  <ol start="{{journal_offset + 1}}">
     {% for issue in collection_issues %}
-    <li>{% if issue.linked_id %}<strong>Товар №{{issue.linked_id}}.</strong> {% endif %}{{issue.message}}
-      {% set issue_url = issue.url|safe_http_url %}{% if issue_url %} <a href="{{issue_url}}" rel="noopener noreferrer" target="_blank">Открыть карточку у поставщика</a>{% endif %}</li>
+    <li>
+      <strong>{{issue.stage}}{% if issue.at %} · {{issue.at|msk}}{% endif %}.</strong> {{issue.message}}
+      {% if issue.linked_id %} Товар №{{issue.linked_id}}.{% endif %}
+      {% if issue.http_status is number %} Код ответа {{issue.http_status}}.{% endif %}
+      {% if issue.retry_after is number and issue.retry_after > 0 %} Сайт запросил паузу {{issue.retry_after|number}} сек.{% endif %}
+      <p><strong>Что делать.</strong> {{issue.action}}
+        {% if issue.url %} <a href="{{issue.url}}" rel="noopener noreferrer" target="_blank">{{'Открыть карточку у поставщика' if issue.stage=='Карточка' else 'Открыть страницу у поставщика'}}</a>{% endif %}
+        {% if current_user and current_user.role=='ADMIN' and issue.code %} <code>{{issue.code}}</code>{% endif %}
+      </p>
+    </li>
     {% endfor %}
-  </ul>
-  {% if collection_issues_total > collection_issues|length %}
-  <p>Показано {{collection_issues|length}} из {{collection_issues_total}} карточек.</p>
-  {% endif %}
-  {% endif %}
-  {% if item.errors %}
-  <ul>
-    {% for error in item.errors[:50] %}
-    <li>{{error.created_at|msk}} — {{job_message(error.message) or job_message(error.error_type) or 'Ошибка обработки. Запись есть в журнале запуска.'}}</li>
-    {% endfor %}
-  </ul>
+  </ol>
+  {% if journal_pages > 1 %}
+  <nav aria-label="Страницы журнала">
+    {% if journal_page > 1 %}<a href="?journal_page={{journal_page - 1}}#collection-journal">Предыдущая страница</a> · {% endif %}
+    <span>Страница {{journal_page}} из {{journal_pages}}</span>
+    {% if journal_page < journal_pages %} · <a href="?journal_page={{journal_page + 1}}#collection-journal">Следующая страница</a>{% endif %}
+  </nav>
   {% endif %}
 </section>
 {% endif %}

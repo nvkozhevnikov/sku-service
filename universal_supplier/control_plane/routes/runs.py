@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from ..collection_diagnostics import journal_rows, stop_summary
 from ..presentation import run_collection_progress
 from ..web import is_id, MUTATING_ROLES, safe_http_url
 
@@ -28,9 +29,9 @@ def register(app, ctx) -> None:
         return templates.TemplateResponse(request, "runs.html", context(request, runs=rows, active="runs", job_id=job_id if is_id(job_id) else None))
 
     @app.get("/runs/{run_id}", response_class=HTMLResponse)
-    def run_detail(request: Request, run_id: int):
+    def run_detail(request: Request, run_id: int, journal_page: int = 1):
         from ..manual_collection import ManualRequest, TERMINAL, enabled as manual_enabled, resume_time_suggestion
-        from ..presentation import MANUAL_RESUME_BLOCKERS, collection_issue_message
+        from ..presentation import MANUAL_RESUME_BLOCKERS
         from ..source_runtime import runtime_enabled
         from ..transport_diagnostics import safe_message
         user = guard(request); item = store.run(run_id)
@@ -72,18 +73,20 @@ def register(app, ctx) -> None:
                         started,finished=item.get('started_at'),item.get('finished_at')
                         elapsed=(finished-started).total_seconds() if isinstance(started,datetime) and isinstance(finished,datetime) else None
                         manual_resume_time=resume_time_suggestion(runtime,elapsed)
-        receipts = runtime.get('quarantined') or []
-        progress = run_collection_progress(metadata)
-        issues = []
-        for receipt in receipts[:50]:
-            proof = (receipt.get('isolation') or {}).get('rejection_proof') or {}
-            linked_id = proof.get('sterbrust_product_id')
-            issues.append({'message': collection_issue_message(receipt),
-                           'url': safe_http_url(safe_message(receipt.get('url') or '')),
-                           'linked_id': linked_id if is_id(linked_id) else None})
+        rows = list(journal_rows(item, runtime))
+        page_size = 50
+        pages = max(1, (len(rows) + page_size - 1) // page_size)
+        page = min(max(1, journal_page), pages)
+        offset = (page - 1) * page_size
+        issues = rows[offset:offset + page_size]
+        for issue in issues:
+            issue['url'] = safe_http_url(safe_message(issue.get('url') or ''))
+            issue['linked_id'] = issue.get('linked_id') if is_id(issue.get('linked_id')) else None
         return templates.TemplateResponse(request, "run_detail.html",
-            context(request, item=item, active="runs", collection_progress=progress,
-                    collection_issues=issues, collection_issues_total=len(receipts),
+            context(request, item=item, active="runs", collection_progress=run_collection_progress(metadata),
+                    collection_issues=issues, collection_issues_total=len(rows), journal_page=page,
+                    journal_pages=pages, journal_offset=offset,
+                    collection_stop=stop_summary(item, runtime, manual_resume_available=='continue', manual_resume_blocker),
                     manual_resume_available=manual_resume_available, manual_resume_blocker=manual_resume_blocker,
                     manual_resume_time=manual_resume_time))
 

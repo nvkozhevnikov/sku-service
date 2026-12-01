@@ -204,6 +204,10 @@ def collection_issue_message(receipt):
     if category == 'matching':
         return job_message(reason) if 'EXISTING_LINK_CONFLICT' in str(reason) else 'Обновление требует проверки сопоставления.'
     if category == 'identity':
+        if reason == 'SOURCE_EXTERNAL_ID_CHANGED':
+            return 'По этому адресу поставщик показывает карточку с другим ID. Обновление пропущено.'
+        if reason == 'SOURCE_IDENTITY_UNRESOLVED':
+            return 'На странице не удалось подтвердить ID товара. Обновление пропущено.'
         return 'Не удалось подтвердить, что это тот же товар. Карточка пропущена.'
     if category == 'page_role' and reason == 'INTERVESP_CATEGORY_NOT_PRODUCT':
         return 'По этому адресу открыт раздел каталога. Адрес пропущен.'

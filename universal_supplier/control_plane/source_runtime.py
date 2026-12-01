@@ -8,8 +8,9 @@ from contextvars import ContextVar
 from dataclasses import asdict,replace
 from datetime import datetime, timezone
 from pathlib import Path
-import hashlib, json, math, os, re, time, threading
+import hashlib, json, logging, math, os, re, time, threading
 from urllib.parse import urlsplit
+from urllib.error import URLError
 from urllib.robotparser import RobotFileParser
 
 from .host_fetch import BoundedHostFetcher, compile_policy, host_key, FrozenScopeRefusal
@@ -18,6 +19,7 @@ from .source_discovery import HOSTS, root_urls, validate_node, decode_node
 from .source_jobs import RUNTIME_SOURCES, NATIVE_SOURCES, validate_url, parse_existing, DEFAULT_MAX_DISCOVERY_PAGES
 from .rate_control import SystemClock
 from .source_backend import SourceUpdateRejected
+from .transport_diagnostics import safe_message, technical_code
 from universal_supplier.adapters import cnc1_metalcraft
 from universal_supplier.adapters.intervesp import IntervespCategoryPage
 from universal_supplier.commercial_persistence import HttpCapture, product_card_from_snapshot
@@ -26,12 +28,14 @@ from universal_supplier.http_capture import (ProductTargetOutsideBatch, UrllibPu
 from universal_supplier.ltt_uss_capture import sanitise_for_charset, charset_from_response
 from universal_supplier.kami_checkpoint import write_checkpoint
 
+LOGGER = logging.getLogger(__name__)
 LEASED_HOST = ContextVar('source_collector_leased_host', default=None)
 LEASE_ALIVE = ContextVar('source_collector_lease_alive', default=None)
 MODES = ('REFRESH', 'DISCOVERY', 'RESUME')
 AGENT = 'UniversalSupplierReadOnly/1.0'
 ROBOTS_EXCEPTION_KIND = 'robots-policy-exception/v1'
 MANUAL_NETWORK_PAUSES = (60, 120, 240)
+INTERVESP_REFRESH_IDENTITY_ISSUES = frozenset({'SOURCE_IDENTITY_UNRESOLVED', 'SOURCE_EXTERNAL_ID_CHANGED'})
 
 
 def signed_robots_exception(code, robots_sha256, minimum):
@@ -64,16 +68,26 @@ class CardExtractionError(ValueError):
         self.proof=proof
 
 
-def mass_identity_failure(terminal,gate_size):
+def mass_identity_failure(terminal, gate_size, *, isolated_identity_reasons=frozenset()):
     """Semantic data quality STOP requires enough failures and a majority.
 
     Count the whole actual phase, including earlier COMMITTED receipts, rather
-    than treating three new ambiguous cards after59successes as site failure.
+    than treating three new ambiguous cards after 59 successes as site failure.
     """
-    attempted=[r for r in terminal.values() if r['state']!='NOT_REQUESTED'
-               and not (r['state']=='QUARANTINED' and r['receipt'].get('isolation',{}).get('category')=='page_role')]
-    semantic=sum(r['state']=='QUARANTINED' and r['receipt'].get('isolation',{}).get('category')=='identity' for r in attempted)
-    return semantic>=gate_size and semantic*2>=len(attempted)
+    attempted = semantic = 0
+    for row in terminal.values():
+        if row['state'] == 'NOT_REQUESTED':
+            continue
+        if row['state'] == 'QUARANTINED':
+            isolation = row['receipt'].get('isolation', {})
+            if isolation.get('category') == 'page_role':
+                continue
+            if isolation.get('category') == 'identity':
+                if isolation.get('reason') in isolated_identity_reasons:
+                    continue
+                semantic += 1
+        attempted += 1
+    return semantic >= gate_size and semantic * 2 >= attempted
 
 def engine_fingerprint():
     root=Path(__file__).resolve().parents[2]
@@ -271,6 +285,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
     robots_exception_applied=None
     robots_pacing=None
     source_pacing=None
+    request_issues = []
     isolated=[];consecutive_card_errors=0;network_pauses=0
     network_backoff=0
     from .source_resume import (MANUAL_TRANSPORT_ERRORS, MANUAL_TLS_EOF, STOPPED_REQUEST, manual_redirect_receipt,
@@ -428,7 +443,6 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
         fetcher.receipt_sink=archive
         error_files={}
         def archive_error(outcome):
-            from .transport_diagnostics import safe_message
             value={'at':datetime.now(timezone.utc).isoformat(),'job_id':job.id,'owner_job_id':owner,
                 'input_sha256':sha,'url':safe_message(outcome.url),'transport_started':outcome.transport_started,
                 'http_status':None if outcome.response is None else outcome.response.status_code,
@@ -438,6 +452,25 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             frozen_json(path,value)
             error_files[outcome.url]=path
         fetcher.error_sink=archive_error
+
+        def record_request_issue(url, scope, *, response=None, error=None):
+            from .rate_control import retry_after_seconds
+
+            issue = {'url': safe_message(url), 'scope': scope,
+                     'at': datetime.now(timezone.utc).isoformat()}
+            if response is not None:
+                issue.update(status=response.status_code, retry_after=retry_after_seconds(response.headers or {}))
+            else:
+                cause = error.reason if isinstance(error, URLError) and isinstance(error.reason, BaseException) else error
+                issue['error_type'] = type(cause).__name__
+                reason = technical_code(str(cause)) if isinstance(cause, (ValueError, PermissionError)) else None
+                if reason:
+                    issue['reason'] = reason
+            request_issues.append(issue)
+            LOGGER.warning('source_request_issue source=%s job=%s run=%s stage=%s status=%s error_type=%s reason=%s',
+                           code, job.id, run_id, scope, issue.get('status'), issue.get('error_type'), issue.get('reason'))
+
+        fetcher.request_issue_sink = record_request_issue
         origin={'source':code,'job_id':owner,'manifest_sha256':sha}
 
         product_attempts=dispatch_budget.attempts if dispatch_budget is not None else rate.max_attempts
@@ -715,6 +748,11 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 offline=[r for r in classified if r['state']=='HTTP_CAPTURED_NOT_COMMITTED']
             else:offline=[]
             seen={}
+            isolated_identity_reasons = frozenset()
+            if manual_launch and code == 'intervesp' and original['mode'] == 'REFRESH':
+                # These addresses lack proof of the original product. Each response
+                # is quarantined before ingestion and the remaining queue can run.
+                isolated_identity_reasons = INTERVESP_REFRESH_IDENTITY_ISSUES
             def process(entry,record=None,receipt=None):
                 nonlocal sql_seconds,parse_seconds,counts_known
                 url=entry['url'];cap=capture_from_record(record) if record else restore_capture(receipt['original_capture_metadata'])
@@ -777,12 +815,15 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     'category':category or error.category,'reason':str(error)}
                 if error.proof is not None:value['isolation']['rejection_proof']=error.proof
                 cp.record_terminal([value]);isolated.append(value)
+                LOGGER.warning('source_card_quarantined source=%s job=%s category=%s reason=%s',
+                               code, job.id, value['isolation']['category'], technical_code(str(error)) or type(error).__name__)
                 # A coherent page with a contradictory model is a semantic
                 # quarantine, not evidence that the parser/site structure broke.
                 # Keep the original consecutive threshold for parse/HTTP failures.
                 missing_card=manual and category=='http' and record['http_status'] in (404,410)
                 consecutive_card_errors=0 if missing_card or value['isolation']['category'] in ('identity','matching','page_role') else consecutive_card_errors+1
-                if consecutive_card_errors>=rate.consecutive_error_threshold or mass_identity_failure(cp.state['terminal'],gate_size):
+                if consecutive_card_errors>=rate.consecutive_error_threshold or mass_identity_failure(
+                        cp.state['terminal'], gate_size, isolated_identity_reasons=isolated_identity_reasons):
                     fetcher.stop('SOURCE_CARD_ERROR_THRESHOLD')
             for item in offline:
                 if stopped():termination=str(stopped());break
@@ -928,6 +969,11 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             'identity_post_processing':identity}
         if skipped_sections:result['skipped_pagination_sections']=skipped_sections
         result['transport_errors']=[o.error_diagnostics for o in fetcher.outcomes if o.error_diagnostics] if fetcher else []
+        result['request_issues'] = request_issues
+        if termination:
+            # Avoid copying raw exception messages or paths into the worker log.
+            LOGGER.warning('source_collection_stopped source=%s job=%s run=%s reason=%s remaining=%s',
+                           code, job.id, run_id, technical_code(termination) or 'UNCLASSIFIED', remaining)
         if robots_pacing is not None:result['robots_pacing']=robots_pacing
         if source_pacing is not None:result['source_pacing']=source_pacing
         from .source_failure import failure_scope
