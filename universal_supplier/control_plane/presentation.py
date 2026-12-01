@@ -127,6 +127,14 @@ def job_message(value):
         return 'CNC1 предлагает следующую страницу через адрес, запрещённый правилами сайта. Обход не завершён.'
     if upper == 'CNC1_METALCRAFT_MACHINE_NOT_CONFIRMED':
         return 'На странице не подтверждено, что это станок MetalCraft. Карточка пропущена.'
+    if upper == 'STANKO_TECH_UNSUPPORTED_PAGINATION':
+        return 'Переход на следующую страницу Станко-Тех не подтверждён. Обход не завершён.'
+    if upper == 'STANKO_TECH_LISTING_NOT_RECOGNIZED':
+        return 'Не удалось распознать страницу каталога Станко-Тех. Обход не завершён.'
+    if upper == 'STANKO_TECH_ROBOTS_ENCODING_UNCONFIRMED':
+        return 'Не удалось прочитать правила обхода Станко-Тех. Сбор остановлен.'
+    if upper in {'STANKO_TECH_OWN_CARD_NOT_CONFIRMED', 'STANKO_TECH_PRODUCT_ID_DISAGREES'}:
+        return 'Не удалось подтвердить карточку товара Станко-Тех. Карточка пропущена.'
     if upper == 'SOURCE_CARD_HTTP_FAILED':
         return 'На товарной странице произошёл сетевой сбой. Подробности сохранены в запуске.'
     if upper == 'CANARY_URL_OUTSIDE_FROZEN_BATCH':

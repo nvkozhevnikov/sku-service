@@ -524,7 +524,12 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 response=outcomes[0].response
                 if response.status_code!=200:raise ValueError(fetcher.stop_reason or 'ROBOTS_NOT_PROVEN')
                 if '<html' in response.body.decode('utf-8',errors='ignore').lower():raise ValueError('ROBOTS_NOT_TEXT')
-                robot=RobotFileParser();robot.parse(response.body.decode('utf-8').splitlines())
+                if code=='stanko_tech':
+                    from universal_supplier.adapters.stanko_tech import robots_text
+                    directives=robots_text(response.body)
+                else:
+                    directives=response.body.decode('utf-8')
+                robot=RobotFileParser();robot.parse(directives.splitlines())
                 delay=robot.crawl_delay(AGENT);rr=robot.request_rate(AGENT)
                 minimum=max(delay or 0,rr.seconds/rr.requests if rr else 0)
                 if minimum>rate.min_request_interval_seconds:

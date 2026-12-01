@@ -56,6 +56,9 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
     elif code=='cnc1_metalcraft':
         from test_cnc1_metalcraft import URL,card
         body,url,charset,_=card().encode(),URL,'utf-8',None
+    elif code=='stanko_tech':
+        from test_stanko_tech import URL,card
+        body,url,charset,_=card().encode(),URL,'utf-8',None
     else:body,url,charset,_=saved_case(code)
     clock=Clock();calls=[];backend=backend or Backend()
     from universal_supplier.ltt_uss_capture import sanitise_for_charset
@@ -88,7 +91,8 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
     class Client:
         def get_validated(self,target,*,validator,timeout_seconds):
             validator(target);self.before_request(target);calls.append((target,clock.monotonic(),timeout_seconds))
-            if target.endswith('/robots.txt'):return HttpResponse(target,200,'text/plain',robots.encode())
+            if target.endswith('/robots.txt'):
+                return HttpResponse(target,200,'text/plain',robots if isinstance(robots,bytes) else robots.encode())
             if target in intervesp_categories:
                 category_page=b'''<h1>Catalog category</h1><main class="section-catalog-main">
                     <div id="products-wrapper" itemtype="https://schema.org/ItemList">
@@ -103,6 +107,12 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
                     return HttpResponse(target,200,'text/html',content.encode())
                 if target==CATEGORY:
                     return HttpResponse(target,200,'text/html',listing(url).encode())
+            if code=='stanko_tech':
+                from test_stanko_tech import CATEGORY, listing
+                if target in root_urls(code):
+                    return HttpResponse(target,200,'text/html',listing(url=None,child=CATEGORY).encode())
+                if target==CATEGORY:
+                    return HttpResponse(target,200,'text/html',listing().encode())
             if target in root_urls(code):
                 if code=='kami':
                     content=f'<div class="productCard"><a class="productCard__name" href="{url}">Machine</a></div>'
@@ -131,9 +141,12 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
     return run,job,backend,calls,url
 
 
-@pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster','cnc1_metalcraft'))
+@pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster','cnc1_metalcraft','stanko_tech'))
 def test_manual_new_search_uses_real_adapter_after_discovery(code):
-    run,job,backend,calls,url=setup(code,'DISCOVERY',new_search=True)
+    robots='User-agent: *\nAllow: /\n'
+    if code=='stanko_tech':
+        robots='User-agent: * # Все роботы\nDisallow: /wp- # Служебное\n'.encode('cp1251')
+    run,job,backend,calls,url=setup(code,'DISCOVERY',new_search=True,robots=robots)
     result=run()
     assert result['status']=='succeeded',result
     assert result['new_product_search'] and result['sql_committed']==len(backend.writes)==1
@@ -143,6 +156,9 @@ def test_manual_new_search_uses_real_adapter_after_discovery(code):
     if code=='cnc1_metalcraft':
         from test_cnc1_metalcraft import CATEGORY
         assert [target for target,_,_ in calls]==['https://cnc1.ru/robots.txt',*root_urls(code),CATEGORY,url]
+    if code=='stanko_tech':
+        from test_stanko_tech import CATEGORY
+        assert [target for target,_,_ in calls]==['https://stanko-tech.ru/robots.txt',*root_urls(code),CATEGORY,url]
 
 
 @pytest.mark.parametrize('all_known',[False,True])
@@ -278,6 +294,7 @@ def test_first_stop_reason_and_no_network_when_operator_stopped():
     ('intervesp', 'Crawl-delay: 20\nAllow: /\n', 1),
     ('ivstankomaster', 'Crawl-delay: 20\nAllow: /\n', 2),
     ('cnc1_metalcraft', 'Crawl-delay: 20\nAllow: /\n', 2),
+    ('stanko_tech', 'Crawl-delay: 20\nAllow: /\n', 2),
 ])
 def test_admin_pause_has_priority_over_robots_delay(code,document,expected_floor):
     run,_,backend,calls,url=setup(code,'DISCOVERY',new_search=True,

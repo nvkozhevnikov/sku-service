@@ -242,7 +242,7 @@ class PostgresControlPlaneStore:
               sp.external_id,sp.external_id_is_stable,sp.sku,sp.name,sp.brand_raw,sp.manufacturer_raw,
               sp.source_url,sp.canonical_url,sp.description_text,sp.description_html,sp.active,
               sp.first_seen_at,sp.last_seen_at,sp.last_success_at,sp.last_changed_at,sp.last_http_status,
-              coalesce(pid.own_model, CASE WHEN s.code IN ('ivstankomaster','cnc1_metalcraft') THEN sp.raw_data->'source_identity'->>'raw_model' END) AS own_model,
+              coalesce(pid.own_model, CASE WHEN s.code IN ('ivstankomaster','cnc1_metalcraft','stanko_tech') THEN sp.raw_data->'source_identity'->>'raw_model' END) AS own_model,
               pid.reference_model,pid.product_kind,coalesce(pid.decision,accepted.match_status) AS decision,
               coalesce(pid.decision_reason,accepted.match_method) AS decision_reason,
               CASE WHEN pid.decision = 'REVIEW_EXISTING' THEN pid.best_sterbrust_id END AS proposed_sterbrust_id,
@@ -269,7 +269,7 @@ class PostgresControlPlaneStore:
                 ORDER BY sb.sterbrust_product_id LIMIT 1) manual ON true
               LEFT JOIN LATERAL(
                 SELECT availability_raw,availability_normalized,price,old_price,currency,price_type,price_raw,price_source,quantity
-                FROM offers WHERE source_product_id=sp.id AND (active OR s.code IN ('ivstankomaster','cnc1_metalcraft'))
+                FROM offers WHERE source_product_id=sp.id AND (active OR s.code IN ('ivstankomaster','cnc1_metalcraft','stanko_tech'))
                 ORDER BY active DESC,id LIMIT 1
               )o ON true
               LEFT JOIN LATERAL(SELECT count(*) AS property_count FROM product_properties WHERE source_product_id=sp.id)prop ON true

@@ -47,7 +47,8 @@ class DB:
                 if 'WITH known AS' in self.sql:
                     path={'beka_mak':'/product/test-{i}/','beka_mak_tr':'/urun/model-{i}/en',
                           'vekprom':'/catalog/test/model-{i}/','ivstankomaster':'/item/test-{i}/',
-                          'cnc1_metalcraft':'/catalog/stanki/tokarnye_stanki/model-{i}/'}.get(db.code,'/catalog/test-{i}/')
+                          'cnc1_metalcraft':'/catalog/stanki/tokarnye_stanki/model-{i}/',
+                          'stanko_tech':'/product/test/model-{i}/'}.get(db.code,'/catalog/test-{i}/')
                     return [(i,str(1000+i),'https://'+HOSTS[db.code]+path.format(i=i),100) for i in range(1,self.args[1]+1)]
                 raise AssertionError(self.sql)
         return C()
