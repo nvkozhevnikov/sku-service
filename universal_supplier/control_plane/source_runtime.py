@@ -15,7 +15,7 @@ from urllib.robotparser import RobotFileParser
 from .host_fetch import BoundedHostFetcher, compile_policy, host_key, FrozenScopeRefusal
 from .source_resume import SourceCheckpoint, classify, pending_manifest, digest
 from .source_discovery import HOSTS, root_urls, validate_node, decode_node
-from .source_jobs import RUNTIME_SOURCES, NATIVE_SOURCES, validate_url, parse_existing
+from .source_jobs import RUNTIME_SOURCES, NATIVE_SOURCES, validate_url, parse_existing, DEFAULT_MAX_DISCOVERY_PAGES
 from .rate_control import SystemClock
 from .source_backend import SourceUpdateRejected
 from universal_supplier.adapters import cnc1_metalcraft
@@ -176,7 +176,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
     if type(persist) is not bool:raise ValueError('PERSIST_SOURCE_DATA_MUST_BE_BOOLEAN')
     if persist and os.environ.get('STERBRUST_ALLOW_SOURCE_WRITES')!='YES':raise PermissionError('SOURCE_WRITES_NOT_AUTHORIZED')
     if mode=='RESUME' and not persist:raise PermissionError('RESUME_REQUIRES_SQL_READBACK')
-    limit=settings.get('max_products');pages=settings.get('max_discovery_pages',100)
+    limit=settings.get('max_products');pages=settings.get('max_discovery_pages',DEFAULT_MAX_DISCOVERY_PAGES)
     original_seconds=settings.get('max_run_duration_seconds',300)
     if type(limit) is not int or not 1<=limit<=100000 or type(pages) is not int or not 1<=pages<=100000:raise ValueError('SOURCE_URL_BUDGET')
     if type(original_seconds) not in (int,float) or not math.isfinite(original_seconds) or not 0<original_seconds<=86400:raise ValueError('SOURCE_TIME_BUDGET')

@@ -163,6 +163,7 @@ def prepare(config,limits,not_before,execution_until):
     from .source_canary import validate_config,validate_connection
     from .source_runtime import engine_fingerprint
     from .source_recovery import normal
+    from .source_jobs import DEFAULT_MAX_DISCOVERY_PAGES
     validate_config(config)
     with psycopg.connect(**config.kwargs(),autocommit=True,options='-c default_transaction_read_only=on') as c:
         validate_connection(c)
@@ -178,7 +179,7 @@ def prepare(config,limits,not_before,execution_until):
                 'settings_sha256':digest(cfg),
                 'limits':limits[code],'rate_sha256':digest(effective),'max_queue_attempts':3,
                 'min_request_interval_seconds':effective['min_request_interval_seconds'],
-                'max_discovery_pages':crawl.get('max_discovery_pages',100),
+                'max_discovery_pages':crawl.get('max_discovery_pages',DEFAULT_MAX_DISCOVERY_PAGES),
                 'max_run_duration_seconds':crawl.get('max_run_duration_seconds',effective['max_run_duration_seconds'])}
             approval=(crawl or {}).get('host_policy_approval') or {}
             if approval.get('reference'):

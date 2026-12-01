@@ -7,7 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 import threading
 import math
-from .source_jobs import RUNTIME_SOURCES as SOURCES,validate_url
+from .source_jobs import RUNTIME_SOURCES as SOURCES,validate_url,DEFAULT_MAX_DISCOVERY_PAGES
 from .source_resume import digest
 from .host_fetch import compile_policy,RepeatedDispatchRefusal
 from .rate_control import RequestAborted
@@ -53,7 +53,7 @@ def build_preview(supplier_id,supplier,rows,config,limit,mode='REFRESH',*,discov
     settings=deepcopy(crawl or {})
     for key in ('resume_owner_job_id','resume_input_sha256'):settings.pop(key,None)
     duration=settings.get('max_run_duration_seconds',policy['max_run_duration_seconds'])
-    gate=settings.get('safety_gate_size',5);pages=settings.get('max_discovery_pages',100)
+    gate=settings.get('safety_gate_size',5);pages=settings.get('max_discovery_pages',DEFAULT_MAX_DISCOVERY_PAGES)
     if type(gate) is not int or not 1<=gate<=20:raise ValueError('SAFETY_GATE_SIZE')
     if type(pages) is not int or not 1<=pages<=100000:raise ValueError('DISCOVERY_PAGE_BUDGET')
     if type(duration) not in (int,float) or not math.isfinite(duration) or not 0<duration<=86400:raise ValueError('SOURCE_TIME_BUDGET')

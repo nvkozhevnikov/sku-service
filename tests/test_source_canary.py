@@ -213,6 +213,16 @@ def test_slower_stored_host_interval_is_not_automatically_reduced():
     preview=build_preview(11,supplier,db.rows[:5],CFG,5)
     assert preview['snapshot']['rate_settings']['min_request_interval_seconds']==40
 
+def test_discovery_page_budget_defaults_to_whole_catalogue():
+    from universal_supplier.control_plane.source_jobs import DEFAULT_MAX_DISCOVERY_PAGES
+    db=FakeDB();crawl=dict(db.supplier[4] or {});crawl.pop('max_discovery_pages',None)
+    supplier=(*db.supplier[:4],crawl,db.supplier[5])
+    canary=build_preview(11,supplier,db.rows[:5],CFG,5)['snapshot']['source_input']['canary']
+    assert canary['max_discovery_pages']==DEFAULT_MAX_DISCOVERY_PAGES==100000
+    crawl['max_discovery_pages']=30
+    canary=build_preview(11,(*db.supplier[:4],crawl,db.supplier[5]),db.rows[:5],CFG,5)['snapshot']['source_input']['canary']
+    assert canary['max_discovery_pages']==30
+
 @pytest.mark.parametrize('change',['limit100','entries109','discover','missing_marker','wrong_db','scheduled'])
 def test_runtime_rejects_tampered_canary_before_backend_or_http(change):
     db=FakeDB();snapshot=deepcopy(db.queue().preview_source_canary(11,5)['snapshot'])

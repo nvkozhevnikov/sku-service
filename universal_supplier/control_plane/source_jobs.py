@@ -24,6 +24,9 @@ NATIVE_SOURCES=('partner_st','optimum')
 FROZEN_LIVE11_SOURCES=SOURCES+NATIVE_SOURCES
 PASSIVE_RUNTIME_SOURCES=SOURCES+(IVSTANKOMASTER,cnc1_metalcraft.CODE,stanko_tech.CODE)
 RUNTIME_SOURCES=FROZEN_LIVE11_SOURCES+(IVSTANKOMASTER,cnc1_metalcraft.CODE,stanko_tech.CODE)
+# A supplier without its own crawl_settings.max_discovery_pages walks the
+# whole catalogue. The run time limit and max_products still stop the walk.
+DEFAULT_MAX_DISCOVERY_PAGES=100000
 
 def validate_url(code,url):
     if code==stanko_tech.CODE:
