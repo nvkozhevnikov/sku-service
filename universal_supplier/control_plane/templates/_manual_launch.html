@@ -21,8 +21,9 @@
   <option value="DISCOVERY"{% if default_search %} selected{% endif %}>Найти новые товары</option>
 </select></label>
 <p class="form-hint">Поиск обходит каталог или карту сайта и пропускает сохранённые адреса.</p>
-<fieldset><legend>Пауза между запросами, сек.</legend><div class="collection-range"><label>От<input type="number" name="delay_min_seconds" min="0.001" max="86400" step="0.001" value="{{manual_defaults.delay_min_seconds|number}}" required {{'readonly' if current_user.role!='ADMIN'}}></label><label>До<input type="number" name="delay_max_seconds" min="0.001" max="86400" step="0.001" value="{{manual_defaults.delay_max_seconds|number}}" required {{'readonly' if current_user.role!='ADMIN'}}></label></div></fieldset>
-<p class="form-hint">{% if current_user.role=='ADMIN' %}Рекомендованный диапазон уже указан. Можно задать свой для этого запуска. {% endif %}Если правила сайта или минимум источника требуют большей паузы, фактический минимум будет виден в деталях запуска.</p>
+{% set admin_form=current_user.role=='ADMIN' %}
+<fieldset><legend>Пауза между запросами, сек.</legend><div class="collection-range"><label>От<input type="number" name="delay_min_seconds" min="0.001" max="86400" step="0.001" {% if admin_form %}placeholder="{{cfg.delay_min_seconds|number}}"{% else %}value="{{manual_defaults.delay_min_seconds|number}}" required readonly{% endif %}></label><label>До<input type="number" name="delay_max_seconds" min="0.001" max="86400" step="0.001" {% if admin_form %}placeholder="{{cfg.delay_max_seconds|number}}"{% else %}value="{{manual_defaults.delay_max_seconds|number}}" required readonly{% endif %}></label></div></fieldset>
+<p class="form-hint">{% if admin_form %}Пустые поля — пауза из настроек источника, правила сайта (robots.txt) могут её увеличить. Указанная вами пауза применяется как есть, robots.txt её не меняет. {% else %}Правила сайта (robots.txt) могут увеличить паузу. {% endif %}Фактическая пауза видна в деталях запуска.</p>
 <label>Количество карточек<input type="number" name="max_products" min="1" max="100000" required placeholder="Например, 100"></label>
 {% if current_user.role=='ADMIN' %}<label>Лимит времени, часов<input type="number" name="duration_hours" min="1" max="24" step="1"
   {% if manual_defaults.duration_hours is not none %}value="{{manual_defaults.duration_hours}}"{% endif %}

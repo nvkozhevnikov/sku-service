@@ -70,7 +70,7 @@ def mass_identity_failure(terminal,gate_size):
     than treating three new ambiguous cards after59successes as site failure.
     """
     attempted=[r for r in terminal.values() if r['state']!='NOT_REQUESTED'
-               and not (r['state']=='QUARANTINED' and r['receipt']['isolation']['category']=='page_role')]
+               and not (r['state']=='QUARANTINED' and r['receipt'].get('isolation',{}).get('category')=='page_role')]
     semantic=sum(r['state']=='QUARANTINED' and r['receipt'].get('isolation',{}).get('category')=='identity' for r in attempted)
     return semantic>=gate_size and semantic*2>=len(attempted)
 
@@ -162,9 +162,13 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
     if not runtime_enabled():raise PermissionError('SOURCE_RUNTIME_NOT_ENABLED')
     if LEASED_HOST.get()!=job.domain or job.domain!=host_key('https://'+HOSTS[code]):raise PermissionError('CURRENT_HOST_LEASE_REQUIRED')
     settings=job.settings_snapshot.get('crawl_settings') or {}
-    manual_pacing=(manual and settings.get('respect_live_robots_pace') is True
-                   and not (job.settings_snapshot.get('automation') or job.settings_snapshot.get('source_batch'))
+    manual_launch=(manual and not (job.settings_snapshot.get('automation') or job.settings_snapshot.get('source_batch'))
                    and automation_execution.ACTIVE is None)
+    # The signed snapshot says whose pause applies. An administrator's range
+    # entered at launch has priority over robots.txt; otherwise robots.txt
+    # can only make the saved range slower.
+    admin_pace=manual_launch and settings.get('admin_pace_priority') is True
+    manual_pacing=manual_launch and not admin_pace and settings.get('respect_live_robots_pace') is True
     mode=settings.get('collection_mode','REFRESH')
     if mode not in MODES:raise ValueError('SOURCE_MODE')
     persist=settings.get('persist_source_data',False)
@@ -381,7 +385,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             prevent_unknown_retry=bool(job.settings_snapshot.get('automation')),robots_url=robots_url,
             manual_product_attempts=manual,manual_robots_attempts=manual_robots_attempts)
         source_minimum=MANUAL_SOURCE_MINIMUMS.get(code,0)
-        if manual_pacing and source_minimum>rate.min_request_interval_seconds:
+        if (manual_pacing or admin_pace) and source_minimum>rate.min_request_interval_seconds:
             source_pacing={'requested_minimum_seconds':rate.min_request_interval_seconds,
                            'minimum_seconds':source_minimum}
             rate=fetcher.limiter.raise_minimum_interval(source_minimum)
@@ -525,7 +529,13 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 minimum=max(delay or 0,rr.seconds/rr.requests if rr else 0)
                 if minimum>rate.min_request_interval_seconds:
                     robots_sha=hashlib.sha256(response.body).hexdigest()
-                    if manual_pacing and minimum<=86400:
+                    if admin_pace:
+                        # Keep the administrator's range. Record the site value
+                        # so the run page shows that robots.txt asked for more.
+                        robots_pacing={'requested_minimum_seconds':rate.min_request_interval_seconds,
+                            'declared_minimum_seconds':minimum,'robots_sha256':robots_sha,
+                            'admin_priority':True}
+                    elif manual_pacing and minimum<=86400:
                         requested=original['rate_policy']['min_request_interval_seconds']
                         rate=fetcher.limiter.raise_minimum_interval(minimum)
                         robots_pacing={'requested_minimum_seconds':requested,

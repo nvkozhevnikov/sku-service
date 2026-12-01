@@ -21,7 +21,9 @@
 <section class="panel"{% if item.status=='running' and not item.manual_job_expired %} data-rendered-running{% endif %}>
   <h3>Ход сбора</h3>
   {{ progress_meter(progress, '/api/runs/' ~ item.id ~ '/progress', durable='source_runtime' in meta) }}
-  {% if rt.get('robots_pacing') %}
+  {% if rt.get('robots_pacing') and rt.robots_pacing.get('admin_priority') %}
+  <p>Пауза задана администратором — от {{rt.robots_pacing.requested_minimum_seconds|number}} сек. Правила сайта просят от {{rt.robots_pacing.declared_minimum_seconds|number}} сек.</p>
+  {% elif rt.get('robots_pacing') %}
   <p>По правилам сайта фактическая пауза между запросами — от {{rt.robots_pacing.declared_minimum_seconds|number}} сек.</p>
   {% elif rt.get('source_pacing') %}
   <p>По настройкам источника фактическая пауза между запросами — от {{rt.source_pacing.minimum_seconds|number}} сек.</p>

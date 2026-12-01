@@ -25,19 +25,17 @@ MANUAL_EXECUTION = ContextVar('manual_collection_execution', default=None)
 TERMINAL = ('partial','failed','cancelled','stale_failed')
 MAX_MANUAL_HOURS = 24
 MANUAL_SOURCE_MINIMUMS = {IVSTANKOMASTER: 2, cnc1_metalcraft.CODE: cnc1_metalcraft.MIN_PAUSE}
-MANUAL_PAUSE_RECOMMENDATIONS = {**MANUAL_SOURCE_MINIMUMS, 'intervesp': 20}
 
 
-def manual_form_defaults(supplier, settings, *, can_edit):
-    """Suggest familiar values in the form only. The submitted range is signed separately."""
-    minimum = MANUAL_PAUSE_RECOMMENDATIONS.get(supplier['code'],0) if can_edit else 0
+def manual_form_defaults(supplier, settings):
+    """Values shown in the launch form only. The submitted range is signed separately."""
     rate = DomainRatePolicy.from_mapping(supplier.get('rate_settings'))
     duration = (supplier.get('crawl_settings') or {}).get(
         'max_run_duration_seconds',rate.max_run_duration_seconds)
     hours = duration / 3600 if type(duration) in (int,float) and math.isfinite(duration) else 0
     return {
-        'delay_min_seconds':max(minimum,settings['delay_min_seconds']),
-        'delay_max_seconds':max(minimum,settings['delay_max_seconds']),
+        'delay_min_seconds':settings['delay_min_seconds'],
+        'delay_max_seconds':settings['delay_max_seconds'],
         'duration_hours':int(hours) if 1 <= hours <= MAX_MANUAL_HOURS and hours.is_integer() else None,
         'duration_minutes':duration / 60 if hours > 0 else None,
     }
@@ -166,7 +164,18 @@ class ManualRequest:
         require(code in RUNTIME_SOURCES and code == adapter, 'Сбор для этого источника не поддерживается')
         cfg=settings_for({'rate_settings':old_rate,'crawl_settings':crawl})
         require(cfg['revision']==self.revision, 'Настройки изменились. Обновите страницу')
-        changed=validate_settings({'delay_min_seconds':self.minimum,'delay_max_seconds':self.maximum},cfg)
+        # Pause priority: a range the administrator entered for this launch is
+        # final, robots.txt does not change it. Without such a range the saved
+        # range applies and the live robots.txt can only make it slower.
+        entered=[str(value).strip() for value in (self.minimum,self.maximum)]
+        admin_pace=self.actor.role=='ADMIN' and any(entered)
+        if admin_pace:
+            require(all(entered), 'Укажите паузу «От» и «До» или оставьте оба поля пустыми')
+            changed=validate_settings({'delay_min_seconds':entered[0],'delay_max_seconds':entered[1]},cfg)
+        elif any(entered):
+            changed=validate_settings({'delay_min_seconds':entered[0],'delay_max_seconds':entered[1]},cfg)
+        else:
+            changed=deepcopy(cfg)
         if self.actor.role!='ADMIN':
             require(all(changed[n]==cfg[n] for n in ('delay_min_seconds','delay_max_seconds')), 'Изменить скорость может только администратор')
             saved=(crawl or {}).get('host_policy_approval') or {}
@@ -179,7 +188,8 @@ class ManualRequest:
         self.nonce=secrets.token_hex(16)
         self.supplier_id=sid
         modified=deepcopy(crawl or {})
-        modified['respect_live_robots_pace']=True
+        modified.pop('respect_live_robots_pace',None);modified.pop('admin_pace_priority',None)
+        modified['admin_pace_priority' if admin_pace else 'respect_live_robots_pace']=True
         if self.duration_hours is not None:
             rate['max_run_duration_seconds']=self.duration_hours*3600
             modified['max_run_duration_seconds']=rate['max_run_duration_seconds']

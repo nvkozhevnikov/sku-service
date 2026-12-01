@@ -79,13 +79,14 @@ def test_all11_one_click_native_snapshot_is_signed_and_other_settings_preserved(
     assert snap['source_input']['canary']['selected']==5
     assert snap['rate_settings']['min_request_interval_seconds']==minimum
     assert snap['rate_settings']['jitter_max_seconds']==1
-    assert snap['crawl_settings']['respect_live_robots_pace'] is True
+    assert snap['crawl_settings']['admin_pace_priority'] is True
+    assert 'respect_live_robots_pace' not in snap['crawl_settings']
     assert MANUAL_POLICIES.get() is None
     assert not any('UPDATE suppliers SET rate_settings' in sql for sql,_ in db.sql)
     assert not any('UPDATE source_products' in sql for sql,_ in db.sql)
 
 
-def test_intervesp_signs_requested_pause_and_live_site_floor():
+def test_intervesp_signs_admin_pause_with_priority_over_robots():
     db=DB('intervesp')
     approval=ManualRequest(AuthUser(1,'qa','QA','ADMIN'),KEY,'1','2',0)
     db.queue().enqueue(1,trigger_type='manual',crawl_type='full',source_mode='REFRESH',
@@ -93,11 +94,32 @@ def test_intervesp_signs_requested_pause_and_live_site_floor():
     snapshot=db.snapshots[0]
     assert snapshot['rate_settings']['min_request_interval_seconds']==1
     assert snapshot['rate_settings']['jitter_max_seconds']==1
-    assert snapshot['crawl_settings']['respect_live_robots_pace'] is True
+    assert snapshot['crawl_settings']['admin_pace_priority'] is True
     assert verify(snapshot,KEY)['matching_apply'] is False
-    snapshot['crawl_settings'].pop('respect_live_robots_pace')
+    snapshot['crawl_settings'].pop('admin_pace_priority')
     with pytest.raises(PermissionError,match='Параметры запуска изменились'):
         verify(snapshot,KEY)
+
+
+def test_empty_pause_uses_saved_range_and_live_robots():
+    db=DB('intervesp')
+    approval=ManualRequest(AuthUser(1,'qa','QA','ADMIN'),KEY,'','',0)
+    db.queue().enqueue(1,trigger_type='manual',crawl_type='full',source_mode='REFRESH',
+                       source_limit=5,manual_request=approval)
+    snapshot=db.snapshots[0];saved=DomainRatePolicy().snapshot()
+    assert snapshot['rate_settings']['min_request_interval_seconds']==saved['min_request_interval_seconds']
+    assert snapshot['crawl_settings']['respect_live_robots_pace'] is True
+    assert 'admin_pace_priority' not in snapshot['crawl_settings']
+    assert verify(snapshot,KEY)['matching_apply'] is False
+
+
+def test_admin_pause_needs_both_fields():
+    db=DB('intervesp')
+    approval=ManualRequest(AuthUser(1,'qa','QA','ADMIN'),KEY,'5','',0)
+    with pytest.raises((ValueError,PermissionError),match='оставьте оба поля пустыми'):
+        db.queue().enqueue(1,trigger_type='manual',crawl_type='full',source_mode='REFRESH',
+                           source_limit=5,manual_request=approval)
+    assert not db.snapshots
 
 
 @pytest.mark.parametrize('field',['rate','scope','signature','target','expired'])
@@ -129,7 +151,7 @@ def test_button_post_starts_exactly_one_worker_without_an_extra_preview(tmp_path
     assert launches==[44] and len(calls)==1 and calls[0]['source_limit']==100
 
 
-def test_manual_form_prefills_recommendation_and_signs_edits(tmp_path,monkeypatch):
+def test_manual_form_leaves_admin_pause_empty_and_signs_edits(tmp_path,monkeypatch):
     from bs4 import BeautifulSoup
 
     c,store=client(tmp_path,monkeypatch)
@@ -146,8 +168,9 @@ def test_manual_form_prefills_recommendation_and_signs_edits(tmp_path,monkeypatc
     page=c.get('/suppliers/1')
     assert page.status_code==200
     html=BeautifulSoup(page.text,'html.parser')
-    assert html.select_one('input[name=delay_min_seconds]')['value']=='20'
-    assert html.select_one('input[name=delay_max_seconds]')['value']=='20'
+    for name in ('delay_min_seconds','delay_max_seconds'):
+        field=html.select_one(f'input[name={name}]')
+        assert not field.has_attr('value') and not field.has_attr('required') and field['placeholder']
     assert html.select_one('input[name=duration_hours]')['value']=='2'
 
     response=c.post('/suppliers/1/manual-start',data={'csrf_token':csrf(page),'revision':'0',
@@ -158,6 +181,7 @@ def test_manual_form_prefills_recommendation_and_signs_edits(tmp_path,monkeypatc
     assert snapshot['rate_settings']['min_request_interval_seconds']==1
     assert snapshot['rate_settings']['jitter_max_seconds']==1
     assert snapshot['crawl_settings']['max_run_duration_seconds']==12*3600
+    assert snapshot['crawl_settings']['admin_pace_priority'] is True
     proof=verify(snapshot,launched[0][1])
     assert datetime.fromisoformat(proof['expires_at'])-datetime.fromisoformat(proof['start_by'])==timedelta(hours=12,minutes=5)
 

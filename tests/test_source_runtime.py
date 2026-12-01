@@ -40,7 +40,7 @@ def isolation(monkeypatch,tmp_path):
 
 def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',backend=None,config=None,
           new_search=False,known_card=False,all_known=False,redirect_to_known=False,
-          rate_options=None,respect_live_robots_pace=False,intervesp_categories=()):
+          rate_options=None,respect_live_robots_pace=False,admin_pace_priority=False,intervesp_categories=()):
     from xml.sax.saxutils import escape
     from universal_supplier.control_plane.manual_collection import MANUAL_EXECUTION
 
@@ -78,6 +78,7 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
         config=CFG
         crawl={'host_policy_approval':approval_for(base)}
         if respect_live_robots_pace:crawl['respect_live_robots_pace']=True
+        if admin_pace_priority:crawl['admin_pace_priority']=True
         supplier=(code,code,base+'/',True,crawl,rate.snapshot())
         snapshot=build_preview(1,supplier,[],config,1,'DISCOVERY',
                                discovery_known_urls=[known] if known_card or all_known else [])['snapshot']
@@ -271,3 +272,31 @@ def test_first_stop_reason_and_no_network_when_operator_stopped():
     run,job,backend,calls,url=setup('vekprom');folder=job_dir('vekprom',1);folder.mkdir(parents=True)
     (folder/'STOP_REQUESTED').write_text('OPERATOR_MAINTENANCE',encoding='utf-8')
     result=run();assert result['termination_reason']=='OPERATOR_MAINTENANCE' and not calls and not backend.writes
+
+
+@pytest.mark.parametrize(('code','document','expected_floor'), [
+    ('intervesp', 'Crawl-delay: 20\nAllow: /\n', 1),
+    ('ivstankomaster', 'Crawl-delay: 20\nAllow: /\n', 2),
+    ('cnc1_metalcraft', 'Crawl-delay: 20\nAllow: /\n', 2),
+])
+def test_admin_pause_has_priority_over_robots_delay(code,document,expected_floor):
+    run,_,backend,calls,url=setup(code,'DISCOVERY',new_search=True,
+        robots='User-agent: *\n'+document,
+        rate_options={'min_request_interval_seconds':1,'jitter_max_seconds':1},
+        admin_pace_priority=True)
+    result=run()
+    assert result['status']=='succeeded', result
+    assert result['effective_rate_policy']['min_request_interval_seconds']==expected_floor
+    assert result['robots_pacing']['admin_priority'] is True
+    assert result['robots_pacing']['declared_minimum_seconds']==20
+    assert result.get('robots_exception_applied') is None
+    assert calls[-1][0]==url and len(backend.writes)==1
+
+
+def test_admin_pause_still_obeys_robots_disallow():
+    run,_,backend,calls,url=setup('intervesp','DISCOVERY',new_search=True,
+        robots='User-agent: *\nCrawl-delay: 20\nDisallow: /\n',
+        rate_options={'min_request_interval_seconds':1,'jitter_max_seconds':1},
+        admin_pace_priority=True)
+    result=run()
+    assert result['termination_reason']=='ROBOTS_DISALLOW' and len(calls)==1 and not backend.writes

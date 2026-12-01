@@ -159,8 +159,9 @@ def register(app, ctx) -> None:
                 if revision != cfg['revision'] or not row['limit']:
                     raise ValueError('Список или настройки изменились. Откройте форму заново')
                 mode=group_mode or row['mode']
-                approval = ManualRequest(user, key, str(cfg['delay_min_seconds']), str(cfg['delay_max_seconds']),
-                    revision, mode, hours, max_parallel_suppliers=maximum)
+                # No range entered: the saved range applies and robots.txt may slow it down.
+                approval = ManualRequest(user, key, '', '', revision, mode, hours,
+                                         max_parallel_suppliers=maximum)
                 approval.validate(sid, count, 'manual', mode)
                 planned.append((row, count, approval))
         except (ValueError, PermissionError) as error:
@@ -221,14 +222,14 @@ def register(app, ctx) -> None:
 
     @app.get("/suppliers/{supplier_id}", response_class=HTMLResponse)
     def supplier_detail(request: Request, supplier_id: int):
-        user=guard(request); item = next((x for x in store.suppliers() if int(x["id"]) == supplier_id), None)
+        guard(request); item = next((x for x in store.suppliers() if int(x["id"]) == supplier_id), None)
         if not item: raise HTTPException(404, "Поставщик не найден")
         policies = effective_crawl_settings(item.get("crawl_settings"))
         from ..manual_collection import manual_form_defaults
         from ..supplier_automation import public_settings
         parsing=public_settings(item)
         return templates.TemplateResponse(request, "supplier_detail.html", context(request, item=item,
-            parsing=parsing, manual_defaults=manual_form_defaults(item,parsing['settings'],can_edit=user.role=='ADMIN'),
+            parsing=parsing, manual_defaults=manual_form_defaults(item,parsing['settings']),
             policies=policies, active="suppliers"))
 
     @app.post('/suppliers/{supplier_id}/manual-start')
