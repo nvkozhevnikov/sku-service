@@ -533,6 +533,14 @@ def test_worker_waits_for_exact_job_and_respects_signed_start_cutoff(monkeypatch
     else:
         assert elapsed==36 and executed==[44] and not expired
     assert all(c['job_id']==44 and c['manual_max_parallel']==12 for c in queue_calls)
+    assert manual_worker.os.environ['STERBRUST_RC_MATCHING_APPLY_APPROVED']=='NO'
+
+
+@pytest.mark.parametrize('value,expected',[(None,'NO'),('NO','NO'),('yes','NO'),('',"NO"),('YES','YES')])
+def test_manual_worker_inherits_only_explicit_matching_apply_approval(value,expected):
+    from universal_supplier.control_plane.manual_worker import matching_apply_flag
+    environ={} if value is None else {'STERBRUST_RC_MATCHING_APPLY_APPROVED':value}
+    assert matching_apply_flag(environ)==expected
 
 
 def test_operator_cannot_change_admin_speed_and_disabled_source_requires_admin():

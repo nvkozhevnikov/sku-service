@@ -13,6 +13,16 @@ from .queue import PostgresJobQueue
 LOGGER = logging.getLogger(__name__)
 
 
+def matching_apply_flag(environ=None):
+    """Carry the deployment's matching-write approval into the worker.
+
+    Only an explicit YES in the service environment allows SQL writes of
+    automatic matching; anything else (missing, NO, typo) stays a dry run.
+    """
+    environ = os.environ if environ is None else environ
+    return 'YES' if environ.get('STERBRUST_RC_MATCHING_APPLY_APPROVED') == 'YES' else 'NO'
+
+
 def run(job_id):
     from competitor_intel.main_runtime import session_secret
     from .admin_store import PostgresAdminStore
@@ -41,7 +51,7 @@ def run(job_id):
     proof=validate(row[0])
     os.environ.update(STERBRUST_UNIFIED_RC='YES',STERBRUST_SOURCE_RUNTIME_ENABLED='YES',
         STERBRUST_ALLOW_SUPPLIER_HTTP='YES',STERBRUST_ALLOW_SOURCE_WRITES='YES',
-        STERBRUST_RC_MATCHING_APPLY_APPROVED='NO',SCHEDULER_ENABLED='NO',
+        STERBRUST_RC_MATCHING_APPLY_APPROVED=matching_apply_flag(),SCHEDULER_ENABLED='NO',
         STERBRUST_APPROVED_HOST_POLICIES=json.dumps(proof['policies']))
     job=None
     deadline = datetime.fromisoformat(proof.get('start_by',proof['expires_at']))
