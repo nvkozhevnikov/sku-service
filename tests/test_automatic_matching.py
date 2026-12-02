@@ -196,3 +196,62 @@ def test_shared_runtime_preview_and_authorized_apply_use_identical_plans(monkeyp
     assert result['matching_applied'] is apply
     assert len(calls)==int(apply)
     if apply:assert calls[0]['source_external_id']=='new'
+
+
+def _run(run_id, identity=None, status='partial', runtime=False, entry='run'):
+    meta = {} if identity is None else ({'source_runtime': {'identity_post_processing': identity}} if runtime
+                                        else {'identity_post_processing': identity})
+    return {'id': run_id, 'supplier_name': 'КАМИ', 'status': status, 'started_at': '2026-12-02T10:00:00+00:00',
+            'metadata': meta, 'entry_type': entry}
+
+
+def test_matching_run_summary_states_buckets_and_writes():
+    from universal_supplier.control_plane.presentation import matching_run_summary
+    applied = {'status': 'succeeded', 'apply_allowed': True, 'total': 6,
+               'by_source': {'kami': {'AUTO': 2, 'REVIEW': 1, 'CONFLICT': 1, 'NEW': 2, 'NOT_PROCESSED': 0}},
+               'persistence': {'INSERTED_EVENT': 3, 'VALIDATED_UNCHANGED': 1, 'PRESERVED_EXISTING_MAPPING': 2},
+               'review_sync': {'inserted': 2, 'reopened': 1, 'unchanged': 5}}
+    dry = {'status': 'succeeded', 'apply_allowed': False, 'total': 1,
+           'by_source': {'kami': {'AUTO': 1, 'REVIEW': 0, 'CONFLICT': 0, 'NEW': 0, 'NOT_PROCESSED': 0}}}
+    rows = [_run(1, applied), _run(2, dry, runtime=True), _run(3, {'status': 'NOT_RUN', 'total': 0}),
+            _run(4, {'status': 'POST_PROCESSING_FAILED', 'error': 'ValueError: boom'}),
+            _run(5, status='running'), _run(6), _run(7, {'skipped': 'NO_PERSISTED_INPUT'}),
+            _run(8, {'status': 'succeeded', 'apply_allowed': True, 'total': 1, 'persistence': {}}),
+            _run(99, entry='job')]
+    summary = matching_run_summary(rows)
+    by_id = {r['run_id']: r for r in summary['runs']}
+    assert 99 not in by_id and len(summary['runs']) == 8
+    assert by_id[1]['state'] == 'Записано' and by_id[1]['written'] == 3 and by_id[1]['review_inserted'] == 3
+    assert (by_id[1]['AUTO'], by_id[1]['REVIEW'], by_id[1]['CONFLICT'], by_id[1]['NEW']) == (2, 1, 1, 2)
+    assert by_id[2]['state'] == 'Расчёт без записи' and by_id[2]['written'] == 0
+    assert by_id[3]['state'].startswith('Не запускалось') and not by_id[3]['ran']
+    assert by_id[4]['state'] == 'Ошибка сопоставления' and 'boom' in by_id[4]['error']
+    assert by_id[5]['state'] == 'Сбор идёт' and by_id[6]['state'] == 'Нет данных'
+    assert by_id[7]['state'].startswith('Не запускалось')
+    assert by_id[8]['state'] == 'Записано: изменений нет'
+    t = summary['totals']
+    assert (t['AUTO'], t['written'], t['review_inserted'], t['runs_with_matching']) == (3, 3, 3, 3)
+
+
+def test_panel_lists_matching_results_per_run(monkeypatch):
+    from universal_supplier.control_plane.web import create_app
+    from universal_supplier.control_plane.store import UnavailableControlPlaneStore
+    identity = {'status': 'succeeded', 'apply_allowed': True, 'total': 2,
+                'by_source': {'kami': {'AUTO': 1, 'REVIEW': 0, 'CONFLICT': 0, 'NEW': 1, 'NOT_PROCESSED': 0}},
+                'persistence': {'INSERTED_EVENT': 1}, 'review_sync': {'inserted': 1}}
+    class Store(UnavailableControlPlaneStore):
+        def runs(self, limit=100, job_status=None): return [_run(4242, identity), _run(4243, {'status': 'NOT_RUN'})]
+    monkeypatch.delenv('AUTOMATIC_MATCHING_REPORT', raising=False)
+    monkeypatch.setenv('STERBRUST_UNIFIED_RC', 'YES'); monkeypatch.setenv('STERBRUST_RC_MATCHING_APPLY_APPROVED', 'YES')
+    text = TestClient(create_app(store=Store('offline'), auth_required=False)).get('/automatic-matching').text
+    assert 'Результаты записываются в базу' in text and '/runs/4242' in text and '/runs/4243' in text
+    assert 'Записано' in text and 'Не запускалось' in text and 'Запусков с сопоставлением: 1 из 2' in text
+
+
+def test_panel_survives_unreadable_runs(monkeypatch):
+    from universal_supplier.control_plane.web import create_app
+    from universal_supplier.control_plane.store import UnavailableControlPlaneStore
+    class Store(UnavailableControlPlaneStore):
+        def runs(self, limit=100, job_status=None): raise RuntimeError('db down')
+    response = TestClient(create_app(store=Store('offline'), auth_required=False)).get('/automatic-matching')
+    assert response.status_code == 200 and 'Не удалось прочитать запуски' in response.text

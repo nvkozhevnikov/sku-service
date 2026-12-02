@@ -302,8 +302,16 @@ def create_app(*, store=None, queue=None, admin_store=None, stage6e_service=None
                     report = None
             except (OSError, ValueError):
                 report = None
+        from .presentation import matching_run_summary
+        try:
+            summary = matching_run_summary(store.runs(limit=60))
+            summary_error = None
+        except Exception as error:  # the page must stay readable when SQL is unavailable
+            LOGGER.warning('automatic_matching_runs_unavailable error=%s', type(error).__name__)
+            summary, summary_error = matching_run_summary([]), 'Не удалось прочитать запуски из базы.'
         return templates.TemplateResponse(request, 'automatic_matching.html', context(request,
-            title='Автоматическое сопоставление', active='automatic_matching', policy=policy, report=report))
+            title='Автоматическое сопоставление', active='automatic_matching', policy=policy, report=report,
+            summary=summary, summary_error=summary_error))
 
     if competitor_service is not None:
         app.state.monitoring_templates = templates

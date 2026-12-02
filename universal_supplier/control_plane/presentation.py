@@ -267,3 +267,57 @@ def mark_quality_repeats(rows):
         key=json.dumps([row.get(k) for k in ('supplier_id','crawl_run_id','products_seen','products_parsed','metrics','anomaly_codes','critical')],sort_keys=True,default=str)
         row['duplicate_profile']=key in seen;seen.add(key)
     return result
+
+
+MATCHING_BUCKETS = ('AUTO', 'REVIEW', 'CONFLICT', 'NEW')
+
+
+def _run_identity(meta):
+    runtime = meta.get('source_runtime') or {}
+    return meta.get('identity_post_processing') or runtime.get('identity_post_processing') or {}
+
+
+def matching_run_row(row):
+    """One run as the automatic-matching page shows it: state, buckets, SQL writes."""
+    if not hasattr(row, 'get'): row = vars(row)
+    meta = row.get('metadata') or {}
+    identity = _run_identity(meta)
+    status = identity.get('status')
+    buckets = dict.fromkeys(MATCHING_BUCKETS, 0)
+    for counts in (identity.get('by_source') or {}).values():
+        for key in MATCHING_BUCKETS:
+            buckets[key] += int((counts or {}).get(key) or 0)
+    persistence = identity.get('persistence') or {}
+    review = identity.get('review_sync') or {}
+    written = int(persistence.get('INSERTED_EVENT') or 0)
+    if not identity:
+        state, tone = ('Сбор идёт', 'muted') if row.get('status') == 'running' else ('Нет данных', 'muted')
+    elif status == 'POST_PROCESSING_FAILED':
+        state, tone = 'Ошибка сопоставления', 'conflict'
+    elif status == 'NOT_RUN' or identity.get('skipped'):
+        state, tone = 'Не запускалось: сбор не сохранил карточек', 'muted'
+    elif identity.get('matching_reused'):
+        state, tone = 'Взят результат прошлого запуска', 'muted'
+    elif identity.get('apply_allowed') is False:
+        state, tone = 'Расчёт без записи', 'review'
+    elif identity.get('apply_allowed'):
+        state, tone = 'Записано' if written else 'Записано: изменений нет', 'existing'
+    else:
+        state, tone = 'Результат не записан', 'muted'
+    error = identity.get('error') or identity.get('error_type')
+    return {'run_id': row.get('id'), 'supplier': row.get('supplier_name') or row.get('supplier_code'),
+            'started_at': row.get('started_at'), 'run_status': row.get('status'),
+            'state': state, 'tone': tone, 'error': str(error)[:300] if error else None,
+            'ran': bool(identity.get('total')), 'total': int(identity.get('total') or 0), **buckets,
+            'written': written, 'unchanged': int(persistence.get('VALIDATED_UNCHANGED') or 0),
+            'preserved': int(persistence.get('PRESERVED_EXISTING_MAPPING') or 0),
+            'review_inserted': int(review.get('inserted') or 0) + int(review.get('reopened') or 0)}
+
+
+def matching_run_summary(rows, limit=30):
+    """Last runs (newest first) and totals over the runs where matching processed cards."""
+    runs = [matching_run_row(r) for r in rows
+            if (r.get('entry_type') if hasattr(r, 'get') else None) in (None, 'run')][:limit]
+    totals = {k: sum(r[k] for r in runs) for k in (*MATCHING_BUCKETS, 'total', 'written', 'review_inserted')}
+    totals['runs_with_matching'] = sum(r['ran'] for r in runs)
+    return {'runs': runs, 'totals': totals}

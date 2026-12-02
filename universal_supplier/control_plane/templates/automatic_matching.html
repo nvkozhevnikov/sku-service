@@ -1,21 +1,58 @@
 {% extends 'base.html' %}{% block content %}
+<div class="pagehead"><div>
 <h2>Автоматическое сопоставление</h2>
+<p>Сопоставление запускается само в конце каждого сбора. Оно обрабатывает только карточки, которые этот сбор сохранил.</p>
+</div></div>
+{% if policy.apply_allowed %}<p class="notice">Режим: безопасное автоматическое сопоставление. Результаты записываются в базу.</p>
+{% else %}<p class="notice error">Временный режим разработки: расчёт без записи.
+Первое массовое применение к RC ожидает отдельного разрешения оператора.</p>{% endif %}
+
+{% set t = summary.totals %}
+<h3>Итоги последних запусков</h3>
+<p>Запусков с сопоставлением: {{t.runs_with_matching}} из {{summary.runs|length}} показанных.
+{% if summary.runs|selectattr('state','equalto','Расчёт без записи')|list %}Счётчики включают запуски в режиме «расчёт без записи»: их результат в базу не попал.{% endif %}</p>
+<div class="attention">
+  <a href="/review"><strong>{{t.AUTO}}</strong><span>AUTO — точное совпадение</span></a>
+  <a href="/review"><strong>{{t.REVIEW}}</strong><span>REVIEW — нужна проверка</span></a>
+  <a href="/review"><strong>{{t.CONFLICT}}</strong><span>CONFLICT — противоречие</span></a>
+  <a href="/review"><strong>{{t.NEW}}</strong><span>NEW — новый товар</span></a>
+</div>
+<p>Записано новых решений: <b>{{t.written}}</b> · Добавлено или открыто случаев в очереди проверки: <b>{{t.review_inserted}}</b></p>
+{% if summary_error %}<p class="notice error">{{summary_error}}</p>{% endif %}
+{% if summary.runs %}
+<div class="tablewrap"><table>
+<thead><tr><th>Запуск</th><th>Поставщик</th><th>Время</th><th>Сопоставление</th>
+<th>AUTO</th><th>REVIEW</th><th>CONFLICT</th><th>NEW</th><th>Записано</th><th>В очередь проверки</th></tr></thead>
+<tbody>
+{% for r in summary.runs %}<tr>
+  <td><a href="/runs/{{r.run_id}}">№{{r.run_id}}</a><br><small>{{r.run_status|ru}}</small></td>
+  <td>{{r.supplier}}</td>
+  <td>{{(r.started_at or 'нет данных')|msk}}</td>
+  <td><span class="status-badge {{r.tone}}">{{r.state}}</span>{% if r.error %}<br><small>{{r.error}}</small>{% endif %}</td>
+  {% if r.ran %}<td>{{r.AUTO}}</td><td>{{r.REVIEW}}</td><td>{{r.CONFLICT}}</td><td>{{r.NEW}}</td>
+  <td>{{r.written}}{% if r.unchanged or r.preserved %}<br><small>без изменений {{r.unchanged}} · связь сохранена {{r.preserved}}</small>{% endif %}</td>
+  <td>{{r.review_inserted}}</td>
+  {% else %}<td colspan="6">—</td>{% endif %}
+</tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p class="empty">Запусков пока нет.</p>{% endif %}
+
+<details><summary>Как работает сопоставление</summary>
 <p>После сохранения карточек общая очередь запускает проверку F01/F03.
 Точное доказанное совпадение принимается автоматически. Неоднозначность требует
 проверки, противоречие блокирует привязку, новый товар остаётся кандидатом.</p>
 <p>Существующие Sterbrust Product ID и решения оператора сохраняются.
 Автоматическая перепривязка и принятие REVIEW/CONFLICT запрещены.</p>
-{% if policy.apply_allowed %}<p>Режим: безопасное автоматическое сопоставление.</p>
-{% else %}<p>Временный режим разработки: расчёт без записи.
-Первое массовое применение к RC ожидает отдельного разрешения оператора.</p>{% endif %}
 <p>Постоянное отключение автоматического сопоставления не принимается.
 Настроек обхода защит F01/F03 нет.</p>
+</details>
+
 {% if report %}<h3>Сохранённый offline dry-run</h3>
 <p>{{report.total}} карточек. Это результат расчёта на сохранённых данных;
 он не подтверждает запись в SQL или live-сбор. Дамп: {{report.dump_sha256}}</p>
 <table><thead><tr><th>Источник</th><th>AUTO</th><th>REVIEW</th><th>CONFLICT</th><th>NEW</th><th>NOT_PROCESSED</th></tr></thead><tbody>
 {% for code,counts in report.by_source.items() %}<tr><td>{{code}}</td>{% for key in ['AUTO','REVIEW','CONFLICT','NEW','NOT_PROCESSED'] %}<td>{{counts[key]}}</td>{% endfor %}</tr>{% endfor %}
-</tbody></table>{% else %}<p>Проверенный offline-отчёт не подключён.</p>{% endif %}
+</tbody></table>{% endif %}
 <p><a href="/review">Очередь проверки существующей базы</a> ·
 <a href="/runs">Результаты обычных запусков</a></p>
 {% endblock %}
