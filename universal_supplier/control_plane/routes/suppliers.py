@@ -36,9 +36,9 @@ def register(app, ctx) -> None:
     @app.get("/suppliers", response_class=HTMLResponse)
     def suppliers(request: Request):
         guard(request)
-        rows=store.suppliers();automation={}
-        if callable(getattr(type(store),'automation_overview',None)):automation=store.automation_overview(rows)
-        return templates.TemplateResponse(request, "suppliers.html", context(request, suppliers=rows,automation=automation,active="suppliers"))
+        # The page shows supplier cards only. Phase and freshness details live on
+        # /suppliers/{id}/parsing and the freshness page, computed per supplier.
+        return templates.TemplateResponse(request, "suppliers.html", context(request, suppliers=store.suppliers(), active="suppliers"))
 
     def parallel_collection_available():
         from ..manual_collection import enabled as manual_enabled

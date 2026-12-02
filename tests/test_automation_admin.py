@@ -92,3 +92,33 @@ def test_real_export_routes_empty_then_generate_then_verified_download(tmp_path,
     assert c.get('/settings').status_code==200 and 'Два XML-предпросмотра' not in c.get('/settings').text
     assert c.get('/scheduler').status_code==200
     assert c.app.state.direct_crawl_executions==0
+
+
+def test_suppliers_page_reads_only_the_dashboard_query(tmp_path,monkeypatch):
+    """/suppliers shows supplier cards only. Before 2026-12-03 it also scanned every
+    active product and every job snapshot (~2.3 s on VM 103) and discarded the result."""
+    from universal_supplier.control_plane.store import PostgresControlPlaneStore,DASHBOARD_SQL
+    rows=Store().suppliers();queries=[]
+
+    class Cursor:
+        def __enter__(self):return self
+        def __exit__(self,*a):return False
+        def execute(self,sql,params=None):queries.append(sql)
+        def fetchall(self):return deepcopy(rows)
+
+    class Connection(Cursor):
+        def cursor(self):return Cursor()
+
+    class SqlStore(PostgresControlPlaneStore):
+        read_only=False
+
+    store=SqlStore(None,connection_factory=lambda *a,**k:Connection())
+    admin=InMemoryAdminStore([{'id':1,'username':'operator','display_name':'QA Operator',
+        'role':'ADMIN','is_active':True,'password_hash':hash_password(PASSWORD)}])
+    c=TestClient(create_app(store=store,admin_store=admin,auth_required=True,
+        session_secret='qa-automation-session-secret-long-enough'),base_url='https://testserver')
+    assert c.post('/login',data={'username':'operator','password':PASSWORD},follow_redirects=False).status_code==303
+    queries.clear()
+    page=c.get('/suppliers')
+    assert page.status_code==200 and page.text.count('Открыть источник')==len(rows)
+    assert queries==[DASHBOARD_SQL]
