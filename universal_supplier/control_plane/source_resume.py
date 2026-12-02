@@ -140,9 +140,12 @@ def original_capture_present(receipt,entry):
 def quarantine_evidence_present(receipt,entry):
     category=receipt.get('isolation',{}).get('category')
     if category == 'page_role':
-        return (receipt.get('origin',{}).get('source')=='intervesp'
-                and receipt['isolation'].get('reason')=='INTERVESP_CATEGORY_NOT_PRODUCT'
-                and original_capture_present(receipt,entry))
+        reason=str(receipt['isolation'].get('reason'))
+        # Adapter-proven non-card pages (Intervesp section, USS listing/index,
+        # LTT-Yug confirmed category) keep their original capture as proof.
+        known=((receipt.get('origin',{}).get('source')=='intervesp' and reason=='INTERVESP_CATEGORY_NOT_PRODUCT')
+               or reason.startswith('NON_PRODUCT_CATEGORY_PAGE:'))
+        return known and original_capture_present(receipt,entry)
     if category == MANUAL_STOP_INTERRUPTED:
         try:return _manual_stop_proven(receipt, entry)
         except (OSError,ValueError,KeyError,TypeError):return False

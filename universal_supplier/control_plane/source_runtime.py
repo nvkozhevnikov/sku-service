@@ -12,7 +12,7 @@ from collections import Counter
 import hashlib, json, logging, math, os, re, time, threading
 from urllib.parse import urlsplit
 from urllib.error import URLError
-from urllib.robotparser import RobotFileParser
+from universal_supplier.robots_rules import RobotsRules
 
 from .host_fetch import BoundedHostFetcher, compile_policy, host_key, FrozenScopeRefusal
 from .source_resume import SourceCheckpoint, classify, pending_manifest, digest
@@ -586,7 +586,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     directives=robots_text(response.body)
                 else:
                     directives=response.body.decode('utf-8')
-                robot=RobotFileParser();robot.parse(directives.splitlines())
+                robot=RobotsRules(directives.splitlines(),AGENT)
                 delay=robot.crawl_delay(AGENT);rr=robot.request_rate(AGENT)
                 minimum=max(delay or 0,rr.seconds/rr.requests if rr else 0)
                 if minimum>rate.min_request_interval_seconds:
@@ -786,6 +786,10 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 except IntervespCategoryPage as error:
                     raise CardExtractionError(str(error),'page_role') from error
                 except (ValueError,UnicodeError) as error:
+                    if str(error).startswith('NON_PRODUCT_CATEGORY_PAGE:'):
+                        # The adapter proved a section or multi-product page: skip
+                        # the address without counting it as a broken card.
+                        raise CardExtractionError(str(error),'page_role') from error
                     if any(marker in str(error).upper() for marker in ('CROSS_HOST','NAMESPACE','OUTSIDE_SCOPE','CHECKPOINT','CAPTURE','APPROVAL')):raise
                     raise CardExtractionError(str(error),'identity' if 'disagree' in str(error).lower() or 'model' in str(error).lower() else 'parse') from error
                 if code in NATIVE_SOURCES:product=replace(product,requested_url=cap.requested_url,final_url=cap.final_url,redirect_urls=cap.redirects)

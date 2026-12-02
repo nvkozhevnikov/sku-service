@@ -97,11 +97,15 @@ def test_discovery_follows_categories_and_same_section_pagination_only():
 
 
 def test_robots_ignores_legacy_encoded_comments_but_not_unknown_rules():
-    from urllib.robotparser import RobotFileParser
+    from universal_supplier.robots_rules import RobotsRules
 
-    raw = "User-agent: * # Все роботы\nDisallow: /wp- # Служебное\n".encode("cp1251")
-    policy = RobotFileParser()
-    policy.parse(robots_text(raw).splitlines())
+    raw = ("User-agent: * # Все роботы\nDisallow: /wp- # Служебное\n"
+           "Disallow: /?   # параметры на главной\nDisallow: *?s=\n").encode("cp1251")
+    policy = RobotsRules(robots_text(raw).splitlines(), "Sterbrust")
+    # Live file 02.12.2026: "Disallow: /?" must not block the whole site.
+    assert policy.can_fetch("Sterbrust", BASE + "/catalog/")
+    assert not policy.can_fetch("Sterbrust", BASE + "/?p=1")
+    assert not policy.can_fetch("Sterbrust", BASE + "/catalog/?s=x")
     assert policy.can_fetch("Sterbrust", URL)
     assert not policy.can_fetch("Sterbrust", BASE + "/wp-admin/")
     with pytest.raises(ValueError, match="ROBOTS_ENCODING"):

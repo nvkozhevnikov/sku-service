@@ -22,6 +22,30 @@ from universal_supplier.commercial import (
 )
 
 _TAG_RE = re.compile(r"<[^>]+>")
+_LISTING_PRICE_ROW_RE = re.compile(r'class="text3"\s*>\s*<strong>\s*Цена', re.I)
+_DATA_PRICE_ROW_RE = re.compile(r"<td>\s*Цена", re.I)
+_LOCAL_PAGE_RE = re.compile(r'href="([^"#?]+\.htm)"', re.I)
+
+
+def uss_page_role(source: str, source_url: str | None) -> str | None:
+    """Positive evidence that a USS page is not one product card, else None.
+
+    USS_MULTI_PRODUCT_PAGE: several "Цена" rows of the listing template
+    (each product has its own article and price; saved cards have at most one).
+    USS_SECTION_INDEX: an index page of a section without any price row that
+    links to at least two pages of the same section.
+    """
+    if len(_LISTING_PRICE_ROW_RE.findall(source)) >= 2 and not _DATA_PRICE_ROW_RE.search(source):
+        return "USS_MULTI_PRODUCT_PAGE"
+    path = urlparse(source_url or "").path
+    if not (path.endswith("/index.htm") or path.endswith("/")):
+        return None
+    if _LISTING_PRICE_ROW_RE.search(source) or _DATA_PRICE_ROW_RE.search(source):
+        return None
+    folder = path.rsplit("/", 1)[0] + "/"
+    siblings = {urlparse(urljoin(source_url, href)).path for href in _LOCAL_PAGE_RE.findall(source)}
+    siblings = {p for p in siblings if p.startswith(folder) and p != path and not p.endswith("/index.htm")}
+    return "USS_SECTION_INDEX" if len(siblings) >= 2 else None
 _H1_RE = re.compile(r"<h1\b[^>]*class=[\"'][^\"']*zagolovok[^\"']*[\"'][^>]*>(.*?)</h1\s*>", re.I | re.S)
 _H1_ANY_RE = re.compile(r"<h1\b[^>]*>(.*?)</h1\s*>", re.I | re.S)
 _CANONICAL_RE = re.compile(r"<link\s+rel=[\"']canonical[\"']\s+href=[\"']([^\"']+)[\"']", re.I)

@@ -397,3 +397,19 @@ def test_admin_pause_still_obeys_robots_disallow():
         admin_pace_priority=True)
     result=run()
     assert result['termination_reason']=='ROBOTS_DISALLOW' and len(calls)==1 and not backend.writes
+
+
+def test_adapter_proven_non_product_page_is_page_role_not_parse_error(monkeypatch):
+    from universal_supplier.control_plane import source_runtime
+    base='https://intervesp.ru/catalog/'
+    categories=(base+'a-section/',base+'b-section/')
+    real=source_runtime.parse_existing
+    def parse(code,text,url,*args):
+        if url in categories:raise ValueError('NON_PRODUCT_CATEGORY_PAGE:USS_SECTION_INDEX')
+        return real(code,text,url,*args)
+    monkeypatch.setattr(source_runtime,'parse_existing',parse)
+    run,_,backend,calls,url=setup('intervesp',intervesp_categories=categories)
+    result=run()
+    assert result['termination_reason'] is None and result['remaining']==0
+    assert [capture.requested_url for capture in backend.writes]==[url]
+    assert {r['isolation']['category'] for r in result['quarantined']}=={'page_role'}

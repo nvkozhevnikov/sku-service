@@ -211,6 +211,10 @@ def collection_issue_message(receipt):
         return 'Не удалось подтвердить, что это тот же товар. Карточка пропущена.'
     if category == 'page_role' and reason == 'INTERVESP_CATEGORY_NOT_PRODUCT':
         return 'По этому адресу открыт раздел каталога. Адрес пропущен.'
+    if category == 'page_role' and 'USS_MULTI_PRODUCT_PAGE' in str(reason):
+        return 'На этой странице несколько товаров без своих карточек. Адрес пропущен.'
+    if category == 'page_role' and str(reason).startswith('NON_PRODUCT_CATEGORY_PAGE:'):
+        return 'По этому адресу открыт раздел каталога. Адрес пропущен.'
     if category == 'parse':
         return 'Не удалось разобрать данные карточки. Карточка пропущена.'
     if category == 'http':

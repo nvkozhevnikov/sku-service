@@ -251,6 +251,10 @@ def _card_gate(supplier: str, text: str, source_url: str | None = None) -> tuple
             return CaptureStatus.AMBIGUOUS, ('AMBIGUOUS_PAGE_ROLE',)
         product = parse_ltt_yug_detail(text)
     elif supplier == 'uss_stanko':
+        from .adapters.uss_stanko import uss_page_role
+        role = uss_page_role(text, source_url)
+        if role:
+            return CaptureStatus.NON_PRODUCT_CATEGORY_PAGE, (role,)
         product = parse_uss_stanko_detail(text, source_url=source_url)
         if 'MULTI_VARIANT' in product.diagnostics:
             return CaptureStatus.AMBIGUOUS, ('MULTI_VARIANT',)
