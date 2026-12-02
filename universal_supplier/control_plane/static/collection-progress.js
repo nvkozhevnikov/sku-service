@@ -36,6 +36,9 @@ for (const root of document.querySelectorAll("[data-collection-progress]")) {
         ? (total > 0 ? Math.min(100, 100 * count / total) : null)
         : (progress.percent ?? null);
       const bar = root.querySelector("[data-bar]");
+      // A <progress> without value renders as an animated "in progress" bar.
+      // Keep that only while the job is active; hide it for finished entries.
+      bar.hidden = percent === null && !active;
       if (percent === null) bar.removeAttribute("value");
       else bar.value = percent;
       root.querySelector("[data-count]").textContent = (durable ? "Сохранено " : "Обработано ") + count

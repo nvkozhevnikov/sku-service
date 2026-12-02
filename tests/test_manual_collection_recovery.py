@@ -741,6 +741,21 @@ def test_runs_shows_selected_job_and_other_active_run_together(tmp_path,monkeypa
     assert 'data-collection-progress="/api/runs/110/progress"' in page.text
 
 
+def test_finished_run_without_total_hides_indeterminate_bar(tmp_path,monkeypatch):
+    c,store=client(tmp_path,monkeypatch)
+    monkeypatch.setattr(store,'runs',lambda: [
+        {'id':177,'entry_type':'run','supplier_name':'Ивстанкомастер','status':'succeeded',
+         'metadata':{'source_runtime':{'remaining':0},'progress':{'total':0,'succeeded':0}}},
+        {'id':178,'entry_type':'run','supplier_name':'КАМИ','status':'running',
+         'metadata':{'source_runtime':{'remaining':0},'progress':{'total':0,'succeeded':0}}},
+    ])
+    page=c.get('/runs')
+    done=page.text.split('id="run-177"',1)[1].split('</tr>',1)[0]
+    active=page.text.split('id="run-178"',1)[1].split('</tr>',1)[0]
+    assert '<progress' in done and 'max="100" hidden>' in done
+    assert '<progress' in active and 'hidden></progress>' not in active
+
+
 def test_partial_collection_separates_network_and_matching_for_operator(tmp_path,monkeypatch):
     c,store=client(tmp_path,monkeypatch,role='OPERATOR')
     receipts=[
