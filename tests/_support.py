@@ -77,3 +77,21 @@ def _skip_for_missing_evidence(error: FileNotFoundError) -> None:
             f"local evidence not in this checkout (git-ignored/uncommitted): {_display(Path(filename))}",
             _use_item_location=True,
         ) from None
+
+
+def registry_row(row):
+    """Turn a test row with full ``properties`` JSON into what the registry SQL returns.
+
+    Mirrors the SELECT in matching_service.load_registry_from_postgres:
+    non-object properties or no "items" -> []; "items" not a list -> None;
+    an item that is not an object -> None entry; else [name, value_flat, unit].
+    """
+    *head, properties = row
+    if not isinstance(properties, dict) or 'items' not in properties:
+        projected = []
+    elif not isinstance(properties['items'], list):
+        projected = None
+    else:
+        projected = [[item.get('property_name'), item.get('value_flat'), item.get('unit')]
+                     if isinstance(item, dict) else None for item in properties['items']]
+    return (*head, projected)

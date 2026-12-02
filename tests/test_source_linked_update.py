@@ -338,7 +338,7 @@ def test_registry_loader_filters_target_without_changing_default_contract(catalo
             self.rows=[]
             if 'FROM sterbrust_products WHERE' in q:
                 assert 'catalog_product_id=%s' in q and args==(catalog,catalog)
-                self.rows=[('145677','IRONMAC ITX-508MY','IRONMAC','ITX-508MY','','',{'items':[]})]
+                self.rows=[('145677','IRONMAC ITX-508MY','IRONMAC','ITX-508MY','','',[])]
         def fetchall(self):return self.rows
     connection=Mock();connection.cursor.side_effect=Cursor
     result=load_registry_from_postgres(connection,catalog_product_id=catalog)
@@ -353,3 +353,21 @@ def test_stored_options_and_media_participate_in_actual_history_baseline(monkeyp
                     media=(MediaItem('image','https://www.stanki.ru/image.jpg'),))
     loaded=stored_details(db,replace(db.card,options=(),media=()),7)
     assert loaded.options==db.card.options and loaded.media==db.card.media
+
+
+@pytest.mark.parametrize('properties',[None,{'items':{'a':1}},{'items':['text']}])
+def test_registry_loader_fails_on_malformed_property_json(properties):
+    from universal_supplier.matching_service import load_registry_from_postgres
+    from _support import registry_row
+    row=registry_row(('1','Станок','B','M','','',properties))
+    class Cursor:
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def execute(self,q,args=()):self.rows=[row] if 'FROM sterbrust_products WHERE' in q else []
+        def fetchall(self):return self.rows
+    connection=Mock();connection.cursor.side_effect=Cursor
+    if properties is None:
+        assert load_registry_from_postgres(connection).products['1']['properties']=={}
+    else:
+        with pytest.raises(ValueError,match='STERBRUST_PROPERTIES_SHAPE:1'):
+            load_registry_from_postgres(connection)

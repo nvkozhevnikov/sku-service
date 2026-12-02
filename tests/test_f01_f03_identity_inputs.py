@@ -68,7 +68,8 @@ class FakeConnection:
         assert sql.lstrip().startswith("SELECT"),sql
         c=self.product
         if "FROM sterbrust_products" in sql:
-            self.result=self.registry_rows or []
+            from _support import registry_row
+            self.result=[registry_row(r) for r in self.registry_rows or []]
         elif "FROM sterbrust_product_supplier_identifiers" in sql:
             self.result=[]
         elif "FROM source_products sp" in sql:

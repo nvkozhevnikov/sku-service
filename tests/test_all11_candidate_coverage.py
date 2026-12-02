@@ -13,7 +13,8 @@ class Connection:
     def __exit__(self,*args):pass
     def execute(self,sql,args=()):
         assert sql.lstrip().startswith('SELECT')
-        self.result=self.rows if 'FROM sterbrust_products' in sql else []
+        from _support import registry_row
+        self.result=[registry_row(r) for r in self.rows] if 'FROM sterbrust_products' in sql else []
     def fetchall(self):return self.result
 
 def target(key='101',name='Токарный станок OPTIturn TU 2304 V',model='',brand='Optimum',properties=None):

@@ -141,21 +141,31 @@ def load_registry_from_postgres(connection, *, catalog_product_id=None) -> Regis
     by_brand: dict[str, list[str]] = defaultdict(list)
     title_identifier_index: dict[tuple[str, str], list[str]] = defaultdict(list)
     with connection.cursor() as cursor:
+        # Only the three fields matching reads leave PostgreSQL: the full JSON
+        # (value arrays, ids, codes) of ~57k products cost ~1.2 GB per worker.
         cursor.execute(
             """SELECT sterbrust_product_id, name, coalesce(brand_raw,''),
                       coalesce(model_raw,''), coalesce(article_raw,''),
-                      coalesce(category_path,''), properties
+                      coalesce(category_path,''),
+                      CASE WHEN jsonb_typeof(properties) IS DISTINCT FROM 'object'
+                                OR NOT properties ? 'items' THEN '[]'::jsonb
+                           WHEN jsonb_typeof(properties->'items') <> 'array' THEN NULL
+                           ELSE (SELECT coalesce(jsonb_agg(CASE WHEN jsonb_typeof(i) = 'object'
+                                    THEN jsonb_build_array(i->'property_name', i->'value_flat', i->'unit')
+                                    END ORDER BY n), '[]'::jsonb)
+                                 FROM jsonb_array_elements(properties->'items') WITH ORDINALITY AS e(i, n))
+                      END
                FROM sterbrust_products WHERE active IS DISTINCT FROM false
                AND (%s::bigint IS NULL OR catalog_product_id=%s)
                ORDER BY sterbrust_product_id""", (catalog_product_id, catalog_product_id)
         )
-        for product_id, name, brand, model, article, category, properties in cursor.fetchall():
+        for product_id, name, brand, model, article, category, prop_rows in cursor.fetchall():
             key = str(product_id)
-            prop_items = properties.get("items", []) if isinstance(properties, dict) else []
-            product_properties = identity_properties(
-                (item.get("property_name"), item.get("value_flat"), item.get("unit"))
-                for item in prop_items
-            )
+            # NULL: "items" is not a list; None entry: an item is not an object.
+            # The old full-JSON reader failed on both, so fail here as well.
+            if prop_rows is None or any(row is None for row in prop_rows):
+                raise ValueError(f"STERBRUST_PROPERTIES_SHAPE:{key}")
+            product_properties = identity_properties(tuple(row) for row in prop_rows)
             products[key] = {"sterbrust_product_id": key, "name": name, "brand": brand,
                              "model": model, "article": article, "category": category,
                              "properties": product_properties, "supplier_identifiers": defaultdict(list)}
