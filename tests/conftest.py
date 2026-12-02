@@ -59,6 +59,28 @@ def _live11_approved_matrix(monkeypatch):
     monkeypatch.setattr(source_batch, "MATRIX", LIVE11_APPROVED_MATRIX)
 
 
+_LEGACY_KAMI_FILES: dict[Path, bool] = {}
+
+
+@pytest.fixture(autouse=True)
+def _kami_legacy_host_for_saved_evidence(request, monkeypatch):
+    """Saved KAMI evidence (fixtures, gz replays) was captured on www.stanki.ru
+    before the 02.12.2026 move to kami-stanki.ru, so tests collect KAMI from
+    the legacy host. A test file that names kami-stanki.ru runs on the live host."""
+    path = Path(str(request.node.fspath))
+    if path not in _LEGACY_KAMI_FILES:
+        try:
+            _LEGACY_KAMI_FILES[path] = "kami-stanki.ru" not in path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            _LEGACY_KAMI_FILES[path] = True
+    if not _LEGACY_KAMI_FILES[path]:
+        return
+    from universal_supplier.adapters import kami
+    from universal_supplier.control_plane import source_discovery
+    monkeypatch.setitem(source_discovery.HOSTS, "kami", kami.LEGACY_HOST)
+    monkeypatch.setattr(source_discovery, "kami_base", "https://" + kami.LEGACY_HOST)
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_setup(item):
     try:

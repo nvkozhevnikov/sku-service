@@ -19,6 +19,9 @@ SLUG = re.compile(r"[\w-]+")
 SITE_ID = re.compile(r"product-([1-9][0-9]{0,11})")
 MODEL = re.compile(r"(?=[^\s,]{1,50}$)(?=.*\d)[\w.+()/-]+")
 PAGINATION = re.compile(r"/page/[1-9][0-9]{0,5}/$")
+# WooCommerce empty-category notices; live 02.12.2026: "Товаров, соответствующих
+# вашему запросу, не обнаружено."
+EMPTY_LISTING = re.compile(r"товар\w*\b[^.]{0,80}?\bне\s+(?:найден|обнаружен)\w*|no products were found", re.I)
 RUB_GROSS = re.compile(r"(?<![\d.,])(\d+(?:[ \u00a0\u202f]\d{3})*(?:[.,]\d{1,2})?)\s*"
                        r"(?:₽|руб\.?|RUB)\s*(?:\(\s*с НДС\s*\)|с НДС\b)", re.I)
 STOCK = {
@@ -70,8 +73,7 @@ def decode_catalog(source_url, body):
             or not dom.select_one("h1.main-title__primary")):
         raise ValueError("STANKO_TECH_LISTING_NOT_RECOGNIZED")
     empty = _text(dom.select_one(".woocommerce-no-products-found .woocommerce-info, p.woocommerce-info"))
-    if not dom.select_one("ul.products") and not re.search(
-            r"товары не найдены|no products were found", empty, re.I):
+    if not dom.select_one("ul.products") and not EMPTY_LISTING.search(empty):
         raise ValueError("STANKO_TECH_LISTING_NOT_RECOGNIZED")
     section = PAGINATION.sub("/", page)
     path = urlsplit(section).path

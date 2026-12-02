@@ -34,7 +34,7 @@ SUPPLIER_CONFIGS = {
     "intervesp": ("Intervesp", "https://intervesp.ru/", "intervesp"),
     "beka_mak": ("Beka-Mak", "https://beka-mak.su/", "beka_mak"),
     "beka_mak_tr": ("Bekamak manufacturer reference", "https://www.bekamak.com/", "beka_mak_tr"),
-    "kami": ("КАМИ", "https://www.stanki.ru/", "kami"),
+    "kami": ("КАМИ", "https://kami-stanki.ru/", "kami"),
     "vekprom": ("Векпром", "https://vekprom.ru/", "vekprom"),
     # LTT regional network + USS-Stanko (source-integration stage 2026-10-13).
     # Separate namespaces per operator decision: regional LTT sites keep their

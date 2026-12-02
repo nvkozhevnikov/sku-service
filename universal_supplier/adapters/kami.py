@@ -15,16 +15,25 @@ from universal_supplier.models import CategoryNode, FetchRecord, MediaItem, Prod
 from universal_supplier.characteristic_evidence import unit_from_label
 from universal_supplier.url_safety import is_http_url
 
+# 02.12.2026 KAMI moved www.stanki.ru -> kami-stanki.ru (301, same paths).
+# Collection uses HOST. Pages saved before the move keep their legacy host:
+# each URL is normalised inside its own domain, never across domains.
+HOST = 'kami-stanki.ru'
+BASE = 'https://' + HOST
+LEGACY_HOST = 'www.stanki.ru'
+CANONICAL_HOSTS = {'stanki.ru': LEGACY_HOST, LEGACY_HOST: LEGACY_HOST,
+                   HOST: HOST, 'www.' + HOST: HOST}
+
 
 def canonical_source_url(url: str) -> str:
     p = urlsplit(url)
-    if (p.scheme != 'https' or p.hostname not in {'stanki.ru', 'www.stanki.ru'}
+    if (p.scheme != 'https' or p.hostname not in CANONICAL_HOSTS
             or p.username or p.password or p.port is not None or p.query):
         raise ValueError('unsafe KAMI product URL')
     path = re.sub('/+', '/', p.path)
     if not path.startswith('/catalog/'):
         raise ValueError('not a KAMI catalog URL')
-    return urlunsplit(('https', 'www.stanki.ru', path.rstrip('/') + '/', '', ''))
+    return urlunsplit(('https', CANONICAL_HOSTS[p.hostname], path.rstrip('/') + '/', '', ''))
 
 
 def _text(node):
@@ -71,7 +80,7 @@ def parse_listing(source: str, source_url: str) -> list[dict]:
 
 class KamiAdapter:
     code = 'kami'
-    base_url = 'https://www.stanki.ru/'
+    base_url = BASE + '/'
 
     def discover(self, transport):
         # A sitemap URL's depth is insufficient to distinguish category, parent,
@@ -228,7 +237,7 @@ def traversal_url_is_safe(url):
     except ValueError:
         return False
     query = parse_qsl(p.query, keep_blank_values=True)
-    return (p.scheme == 'https' and p.hostname == 'www.stanki.ru'
+    return (p.scheme == 'https' and p.hostname in {HOST, LEGACY_HOST}
             and port is None and not p.username and not p.password and not p.fragment
             and p.path.startswith(('/catalog/', '/bu/'))
             and all(k.startswith('PAGEN_') and v.isdigit() for k, v in query))

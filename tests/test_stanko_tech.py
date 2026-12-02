@@ -117,3 +117,14 @@ def test_unrecognized_listing_does_not_become_an_empty_catalog():
               '<p class="woocommerce-info">Каталог временно недоступен</p></body>')
     with pytest.raises(ValueError, match="LISTING_NOT_RECOGNIZED"):
         decode_node(CODE, CATEGORY, markup.encode())
+
+
+@pytest.mark.parametrize("notice", ["Товаров, соответствующих вашему запросу, не обнаружено.",
+                                    "Товары не найдены", "No products were found matching your selection."])
+def test_empty_category_notices_are_an_empty_listing(notice):
+    # Live 02.12.2026: /catalog/avtomaty-prodolnogo-tocheniya/ is an empty category.
+    markup = ('<body class="archive tax-product_cat"><h1 class="main-title__primary">Автоматы</h1>'
+              f'<div class="woocommerce-no-products-found"><div class="woocommerce-info" role="status">{notice}</div></div>'
+              '</body>')
+    children, rows = decode_node(CODE, CATEGORY, markup.encode())
+    assert children == [] and rows == []
