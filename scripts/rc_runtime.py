@@ -28,6 +28,8 @@ def build_app():
 if __name__=='__main__':
     import argparse
     parser=argparse.ArgumentParser();parser.add_argument('--stop-competitors',action='store_true');parser.add_argument('--competitor-preflight',action='store_true');parser.add_argument('--collect-competitors',action='store_true');parser.add_argument('--scheduled-competitors',action='store_true');parser.add_argument('--source',choices=sorted(__import__('competitor_intel.execution',fromlist=['SOURCES']).SOURCES));parser.add_argument('--max-pages',type=int);parser.add_argument('--pilot-work-one',action='store_true');args=parser.parse_args()
+    from universal_supplier.log_setup import configure_logging
+    configure_logging()
     if sum((args.stop_competitors,args.competitor_preflight,args.collect_competitors,args.scheduled_competitors))>1:parser.error('Choose one competitor action')
     if args.stop_competitors:
         from competitor_intel.main_runtime import configure,services

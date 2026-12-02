@@ -89,6 +89,8 @@
 <section class="panel" id="collection-journal">
   <h3>Журнал ошибок сбора</h3>
   <p>Записи {{journal_offset + 1}}–{{journal_offset + collection_issues|length}} из {{collection_issues_total}}. Ошибка запроса и итог обработки карточки могут относиться к одному адресу.</p>
+  {% set stored_issues=(rt.get('request_issues') or [])|length %}
+  {% if (rt.get('request_issues_total') or 0) > stored_issues %}<p>Ошибок запросов к сайту всего: {{rt.request_issues_total}}. В журнале сохранены первые {{stored_issues}}.</p>{% endif %}
   <ol start="{{journal_offset + 1}}">
     {% for issue in collection_issues %}
     <li>

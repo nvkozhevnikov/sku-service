@@ -28,6 +28,7 @@ services:
       CONTENT_STUDIO_SECRETS_DIR: /app/content-secrets
       CONTENT_STUDIO_KEY_FILE: /run/secrets/content-studio.key
       CONTENT_STUDIO_EXTERNAL_CALLS: "NO"
+      STERBRUST_LOG_LEVEL: ${STERBRUST_LOG_LEVEL:-INFO}
     command: ["python", "scripts/rc_runtime.py"]
     volumes:
       - ./runtime-secrets:/run/secrets:ro

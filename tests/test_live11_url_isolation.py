@@ -380,3 +380,21 @@ def test_existing_session_continues_isolated_urls_and_restores_on_global_stop(re
         assert result['reason']=='COMPLETED_WITH_QUARANTINE' and not stopped
     assert db.settings==manifest['settings_before'] and closed==[True]
     assert bool(continued)==(boundary!='quarantine')
+
+
+def _identity_rows(isolated, committed, reason='SOURCE_IDENTITY_UNRESOLVED'):
+    rows = {f'q{i}': {'state': 'QUARANTINED', 'receipt': {'isolation': {'category': 'identity', 'reason': reason}}}
+            for i in range(isolated)}
+    rows.update({f'c{i}': {'state': 'COMMITTED', 'receipt': {}} for i in range(committed)})
+    return rows
+
+
+def test_isolated_identity_reasons_still_stop_when_nothing_is_saved():
+    from universal_supplier.control_plane.source_runtime import (
+        INTERVESP_REFRESH_IDENTITY_ISSUES as reasons, ISOLATED_IDENTITY_STOP_MIN as minimum, mass_identity_failure)
+    assert not mass_identity_failure(_identity_rows(minimum - 1, 0), 5, isolated_identity_reasons=reasons)
+    assert mass_identity_failure(_identity_rows(minimum, 0), 5, isolated_identity_reasons=reasons)
+    # One saved card proves the layout still parses: stale addresses are only quarantined.
+    assert not mass_identity_failure(_identity_rows(500, 1), 5, isolated_identity_reasons=reasons)
+    # Without the isolation set the original majority rule applies.
+    assert mass_identity_failure(_identity_rows(5, 1), 5)

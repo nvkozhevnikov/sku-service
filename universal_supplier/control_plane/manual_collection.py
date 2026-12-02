@@ -400,5 +400,5 @@ def launch(job_id, *, key=None):
     env=dict(os.environ)
     if key is not None:env['SESSION_SIGNING_SECRET']=key
     subprocess.Popen([sys.executable,'-B','-m','universal_supplier.control_plane.manual_worker','--job-id',str(job_id)],
-        cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+        cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=None,  # stderr -> container log
         close_fds=True,env=env)

@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from dataclasses import asdict,replace
 from datetime import datetime, timezone
 from pathlib import Path
+from collections import Counter
 import hashlib, json, logging, math, os, re, time, threading
 from urllib.parse import urlsplit
 from urllib.error import URLError
@@ -36,6 +37,11 @@ AGENT = 'UniversalSupplierReadOnly/1.0'
 ROBOTS_EXCEPTION_KIND = 'robots-policy-exception/v1'
 MANUAL_NETWORK_PAUSES = (60, 120, 240)
 INTERVESP_REFRESH_IDENTITY_ISSUES = frozenset({'SOURCE_IDENTITY_UNRESOLVED', 'SOURCE_EXTERNAL_ID_CHANGED'})
+# Isolated identity issues still stop a run that has saved nothing: then the
+# site layout, not stale addresses, is the likely cause.
+ISOLATED_IDENTITY_STOP_MIN = 20
+# The run page shows the first records; the counters keep the full picture.
+MAX_REQUEST_ISSUES = 500
 
 
 def signed_robots_exception(code, robots_sha256, minimum):
@@ -73,20 +79,26 @@ def mass_identity_failure(terminal, gate_size, *, isolated_identity_reasons=froz
 
     Count the whole actual phase, including earlier COMMITTED receipts, rather
     than treating three new ambiguous cards after 59 successes as site failure.
+    Isolated reasons are skipped by that rule, but a phase that has only such
+    quarantines and no saved card still stops: a changed site layout looks so.
     """
-    attempted = semantic = 0
+    attempted = semantic = isolated = committed = 0
     for row in terminal.values():
         if row['state'] == 'NOT_REQUESTED':
             continue
+        committed += row['state'] == 'COMMITTED'
         if row['state'] == 'QUARANTINED':
             isolation = row['receipt'].get('isolation', {})
             if isolation.get('category') == 'page_role':
                 continue
             if isolation.get('category') == 'identity':
                 if isolation.get('reason') in isolated_identity_reasons:
+                    isolated += 1
                     continue
                 semantic += 1
         attempted += 1
+    if isolated >= max(gate_size, ISOLATED_IDENTITY_STOP_MIN) and committed == 0:
+        return True
     return semantic >= gate_size and semantic * 2 >= attempted
 
 def engine_fingerprint():
@@ -286,6 +298,8 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
     robots_pacing=None
     source_pacing=None
     request_issues = []
+    issue_counts = Counter()
+    quarantine_counts = Counter()
     isolated=[];consecutive_card_errors=0;network_pauses=0
     network_backoff=0
     from .source_resume import (MANUAL_TRANSPORT_ERRORS, MANUAL_TLS_EOF, STOPPED_REQUEST, manual_redirect_receipt,
@@ -454,6 +468,13 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
         fetcher.error_sink=archive_error
 
         def record_request_issue(url, scope, *, response=None, error=None):
+            # Diagnostics only: a failure here must never replace the request outcome.
+            try:
+                note_request_issue(url, scope, response=response, error=error)
+            except Exception:
+                LOGGER.warning('source_request_issue_not_recorded source=%s job=%s', code, job.id, exc_info=True)
+
+        def note_request_issue(url, scope, *, response=None, error=None):
             from .rate_control import retry_after_seconds
 
             issue = {'url': safe_message(url), 'scope': scope,
@@ -466,8 +487,10 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 reason = technical_code(str(cause)) if isinstance(cause, (ValueError, PermissionError)) else None
                 if reason:
                     issue['reason'] = reason
-            request_issues.append(issue)
-            LOGGER.warning('source_request_issue source=%s job=%s run=%s stage=%s status=%s error_type=%s reason=%s',
+            issue_counts[f"{scope}:{issue.get('status') or issue.get('reason') or issue.get('error_type')}"] += 1
+            if len(request_issues) < MAX_REQUEST_ISSUES:
+                request_issues.append(issue)
+            LOGGER.debug('source_request_issue source=%s job=%s run=%s stage=%s status=%s error_type=%s reason=%s',
                            code, job.id, run_id, scope, issue.get('status'), issue.get('error_type'), issue.get('reason'))
 
         fetcher.request_issue_sink = record_request_issue
@@ -815,8 +838,10 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     'category':category or error.category,'reason':str(error)}
                 if error.proof is not None:value['isolation']['rejection_proof']=error.proof
                 cp.record_terminal([value]);isolated.append(value)
-                LOGGER.warning('source_card_quarantined source=%s job=%s category=%s reason=%s',
-                               code, job.id, value['isolation']['category'], technical_code(str(error)) or type(error).__name__)
+                quarantine_reason = technical_code(str(error)) or type(error).__name__
+                quarantine_counts[f"{value['isolation']['category']}:{quarantine_reason}"] += 1
+                LOGGER.debug('source_card_quarantined source=%s job=%s category=%s reason=%s',
+                             code, job.id, value['isolation']['category'], quarantine_reason)
                 # A coherent page with a contradictory model is a semantic
                 # quarantine, not evidence that the parser/site structure broke.
                 # Keep the original consecutive threshold for parse/HTTP failures.
@@ -970,10 +995,18 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
         if skipped_sections:result['skipped_pagination_sections']=skipped_sections
         result['transport_errors']=[o.error_diagnostics for o in fetcher.outcomes if o.error_diagnostics] if fetcher else []
         result['request_issues'] = request_issues
-        if termination:
-            # Avoid copying raw exception messages or paths into the worker log.
-            LOGGER.warning('source_collection_stopped source=%s job=%s run=%s reason=%s remaining=%s',
-                           code, job.id, run_id, technical_code(termination) or 'UNCLASSIFIED', remaining)
+        result['request_issues_total'] = sum(issue_counts.values())
+        # One line per run. Codes and counters only: no URLs, messages or paths.
+        LOGGER.log(logging.WARNING if termination or errors else logging.INFO,
+                   'source_collection_finished source=%s mode=%s job=%s run=%s status=%s reason=%s '
+                   'requests=%s processed=%s committed=%s remaining=%s quarantined=%s deferred=%s '
+                   'request_issues=%s card_issues=%s',
+                   code, mode, job.id, run_id, result['status'],
+                   (technical_code(termination) or 'UNCLASSIFIED') if termination else '-',
+                   metrics.get('requests_total'), result['processed'], result['sql_committed_this_job'],
+                   remaining, len(quarantined), deferred,
+                   ','.join(f'{k}={v}' for k, v in issue_counts.most_common(8)) or '-',
+                   ','.join(f'{k}={v}' for k, v in quarantine_counts.most_common(8)) or '-')
         if robots_pacing is not None:result['robots_pacing']=robots_pacing
         if source_pacing is not None:result['source_pacing']=source_pacing
         from .source_failure import failure_scope

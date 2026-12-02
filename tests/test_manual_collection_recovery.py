@@ -149,6 +149,8 @@ def test_manual_transport_failure_moves_to_tail_once(fail_tail,product_error):
 
 
 def test_run_records_failed_requests_even_when_a_retry_succeeds(caplog):
+    import logging
+    caplog.set_level(logging.DEBUG, logger='universal_supplier.control_plane.source_runtime')
     run, job, backend, calls = native_manual(
         robots_replies=iter([503, 200]), first_card_failures=1)
     result = run(job)
@@ -161,6 +163,31 @@ def test_run_records_failed_requests_even_when_a_retry_succeeds(caplog):
     assert robots['url'].endswith('/robots.txt') and product['url'].endswith('/item-1/')
     assert robots['at'] and product['at']
     assert 'stage=robots status=503' in caplog.text and 'error_type=TimeoutError' in caplog.text
+    assert result['request_issues_total'] == 2
+    summary = [r for r in caplog.records if r.getMessage().startswith('source_collection_finished')]
+    assert len(summary) == 1 and summary[0].levelname == 'INFO'
+    line = summary[0].getMessage()
+    assert 'status=succeeded' in line and 'committed=3' in line
+    assert 'robots:503=1' in line and 'product:TimeoutError=1' in line and '/item-1/' not in line
+
+
+def test_request_issues_are_capped_but_counted(monkeypatch):
+    from universal_supplier.control_plane import source_runtime
+    monkeypatch.setattr(source_runtime, 'MAX_REQUEST_ISSUES', 1)
+    run, job, backend, calls = native_manual(robots_replies=iter([503, 200]), first_card_failures=1)
+    result = run(job)
+    assert result['status'] == 'succeeded'
+    assert len(result['request_issues']) == 1 and result['request_issues_total'] == 2
+
+
+def test_broken_issue_recorder_does_not_change_request_outcome(monkeypatch):
+    from universal_supplier.control_plane import rate_control
+    def broken(*args, **kwargs):
+        raise RuntimeError('diagnostics bug')
+    monkeypatch.setattr(rate_control, 'retry_after_seconds', broken)
+    run, job, backend, calls = native_manual(robots_replies=iter([503, 200]), first_card_failures=1)
+    result = run(job)
+    assert result['status'] == 'succeeded' and len(backend.writes) == 3
 
 
 @pytest.mark.parametrize('product_error',[lambda message:URLError(TimeoutError(10060,message)),ConnectionResetError])

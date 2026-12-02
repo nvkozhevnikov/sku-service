@@ -6,6 +6,7 @@ from .transport_diagnostics import MANUAL_DISCONNECT, MANUAL_TIMEOUT, MANUAL_TLS
 
 NETWORK_ACTION = 'Проверьте доступность сайта. После обработки очереди воспользуйтесь кнопкой «Повторить сетевые ошибки», если она доступна.'
 ADMIN_ACTION = 'Передайте администратору номер запуска и код из журнала.'
+ADMIN_ACTION_NO_CODE = 'Передайте администратору номер запуска.'
 IDENTITY_ACTION = 'Откройте адрес у поставщика и сверьте товар с сохранённой карточкой. Подтвердите новый адрес или сопоставление вручную.'
 RULES_ACTION = 'Проверьте правила сайта и настройки источника. Запрещённые адреса оставьте вне сбора.'
 REQUEST_STAGES = {'product': 'Запрос карточки', 'robots': 'Правила сайта', 'discovery': 'Запрос каталога'}
@@ -46,7 +47,7 @@ def problem_action(reason):
         return NETWORK_ACTION
     if 'UNCERTAIN' in code or 'SQL' in code or 'CHECKPOINT' in code or 'ARCHIVE' in code:
         return 'Попросите администратора сверить сохранённые ответы, очередь и записи в базе перед продолжением.'
-    return ADMIN_ACTION
+    return ADMIN_ACTION if code else ADMIN_ACTION_NO_CODE
 
 
 def problem_message(reason):
@@ -74,7 +75,7 @@ def stop_summary(item, runtime, resume, resume_blocked):
         reason = 'ORCHESTRATOR_LEASE_EXPIRED_UNCERTAIN_RESULT'
     if not reason and item.get('status') not in {'failed', 'stale_failed'}:
         return None
-    message = problem_message(reason) or 'Причина остановки не подтверждена в сохранённых данных.'
+    message = problem_message(reason) or 'Сбор остановлен. Причина не подтверждена в сохранённых данных.'
     action = problem_action(reason)
     if reason in {'SOURCE_CARD_ERROR_THRESHOLD', 'SOURCE_IDENTITY_MASS_FAILURE'}:
         message = 'Сбор остановлен по порогу ошибок карточек.'
@@ -106,7 +107,7 @@ def journal_rows(item, runtime):
                'linked_id': (isolation.get('rejection_proof') or {}).get('sterbrust_product_id')}
     for url in runtime.get('skipped_pagination_sections') or ():
         yield {'stage': 'Каталог', 'message': 'Пропущены дополнительные страницы раздела. Полнота обхода не подтверждена.',
-               'action': RULES_ACTION, 'url': url, 'code': 'CNC1_QUERY_PAGINATION_DISALLOWED'}
+               'action': RULES_ACTION, 'url': url, 'code': 'DISCOVERY_PAGINATION_SKIPPED'}
     for issue in runtime.get('request_issues') or ():
         status = issue.get('status')
         error_type = issue.get('error_type')

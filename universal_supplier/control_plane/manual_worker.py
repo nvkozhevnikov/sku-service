@@ -2,11 +2,15 @@
 import argparse
 from datetime import datetime, timezone
 import json
+import logging
 import os
 import time
+from time import monotonic
 from .manual_collection import MANUAL_EXECUTION, verify, require
 from .runtime_config import runtime_config, guarded_connect
 from .queue import PostgresJobQueue
+
+LOGGER = logging.getLogger(__name__)
 
 
 def run(job_id):
@@ -32,6 +36,7 @@ def run(job_id):
     with guarded_connect(cfg,autocommit=True) as c:
         row=c.execute("SELECT settings_snapshot,status FROM crawl_jobs WHERE id=%s",(job_id,)).fetchone()
     if not row or row[1] != 'queued':
+        LOGGER.info('manual_job_skipped job=%s status=%s', job_id, row[1] if row else 'MISSING')
         return
     proof=validate(row[0])
     os.environ.update(STERBRUST_UNIFIED_RC='YES',STERBRUST_SOURCE_RUNTIME_ENABLED='YES',
@@ -54,10 +59,13 @@ def run(job_id):
             return
         time.sleep(3)
     if not job:
+        LOGGER.warning('manual_job_not_started job=%s reason=MANUAL_WAITING_EXPIRED', job_id)
         queue.fail_waiting_manual_job(job_id, 'MANUAL_WAITING_EXPIRED')
         return
     worker=Orchestrator(cfg,queue=queue,max_parallel_supplier_jobs=1)
     token=MANUAL_EXECUTION.set(job.id)
+    started=monotonic()
+    LOGGER.info('manual_job_started job=%s supplier=%s actor=%s', job.id, getattr(job, 'supplier_code', None), proof.get('actor_id'))
     try:
         worker._run_job(job)
         validate(job.settings_snapshot)
@@ -66,16 +74,25 @@ def run(job_id):
         worker.pool.shutdown(wait=True)
         try:
             from .resource_guard import peak_rss_mb
-            queue.record_worker_peak(job.id, peak_rss_mb())
+            peak=peak_rss_mb()
+            queue.record_worker_peak(job.id, peak)
         except Exception:
-            pass  # sizing evidence only; never changes the job outcome
+            peak=None  # sizing evidence only; never changes the job outcome
+        LOGGER.info('manual_job_finished job=%s supplier=%s seconds=%.0f peak_rss_mb=%s',
+                    job.id, getattr(job, 'supplier_code', None), monotonic()-started, peak)
 
 
 if __name__=='__main__':
+    from universal_supplier.log_setup import configure_logging
+    from .transport_diagnostics import technical_code
+    configure_logging()
     p=argparse.ArgumentParser();p.add_argument('--job-id',type=int,required=True);args=p.parse_args()
     try:run(args.job_id)
-    except Exception:
+    except Exception as error:
         # Do not print private data or change a job claimed by another process.
+        # Only the exception type and a technical code reach the log.
+        LOGGER.error('manual_worker_refused job=%s error_type=%s reason=%s', args.job_id,
+                     type(error).__name__, technical_code(str(error)) or 'UNCLASSIFIED')
         try:
             cfg=runtime_config()
             queue = PostgresJobQueue(cfg, connection_factory=guarded_connect)

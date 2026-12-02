@@ -111,6 +111,17 @@ settings in it are lost on the next `up`.
 1. `$C ps` — `web` is `healthy`. Its healthcheck reads `/ready`.
 2. On the host: `curl -s http://127.0.0.1:58161/ready`.
 3. Logs: `$C logs --tail 200 web`. Logs rotate at 10 MB × 5.
+   Manual collection workers write to the same log (their stderr is inherited).
+   Each line has UTC time, level, logger and pid. Lines carry codes and
+   counters only, never URLs, page text or secrets.
+4. One collection run: `$C logs web | grep -E 'job=<job id>( |$)'`. The lines
+   are `manual_job_started`, `source_collection_finished` (status, stop reason,
+   requests, committed, top request/card issue counters) and
+   `manual_job_finished` (duration, peak RSS). A refused worker writes
+   `manual_worker_refused` with the exception type and code.
+5. Per-request and per-card lines are DEBUG. To see them, set
+   `STERBRUST_LOG_LEVEL=DEBUG` in `.env.release` and restart `web` when no
+   collection runs. Default is INFO.
 
 ### 6.2 Database identity
 
