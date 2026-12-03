@@ -87,6 +87,51 @@ class SourceBackend:
             source_id,catalog_id,target=mappings[0]
             raise SourceUpdateRejected(str(error),{'rollback_verified':True,'sql_absent':True,
                 'source_product_id':source_id,'catalog_product_id':catalog_id,'sterbrust_product_id':target}) from error
+    def persist_family(self,products,capture):
+        """All own articles of one USS family page in ONE transaction.
+
+        Either every member is written with this capture or none is, so the
+        URL-keyed checkpoint keeps a single COMMITTED/NOT_FOUND answer.
+        """
+        if (self.code!='uss_stanko' or getattr(self,'release_canary',False) or getattr(self,'commercial_only',False)
+                or getattr(self,'is_batch',False)):
+            raise RuntimeError('SOURCE_FAMILY_NOT_ALLOWED')
+        if self.run_id is None:raise RuntimeError('SOURCE_RUN_NOT_STARTED')
+        totals={};current=None
+        try:
+            with self.repo.connection.transaction():
+                for product in products:
+                    current=product
+                    written=self.repo.persist_commercial_observation(product,capture,source_run_id=self.run_id)
+                    count=(written or {}).get('ingest_counts')
+                    if count is not None:
+                        for key,value in (count if isinstance(count,dict) else vars(count)).items():
+                            if isinstance(value,int):totals[key]=totals.get(key,0)+value
+        except RuntimeError as error:
+            if not str(error).startswith('SOURCE_UPDATE_SEMANTIC_CONFLICT:'):raise
+            from psycopg.pq import TransactionStatus
+            if self.repo.connection.info.transaction_status!=TransactionStatus.IDLE:
+                raise RuntimeError('SEMANTIC_REJECTION_ROLLBACK_NOT_PROVEN') from error
+            from dataclasses import asdict
+            fields=asdict(capture);fields['observed_at']=capture.observed_at.isoformat()
+            ids=sorted(p.site_internal_id for p in products)
+            receipt={'capture_fingerprint':capture.fingerprint,'original_capture_metadata':fields,
+                     'external_id':None,'family_external_ids':ids}
+            if self.probe({'url':capture.requested_url},receipt)!='NOT_FOUND':
+                raise RuntimeError('SEMANTIC_REJECTION_SQL_NOT_PROVEN') from error
+            with self.repo.connection.cursor() as q:
+                q.execute('''SELECT sp.id,sp.catalog_product_id,sb.sterbrust_product_id
+                    FROM source_products sp JOIN suppliers s ON s.id=sp.supplier_id
+                    JOIN sterbrust_products sb ON sb.catalog_product_id=sp.catalog_product_id
+                    WHERE s.code=%s AND sp.external_id=%s AND sp.external_id_is_stable''',
+                    (self.code,current.site_internal_id))
+                mappings=q.fetchall()
+            if len(mappings)!=1 or not all(x is not None for x in mappings[0]):
+                raise RuntimeError('SEMANTIC_REJECTION_MAPPING_NOT_PROVEN') from error
+            source_id,catalog_id,target=mappings[0]
+            raise SourceUpdateRejected(str(error),{'rollback_verified':True,'sql_absent':True,
+                'source_product_id':source_id,'catalog_product_id':catalog_id,'sterbrust_product_id':target}) from error
+        return {'ingest_counts':totals}
     def persist_native(self,card,capture):
         """Native bounded ingest and receipt ledger commit in ONE transaction.
 
@@ -207,6 +252,26 @@ class SourceBackend:
         fields=dict(receipt['original_capture_metadata']);fields['observed_at']=datetime.fromisoformat(fields['observed_at'])
         capture=HttpCapture(**fields)
         if capture.fingerprint!=receipt.get('capture_fingerprint') or capture.requested_url!=entry['url']:return 'UNKNOWN'
+        family=receipt.get('family_external_ids')
+        if family is not None:
+            # One page, several products, one capture: all written or none.
+            if (self.code!='uss_stanko' or not isinstance(family,list) or not family
+                    or family!=sorted(set(family)) or not all(isinstance(x,str) and '#art' in x for x in family)):
+                return 'UNKNOWN'
+            with self.repo.connection.cursor() as q:
+                q.execute('''SELECT sp.external_id,c.evidence_sha256,c.observed_at,c.final_url,
+                           EXISTS(SELECT 1 FROM offer_commercial_observations o WHERE o.capture_id=c.id
+                               AND o.source_product_id=c.source_product_id AND o.observed_at=c.observed_at)
+                           FROM supplier_http_captures c JOIN suppliers s ON s.id=c.supplier_id
+                           JOIN source_products sp ON sp.id=c.source_product_id
+                           WHERE s.code=%s AND c.capture_fingerprint=%s AND c.requested_url=%s
+                               AND sp.external_id=ANY(%s)''',
+                          (self.code,capture.fingerprint,entry['url'],family))
+                rows=q.fetchall()
+            if not rows:return 'NOT_FOUND'
+            expected=(capture.evidence_sha256,capture.observed_at,capture.final_url,True)
+            if sorted(r[0] for r in rows)!=family or any(tuple(r[1:])!=expected for r in rows):return 'UNKNOWN'
+            return 'COMMITTED'
         with self.repo.connection.cursor() as q:
             q.execute('''SELECT c.evidence_sha256,c.observed_at,c.final_url,
                        EXISTS(SELECT 1 FROM offer_commercial_observations o WHERE o.capture_id=c.id

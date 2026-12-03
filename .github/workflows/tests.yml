@@ -91,5 +91,5 @@ jobs:
       - name: Run scratch-DB tests (fail if the opt-in silently skipped them)
         shell: bash
         run: |
-          python -m pytest -q -rs tests/test_kami_lifecycle_db.py tests/test_phase2_targeted_blockers_db.py | tee pytest-db.txt
+          python -m pytest -q -rs tests/test_kami_lifecycle_db.py tests/test_phase2_targeted_blockers_db.py tests/test_uss_family_db.py | tee pytest-db.txt
           if grep -qi "skipped" pytest-db.txt; then echo "::error::scratch-DB tests skipped"; exit 1; fi

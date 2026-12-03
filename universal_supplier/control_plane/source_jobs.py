@@ -93,6 +93,17 @@ def parse_existing(code,text,url,status=200):
     return _PARSERS[code](text,source_url=url)
 
 
+FAMILY_REASONS = frozenset({'NON_PRODUCT_CATEGORY_PAGE:USS_MULTI_PRODUCT_PAGE', 'AMBIGUOUS:MULTI_VARIANT',
+                            'AMBIGUOUS:uss_spec_table_missing'})
+
+
+def parse_family(code,text,url,reason):
+    """Own articles of a page the single-card gate rejected; () when unproven."""
+    if code!='uss_stanko' or reason not in FAMILY_REASONS:return ()
+    from universal_supplier.adapters.uss_family import parse_uss_stanko_family
+    return parse_uss_stanko_family(text,source_url=url)
+
+
 def frozen_identity(code,product,entry):
     """A listing URL identity is retained only for the identical detail URL."""
     if code=='intervesp' and entry.get('source_external_id','').startswith('url-sha256:'):

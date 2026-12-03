@@ -17,7 +17,7 @@ from universal_supplier.robots_rules import RobotsRules
 from .host_fetch import BoundedHostFetcher, compile_policy, host_key, FrozenScopeRefusal
 from .source_resume import SourceCheckpoint, classify, pending_manifest, digest
 from .source_discovery import HOSTS, root_urls, validate_node, decode_node
-from .source_jobs import RUNTIME_SOURCES, NATIVE_SOURCES, validate_url, parse_existing, DEFAULT_MAX_DISCOVERY_PAGES
+from .source_jobs import RUNTIME_SOURCES, NATIVE_SOURCES, validate_url, parse_existing, parse_family, DEFAULT_MAX_DISCOVERY_PAGES
 from .rate_control import SystemClock
 from .source_backend import SourceUpdateRejected
 from .transport_diagnostics import safe_message, technical_code
@@ -572,7 +572,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             matching_receipts=[]
             for url,row in list(cp.state['terminal'].items()):
                 r=row['receipt']
-                if row['state']=='COMMITTED' and r.get('external_id') in matching_pending:
+                if row['state']=='COMMITTED' and any(x in matching_pending for x in receipt_ids(r)):
                     matching_receipts.append({**r,'matching_receipt':{'job_id':job.id,'run_id':run_id,'status':'succeeded','external_id':r['external_id'],'policy_version':identity.get('policy_version')}})
             # One atomic receipt batch for one successful scoped matching run.
             # Avoid N full checkpoint rewrites for a large catalogue.
@@ -779,13 +779,18 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                         if r['receipt']['external_id'] in reused_matching:
                             r['receipt']={**r['receipt'],'matching_receipt':reused_matching[r['receipt']['external_id']]}
                         reconciled_receipts.append({**r['receipt'],'state':'COMMITTED','sql_verified':True})
-                        if not r['receipt'].get('matching_receipt') and not (recovery_proof and recovery_proof['kind']=='matching-only'):matching_pending.append(r['receipt']['external_id'])
+                        if not r['receipt'].get('matching_receipt') and not (recovery_proof and recovery_proof['kind']=='matching-only'):matching_pending.extend(receipt_ids(r['receipt']))
                 # Classification already verified every receipt; persist one
                 # atomic checkpoint rather than rewriting the entire catalogue N times.
                 if reconciled_receipts:cp.record_terminal(reconciled_receipts)
                 offline=[r for r in classified if r['state']=='HTTP_CAPTURED_NOT_COMMITTED']
             else:offline=[]
             seen={}
+            # USS family pages (several own articles at one URL) are written only
+            # by ordinary manual/scheduled runs, never by signed batch/canary flows.
+            family_allowed=(code=='uss_stanko' and not job.settings_snapshot.get('source_batch')
+                            and not (backend and (getattr(backend,'commercial_only',False)
+                                                  or getattr(backend,'release_canary',False))))
             def process(entry,record=None,receipt=None):
                 nonlocal sql_seconds,parse_seconds,counts_known
                 url=entry['url'];cap=capture_from_record(record) if record else restore_capture(receipt['original_capture_metadata'])
@@ -796,6 +801,10 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 except IntervespCategoryPage as error:
                     raise CardExtractionError(str(error),'page_role') from error
                 except (ValueError,UnicodeError) as error:
+                    family=(parse_family(code,body.decode('utf-8'),cap.final_url,str(error))
+                            if family_allowed and not isinstance(error,UnicodeError) else ())
+                    if family:
+                        return process_family(entry,family,cap,receipt,began)
                     if str(error).startswith('NON_PRODUCT_CATEGORY_PAGE:'):
                         # The adapter proved a section or multi-product page: skip
                         # the address without counting it as a broken card.
@@ -838,6 +847,53 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     cp.record_terminal([{**captured,'state':'COMMITTED','sql_verified':True}]);committed.append(external)
                     matching_pending.append(external)
                 rows.append({'url':url,'external_id':external,'status':'COMMITTED' if backend else 'HTTP_CAPTURED_NOT_COMMITTED','observed_at':cap.observed_at.isoformat()})
+            def process_family(entry,members,cap,receipt,began):
+                """One USS page, several own articles: one receipt, one SQL transaction."""
+                nonlocal sql_seconds,parse_seconds,counts_known
+                from universal_supplier.adapters.uss_family import family_id
+                url=entry['url'];page=family_id(cap.final_url)
+                ids=sorted(p.site_internal_id for p in members)
+                if not page or len(set(ids))!=len(ids) or any(not p.name for p in members):
+                    raise CardExtractionError('SOURCE_IDENTITY_UNRESOLVED','identity')
+                # A REFRESH entry names one saved member. A former single card at
+                # this URL (ID == page) cannot silently become a family.
+                if entry.get('source_external_id') and entry['source_external_id'] not in ids:
+                    raise CardExtractionError('SOURCE_EXTERNAL_ID_CHANGED','identity')
+                if receipt and (receipt.get('external_id') not in (None,page)
+                                or receipt.get('family_external_ids') not in (None,ids)):
+                    raise CardExtractionError('RESUME_PARSER_ID_CHANGED','identity')
+                for external in ids:
+                    if external in seen and seen[external]!=url:raise ValueError('SOURCE_ID_REUSED_BY_ANOTHER_URL')
+                for external in ids:seen[external]=url
+                for product in members:
+                    try:card=product_card_from_snapshot(product,cap)
+                    except ValueError as error:raise CardExtractionError(str(error)) from error
+                    validate_url(code,card.canonical_url)
+                    if card.supplier_code!=code:raise ValueError('SOURCE_NAMESPACE_CHANGED')
+                parse_seconds+=time.perf_counter()-began
+                captured={**receipt_for(url,'HTTP_CAPTURED_NOT_COMMITTED',cap,code,owner,sha,page),'family_external_ids':ids}
+                cp.record_terminal([captured])
+                if backend:
+                    reason=stopped()
+                    if reason:
+                        fetcher.stop(str(reason));raise RuntimeError(str(reason))
+                    began=time.perf_counter();known_before=counts_known;counts_known=False
+                    try:written=backend.persist_family(members,cap)
+                    except SourceUpdateRejected as error:
+                        counts_known=known_before
+                        raise CardExtractionError(str(error),'matching',error.proof) from error
+                    finally:sql_seconds+=time.perf_counter()-began
+                    count=(written or {}).get('ingest_counts')
+                    if count is not None:
+                        for k in count_names:sql_counts[k]+=count.get(k,0)
+                        counts_known=known_before
+                    if backend.probe(entry,captured)!='COMMITTED':
+                        counts_known=False;raise ValueError('SQL_COMMIT_NOT_PROVEN')
+                    cp.record_terminal([{**captured,'state':'COMMITTED','sql_verified':True}])
+                    committed.extend(ids);matching_pending.extend(ids)
+                for external in ids:
+                    rows.append({'url':url,'external_id':external,'status':'COMMITTED' if backend else 'HTTP_CAPTURED_NOT_COMMITTED',
+                                 'observed_at':cap.observed_at.isoformat(),'family_external_id':page})
             def isolate(entry,error,record=None,receipt=None,category=None):
                 nonlocal consecutive_card_errors
                 if category=='http':
@@ -984,7 +1040,9 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                        if item['receipt'].get('isolation',{}).get('category') in RETRYABLE_CARD_ERRORS]
         deferred=len(deferred_urls)
         quarantined=[x['receipt'] for x in cp.state['terminal'].values() if x['state']=='QUARANTINED']
-        result={'status':'partial' if termination or errors or remaining or deferred or skipped_sections or (manual and quarantined) else 'succeeded','supplier_code':code,'collection_mode':mode,
+        # A proven non-card address (section, overview) is a final answer, not a problem.
+        card_problems=[x for x in quarantined if x.get('isolation',{}).get('category')!='page_role']
+        result={'status':'partial' if termination or errors or remaining or deferred or skipped_sections or (manual and card_problems) else 'succeeded','supplier_code':code,'collection_mode':mode,
             'crawl_run_id':run_id,'owner_job_id':owner,'input_sha256':sha,'checkpoint':str(cp.path),
             'manifest':str(manifest_path),'manifest_sha256':hashlib.sha256(manifest_path.read_bytes()).hexdigest(),'found':len(locals().get('entries',[])),
             'processed':sum(x['state']!='NOT_REQUESTED' for x in cp.state['terminal'].values()),'remaining':remaining,'discovery_visited':len(discovery.state['visited']),
@@ -998,7 +1056,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             'deferred':deferred,'deferred_urls':deferred_urls,'network_pauses':network_pauses,
             'deferred_cards':deferred_count(cp),'discovery_deferred':deferred_count(discovery),
             'network_retry_count':len(retry_network) if retry_network is not None else None,
-            'sql_committed_this_job':len(committed),'rows':rows,'errors':len(errors)+len(quarantined),'error_details':errors,
+            'sql_committed_this_job':len(committed),'rows':rows,'errors':len(errors)+len(card_problems),'non_card_pages':len(quarantined)-len(card_problems),'error_details':errors,
             'quarantined':quarantined,
             'collection_complete':not termination and not errors and not remaining and not deferred and not skipped_sections
                                   and not any(x['state']!='COMMITTED' for x in cp.state['terminal'].values()),
@@ -1053,6 +1111,10 @@ def capture_from_record(record):
 
 def restore_capture(value):
     fields=dict(value);fields['observed_at']=datetime.fromisoformat(fields['observed_at']);return HttpCapture(**fields)
+
+def receipt_ids(receipt):
+    """Product IDs one URL receipt stands for: a USS family page has several."""
+    return list(receipt.get('family_external_ids') or [receipt.get('external_id')])
 
 def receipt_for(url,state,capture,code,owner,sha,external=None):
     fields=asdict(capture);fields['observed_at']=capture.observed_at.isoformat()

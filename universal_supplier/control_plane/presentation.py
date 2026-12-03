@@ -220,6 +220,8 @@ def collection_issue_message(receipt):
         return 'По этому адресу открыт раздел каталога. Адрес пропущен.'
     if category == 'page_role' and 'USS_MULTI_PRODUCT_PAGE' in str(reason):
         return 'На этой странице несколько товаров без своих карточек. Адрес пропущен.'
+    if category == 'page_role' and 'USS_NO_OFFER_PAGE' in str(reason):
+        return 'На странице нет артикулов и цен: сохранить товар нельзя. Адрес пропущен.'
     if category == 'page_role' and str(reason).startswith('NON_PRODUCT_CATEGORY_PAGE:'):
         return 'По этому адресу открыт раздел каталога. Адрес пропущен.'
     if category == 'parse':

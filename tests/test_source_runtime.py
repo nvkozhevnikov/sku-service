@@ -22,6 +22,12 @@ class Backend:
         self.saved[capture.fingerprint]=capture;self.writes.append(capture)
         if self.fail=='after':raise RuntimeError('TEST_INTERRUPT_AFTER_COMMIT')
         return {'exact_noop':False}
+    def persist_family(self,products,capture):
+        if self.fail=='before':raise RuntimeError('TEST_INTERRUPT_BEFORE_COMMIT')
+        self.saved[capture.fingerprint]=capture;self.writes.append(capture)
+        self.family_writes=getattr(self,'family_writes',[])+[sorted(p.site_internal_id for p in products)]
+        if self.fail=='after':raise RuntimeError('TEST_INTERRUPT_AFTER_COMMIT')
+        return {'exact_noop':False}
     def probe(self,entry,receipt):return 'COMMITTED' if receipt and receipt.get('capture_fingerprint') in self.saved else 'NOT_FOUND' if receipt else 'UNKNOWN'
     def matching(self,ids):
         self.matches.append(ids);return {'total':len(ids),'status':'succeeded','matching_applied':True,'f01_f03_enforced':True,'existing_ids_preserved':True}
@@ -42,7 +48,7 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
           new_search=False,known_card=False,all_known=False,redirect_to_known=False,
           rate_options=None,respect_live_robots_pace=False,admin_pace_priority=False,
           intervesp_categories=(),cnc1_pagination=False,intervesp_card_responses=None,
-          first_product_status=None):
+          first_product_status=None,page=None,entry_id=None):
     from xml.sax.saxutils import escape
     from universal_supplier.control_plane.manual_collection import MANUAL_EXECUTION
 
@@ -63,11 +69,15 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
     elif code=='stanko_tech':
         from test_stanko_tech import URL,card
         body,url,charset,_=card().encode(),URL,'utf-8',None
+    elif page is not None:
+        body,url,charset=page
     else:body,url,charset,_=saved_case(code)
     clock=Clock();calls=[];backend=backend or Backend()
     from universal_supplier.ltt_uss_capture import sanitise_for_charset
     clean=sanitise_for_charset(body,charset)
-    product=parse_existing(code,clean.decode(),url);ext=product.external_id if code in ('kami','partner_st','optimum') else product.site_internal_id
+    if entry_id is not None:ext=entry_id
+    else:
+        product=parse_existing(code,clean.decode(),url);ext=product.external_id if code in ('kami','partner_st','optimum') else product.site_internal_id
     rate=compile_policy(code,'https://'+HOSTS[code],{'jitter_max_seconds':0, **(rate_options or {})})
     card_responses=intervesp_card_responses or {}
     refresh_entries=[{'url':address,'source_external_id':str(90000+i)}
@@ -432,3 +442,46 @@ def test_adapter_proven_non_product_page_is_page_role_not_parse_error(monkeypatc
     assert result['termination_reason'] is None and result['remaining']==0
     assert [capture.requested_url for capture in backend.writes]==[url]
     assert {r['isolation']['category'] for r in result['quarantined']}=={'page_role'}
+
+
+USS_FAMILY_URL='https://uss-stanko.com/compressor/porsche/airstar_503.htm'
+USS_FAMILY=('''<html><head><link rel="canonical" href="https://uss-stanko.com/compressor/porsche/airstar_503.htm"></head>
+<body><div id="div_body"><h1 class="zagolovok_air">Передвижной поршневой компрессор Airstar 503/50 / Airstar 503/100</h1>
+<table><tr><td class="text3"><strong>Модель</strong></td><td>Airstar 503/50</td><td>Airstar 503/100</td></tr>
+<tr><td class="text3">Номер арт.</td><td>200 9530</td><td>200 9531</td></tr>
+<tr><td class="text3"><strong>Цена (с учетом НДС), руб </strong></td><td><span class="itemprice">105 600</span></td><td><span class="itemprice">118 380</span></td></tr>
+<tr><td class="text3"><strong>Наличие</strong></td><td><a name="art2009530"></a>под заказ</td><td><a name="art2009531"></a>на складе</td></tr>
+<tr><td></td><td><a class="bnt_zak" onclick="zak('43','1', 'x.jpg')">Заказать</a></td><td><a class="bnt_zak" onclick="zak('43','2', 'x.jpg')">Заказать</a></td></tr>
+</table></div></body></html>'''.encode('cp1251'),USS_FAMILY_URL,'windows-1251')
+USS_MEMBERS=['uss:compressor/porsche/airstar_503.htm#art2009530','uss:compressor/porsche/airstar_503.htm#art2009531']
+
+
+def test_uss_family_page_saves_every_own_article_in_one_write():
+    run,_,backend,calls,url=setup('uss_stanko',page=USS_FAMILY,entry_id=USS_MEMBERS[0])
+    result=run()
+    assert result['status']=='succeeded' and not result['quarantined'], result
+    assert backend.family_writes==[USS_MEMBERS] and len(backend.writes)==1
+    assert sorted(r['external_id'] for r in result['rows'])==USS_MEMBERS
+    assert sorted(backend.matches[-1])==USS_MEMBERS
+    receipt=json.loads((Path(result['checkpoint'])).read_text())['terminal'][url]['receipt']
+    assert receipt['external_id']=='uss:compressor/porsche/airstar_503.htm' and receipt['family_external_ids']==USS_MEMBERS
+
+
+def test_uss_former_single_card_does_not_silently_become_a_family():
+    run,_,backend,calls,url=setup('uss_stanko',page=USS_FAMILY,entry_id='uss:compressor/porsche/airstar_503.htm')
+    result=run()
+    assert not getattr(backend,'family_writes',None) and not backend.writes
+    assert [(q['isolation']['category'],q['isolation']['reason']) for q in result['quarantined']]==[('identity','SOURCE_EXTERNAL_ID_CHANGED')]
+
+
+@pytest.mark.parametrize('point',['before','after'])
+def test_uss_family_resume_after_interrupted_commit_matches_every_member(point):
+    backend=Backend();backend.fail=point
+    run,job,backend,calls,url=setup('uss_stanko',page=USS_FAMILY,entry_id=USS_MEMBERS[0],backend=backend)
+    first=run();assert first['status']=='partial';before=list(calls)
+    backend.fail=None
+    resumed=replace(job,id=2,settings_snapshot={**job.settings_snapshot,'crawl_settings':{**job.settings_snapshot['crawl_settings'],'collection_mode':'RESUME','resume_owner_job_id':1,'resume_input_sha256':first['input_sha256']}})
+    result=run(resumed);assert result['status']=='succeeded',result
+    # No new HTTP; the saved capture is written (or proven written) once.
+    assert calls==before and len(backend.writes)==1
+    assert sorted(backend.matches[-1])==USS_MEMBERS

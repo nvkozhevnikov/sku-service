@@ -1,0 +1,101 @@
+"""USS family pages: one page, several own articles, one product per article."""
+from universal_supplier.adapters.uss_family import family_id, member_id, parse_uss_stanko_family
+from universal_supplier.control_plane.source_jobs import parse_family
+
+BASE = 'https://uss-stanko.com'
+
+
+def page(body, h1, path):
+    return (f'<html><head><link rel="canonical" href="{BASE}{path}"></head><body><div id="div_body">'
+            f'<h1 class="zagolovok_x">{h1}</h1>{body}</div></body></html>')
+
+
+def buy(i):
+    return f'<a class="bnt_zak" onclick="zak(\'43\',\'{i}\', \'x.jpg\')">Заказать</a>'
+
+
+MATRIX = ('<table><tr><td>Модель</td><td>Airstar 503/50</td><td>Airstar 503/100</td></tr>'
+          '<tr><td>Номер арт.</td><td>200 9530</td><td>200 9531</td></tr>'
+          '<tr><td>Цена (с учетом НДС), руб</td><td><span class="itemprice">105 600</span></td><td><span class="itemprice">118 380</span></td></tr>'
+          '<tr><td>Наличие</td><td><a name="art2009530"></a>под заказ</td><td><a name="art2009531"></a>на складе</td></tr>'
+          f'<tr><td></td><td>{buy(1)}</td><td>{buy(2)}</td></tr>'
+          '<tr><td>Тип конструкции</td><td colspan="2">HOS</td></tr>'
+          '<tr><td>Объем ресивера</td><td>50 литров</td><td>100 литров</td></tr></table>')
+
+VOLTAGE = ('<table class="data"><tr><td>Модель</td><td>TU2506 CNC</td></tr>'
+           '<tr><td>Номер арт.</td><td>342 5001K (220 В)</td></tr><tr><td>Цена (с учетом НДС), руб</td><td>604 543</td></tr>'
+           f'<tr><td>Наличие</td><td><a name="art3425001K"></a>под заказ</td></tr><tr><td></td><td>{buy(1)}</td></tr>'
+           '<tr><td>Номер арт.</td><td>342 5003K (380 В)</td></tr><tr><td>Цена (с учетом НДС), руб</td><td>525 690</td></tr>'
+           f'<tr><td>Наличие</td><td><a name="art3425003K"></a>под заказ</td></tr><tr><td></td><td>{buy(2)}</td></tr></table>'
+           '<div class="zag_dop_o">Рекомендуемые дополнительные принадлежности:</div>'
+           '<table class="data"><tr><td></td><td>Номер арт.</td><td>Цена, руб. с НДС</td><td>Наличие</td><td></td></tr>'
+           f'<tr><td>Патрон ER25</td><td>344 1305</td><td>9 360</td><td><a name="art3441305"></a>под заказ</td><td>{buy(3)}</td></tr></table>')
+
+LISTING = ('<h2>Аэрограф AS</h2><table><tr><td>Наименование</td><td>Номер арт.</td><td>Цена, руб. с НДС</td><td>Наличие</td><td></td></tr>'
+           f'<tr><td>Аэрограф AS</td><td>210 1050</td><td>6 840</td><td><a name="art2101050"></a>под заказ</td><td>{buy(1)}</td></tr>'
+           f'<tr><td><a href="../other/gemma.htm">Система Гемма</a></td><td>400 0002</td><td>31 200</td><td><a name="art4000002"></a>под заказ</td><td>{buy(2)}</td></tr>'
+           f'<tr><td>Форсунка 0,3 мм</td><td>210 1052</td><td>2 160</td><td><a name="art2101052"></a>на складе</td><td>{buy(3)}</td></tr></table>')
+
+TILES = ('<table><tr><td><div><strong>Скоба 6 мм</strong>, упаковка 5.000 шт.<br>Номер арт. 240 5406 Цена (с НДС): '
+         '<span class="itemprice">600</span> руб. за упаковку<br>Наличие: <a name="art2405406"></a>на складе<br>'
+         '<a class="bnt_to_cart" onclick="add_to_cart(\'43\',\'1\', \'\')">В корзину</a></div></td>'
+         '<td><div><strong>Зубило 20 мм</strong><br>Номер арт. 240 2227, цена (с НДС): <span class="itemprice">1 320</span> руб.'
+         '<br>Наличие: <a name="art2402227"></a>под заказ<br>'
+         '<a class="bnt_zak" onclick="zak(\'43\',\'2\', \'\')">Заказать</a></div></td></tr></table>')
+
+
+def by_id(products):
+    return {p.site_internal_id: p for p in products}
+
+
+def test_model_matrix_gives_one_product_per_column():
+    url = BASE + '/compressor/porsche/airstar_503.htm'
+    products = by_id(parse_uss_stanko_family(page(MATRIX, 'Передвижной компрессор Airstar 503/50 / Airstar 503/100', '/compressor/porsche/airstar_503.htm'), source_url=url))
+    big = products[member_id(url, '200 9531')]
+    assert set(products) == {member_id(url, '200 9530'), member_id(url, '200 9531')}
+    assert big.name == 'Передвижной компрессор Airstar 503/100' and big.supplier_model == 'Airstar 503/100'
+    assert int(big.price.current_price) == 118380 and big.availability == 'InStock' and big.manufacturer_article == '200 9531'
+    assert ('Объем ресивера', '100 литров') in big.technical_properties and ('Тип конструкции', 'HOS') in big.technical_properties
+    assert big.source_url == url and member_id(url, '200 9531') == 'uss:compressor/porsche/airstar_503.htm#art2009531'
+
+
+def test_voltage_versions_are_products_and_accessories_stay_with_their_page():
+    url = BASE + '/mach/cnc/tu2506_cnc.htm'
+    products = parse_uss_stanko_family(page(VOLTAGE, 'Настольный токарный станок с ЧПУ TU2506 CNC', '/mach/cnc/tu2506_cnc.htm'), source_url=url)
+    assert sorted(p.manufacturer_article for p in products) == ['342 5001K', '342 5003K']
+    assert {p.name for p in products} == {'Настольный токарный станок с ЧПУ TU2506 CNC (220 В)',
+                                          'Настольный токарный станок с ЧПУ TU2506 CNC (380 В)'}
+
+
+def test_listing_skips_rows_owned_by_another_page():
+    url = BASE + '/compressor/pneumo/kraskopult.htm'
+    products = parse_uss_stanko_family(page(LISTING, 'Краскопульты Aircraft', '/compressor/pneumo/kraskopult.htm'), source_url=url)
+    assert sorted(p.name for p in products) == ['Аэрограф AS', 'Форсунка 0,3 мм']
+
+
+def test_accessory_tiles_keep_the_price_unit_as_evidence():
+    url = BASE + '/compressor/pneumo/skoba.htm'
+    products = by_id(parse_uss_stanko_family(page(TILES, 'Скобозабивные пистолеты', '/compressor/pneumo/skoba.htm'), source_url=url))
+    staple = products[member_id(url, '240 5406')]
+    assert staple.name == 'Скоба 6 мм, упаковка 5.000 шт' and int(staple.price.current_price) == 600
+    assert ('Цена указана за', 'упаковку') in staple.technical_properties
+    assert products[member_id(url, '240 2227')].availability == 'PreOrder'
+
+
+def test_overview_pages_and_unknown_reasons_give_nothing():
+    index = page(LISTING, 'Деревообрабатывающие станки', '/derevo/index.htm')
+    assert parse_uss_stanko_family(index, source_url=BASE + '/derevo/index.htm') == ()
+    assert family_id(BASE + '/derevo/lathes/index.htm') == 'uss:derevo/lathes'
+    good = page(MATRIX, 'Компрессор Airstar 503/50', '/compressor/porsche/airstar_503.htm')
+    assert parse_family('uss_stanko', good, BASE + '/compressor/porsche/airstar_503.htm', 'AMBIGUOUS:MULTI_VARIANT')
+    assert parse_family('uss_stanko', good, BASE + '/compressor/porsche/airstar_503.htm', 'AMBIGUOUS:source_identity_unresolved') == ()
+    assert parse_family('ltt_msk', good, BASE + '/compressor/porsche/airstar_503.htm', 'AMBIGUOUS:MULTI_VARIANT') == ()
+
+
+def test_model_page_without_any_offer_is_named_not_an_error():
+    from universal_supplier.ltt_uss_capture import _card_gate
+    body = ('<table class="data"><tr><td>Модель</td><td>CDS6250B</td><td>CDS6250C</td></tr>'
+            '<tr><td>Длина</td><td>1000 мм</td><td>1500 мм</td></tr></table>')
+    status, reasons = _card_gate('uss_stanko', page(body, 'Токарный станок CDS6250B / CDS6250C', '/dmtg/x/cds6250b.htm'),
+                                 BASE + '/dmtg/x/cds6250b.htm')
+    assert (status.value, reasons) == ('NON_PRODUCT_CATEGORY_PAGE', ('USS_NO_OFFER_PAGE',))

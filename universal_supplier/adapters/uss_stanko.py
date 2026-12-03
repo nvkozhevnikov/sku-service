@@ -51,6 +51,15 @@ def uss_page_role(source: str, source_url: str | None) -> str | None:
 _UNPRICED_INDEX_NAMES = ("index.htm", "catalog.htm")
 
 
+def uss_offerless_page(source: str) -> bool:
+    """A model page that sells nothing: no article anchor, price or purchase control."""
+    from .ltt_uss_html import soup
+    dom = soup(source)
+    return (not dom.select('a[name^="art"]') and not _purchase_controls(dom)
+            and "itemprice" not in source and not _DATA_PRICE_ROW_RE.search(source)
+            and not _LISTING_PRICE_ROW_RE.search(source))
+
+
 def uss_unpriced_page_role(source: str, source_url: str | None) -> str | None:
     """Explain a page whose single price row was not found. Never makes a card.
 

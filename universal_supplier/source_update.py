@@ -101,6 +101,25 @@ class Update:
         if q.fetchone() != (self.catalog_id,):raise RuntimeError('SOURCE_UPDATE_MAPPING_CONFLICT')
 
 
+def family_siblings_only(q, supplier_id, card, existing, identity_rows):
+    """A USS family page sells several own articles at one URL.
+
+    The URL may be shared only by members of the same page (``uss:<page>#art…``).
+    A former single card at that URL, or any other supplier, still conflicts.
+    """
+    from .adapters.uss_family import family_of, is_member_id
+    if card.supplier_code != 'uss_stanko' or not is_member_id(card.external_id):
+        return False
+    ids = [row[0] for row in identity_rows]
+    if existing and existing[0] not in ids:
+        return False
+    q.execute('SELECT id,external_id FROM source_products WHERE supplier_id=%s AND id=ANY(%s) ORDER BY id',
+              (supplier_id, ids))
+    rows = q.fetchall()
+    page = family_of(card.external_id)
+    return len(rows) == len(ids) and all(is_member_id(ext) and family_of(ext) == page for _, ext in rows)
+
+
 def prepare_update(repo, q, supplier_id, run_id, card, observation, capture, existing, *, commercial_only=False):
     reject_target_payload(card.raw_data)
     if capture.capture_scope != 'detail' or card.requested_url != capture.requested_url:
@@ -125,7 +144,8 @@ def prepare_update(repo, q, supplier_id, run_id, card, observation, capture, exi
               (supplier_id, card.canonical_url, capture.requested_url))
     identity_rows = q.fetchall()
     if identity_rows != ([(existing[0],)] if existing else []):
-        raise RuntimeError('SOURCE_UPDATE_URL_IDENTITY_CONFLICT')
+        if not family_siblings_only(q, supplier_id, card, existing, identity_rows):
+            raise RuntimeError('SOURCE_UPDATE_URL_IDENTITY_CONFLICT')
     card = content_card(card)
     old_values = {}
     catalog_id = existing[1] if existing else None
