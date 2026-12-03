@@ -1,14 +1,32 @@
-{% extends 'base.html' %}{% from '_supplier_cards.html' import supplier_cards with context %}{% block content %}
-<div class="pagehead"><div><h2>Источники</h2><p>Состояние сбора и переход к настройкам поставщика.</p></div><div class="actions"><a class="button secondary" href="/exports/suppliers.xlsx">Скачать таблицу</a><a class="quiet-link" href="/exports/suppliers.csv">Скачать CSV</a></div></div>
-<form class="filters" method="get" action="/suppliers">
-  <label>Состояние сбора <select name="status"><option value="">Все состояния</option>
-  {% for value, label in collection_statuses.items() %}<option value="{{value}}"{% if collection_status==value %} selected{% endif %}>{{label}}</option>{% endfor %}</select></label>
-  <label>Порядок <select name="order">
-  {% for value, label in [('oldest','Давно не собирали'),('newest','Недавно собирали'),('name','По названию')] %}<option value="{{value}}"{% if collection_order==value %} selected{% endif %}>{{label}}</option>{% endfor %}</select></label>
-  <button>Применить</button>{% if collection_status or collection_order!='oldest' %}<a href="/suppliers">Сбросить</a>{% endif %}
-</form>
-{% if current_user.role=='ADMIN' and manual_collection_enabled and source_runtime_enabled and not control_plane_read_only and not partner_pilot_enabled %}
-<p><a class="button" href="/suppliers/manual-parallel">Параллельный сбор</a></p>
-{% endif %}
-{% if collection_status and not suppliers %}<p class="empty">Источников с таким состоянием нет.</p>{% else %}{{supplier_cards(suppliers)}}{% endif %}
+{% extends 'base.html' %}
+{% from '_supplier_cards.html' import supplier_cards with context %}
+{% from '_workspace_icons.html' import icon %}
+{% block content %}
+<div class="collection-page">
+  <div class="pagehead collection-head">
+    <div><h2>Источники</h2><p>Каталог поставщиков и состояние сбора</p></div>
+    <div class="actions">
+      {% if current_user.role=='ADMIN' and manual_collection_enabled and source_runtime_enabled and not control_plane_read_only and not partner_pilot_enabled %}
+      <a class="button" href="/suppliers/manual-parallel">{{icon('parallel')}}Параллельный сбор</a>
+      {% endif %}
+      <a class="button secondary" href="/exports/suppliers.xlsx">Excel</a>
+      <a class="button secondary" href="/exports/suppliers.csv">CSV</a>
+    </div>
+  </div>
+  <form class="collection-filters" method="get" action="/suppliers" data-collection-filters>
+    <label>Состояние сбора
+      <select name="status"><option value="">Все состояния</option>
+      {% for value,label in collection_statuses.items() %}<option value="{{value}}"{% if collection_status==value %} selected{% endif %}>{{label}}</option>{% endfor %}</select>
+    </label>
+    <label>Порядок
+      <select name="order">
+      {% for value,label in [('oldest','Давно не собирали'),('newest','Недавно собирали'),('name','По названию')] %}<option value="{{value}}"{% if collection_order==value %} selected{% endif %}>{{label}}</option>{% endfor %}</select>
+    </label>
+    <button type="submit" data-filter-submit>Применить</button>
+    {% if collection_status or collection_order!='oldest' %}<a class="collection-filter-reset" href="/suppliers">Сбросить</a>{% endif %}
+    <p class="collection-result-count">Источников <strong>{{suppliers|length}}</strong></p>
+  </form>
+  {% if collection_status and not suppliers %}<p class="empty">Источников с таким состоянием нет.</p>{% else %}{{supplier_cards(suppliers)}}{% endif %}
+</div>
+<script type="module" src="{{url_for('static',path='collection-filters.js')}}?v=20261203" nonce="{{csp_nonce}}"></script>
 {% endblock %}

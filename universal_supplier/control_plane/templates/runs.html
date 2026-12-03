@@ -1,36 +1,105 @@
-{% extends 'base.html' %}{% from '_collection_progress.html' import progress_meter %}{% block content %}
-<div class="pagehead"><h2>Сбор и запуски</h2><div class="actions"><a href="/exports/runs.xlsx">Последние запуски в Excel</a><a href="/exports/runs.csv">CSV</a></div></div>
-{% set listed_job_ids = runs|selectattr('entry_type','equalto','job')|map(attribute='id')|map('string')|list %}
-{% if job_id and job_id not in listed_job_ids %}<section class="panel"><h3>Задание №{{job_id}}</h3>{{ progress_meter(url='/api/jobs/' ~ job_id ~ '/progress', show_link=true) }}</section>{% endif %}
-<form class="filters" method="get" action="/runs">
-  <label>Поставщик <select name="supplier"><option value="">Все поставщики</option>
-  {% for supplier in supplier_options %}<option value="{{supplier.code}}"{% if run_filters.supplier==supplier.code %} selected{% endif %}>{{supplier_display_name(supplier)}}</option>{% endfor %}</select></label>
-  <label>Статус <select name="status"><option value="">Все статусы</option>
-  {% for value,label in collection_statuses.items() %}<option value="{{value}}"{% if run_filters.status==value %} selected{% endif %}>{{label}}</option>{% endfor %}</select></label>
-  <label>Порядок <select name="order"><option value="oldest"{% if run_filters.order=='oldest' %} selected{% endif %}>Старые сверху</option><option value="newest"{% if run_filters.order=='newest' %} selected{% endif %}>Новые сверху</option></select></label>
-  <button>Применить</button>{% if run_filters.status or run_filters.supplier or run_filters.order!='oldest' %}<a href="/runs">Сбросить</a>{% endif %}
-</form>
-<p><a href="/runs?status=queued&amp;order=newest">В очереди</a> · <a href="/runs?status=running&amp;order=newest">Выполняются</a> · <a href="/runs?order=newest">Последние записи</a></p>
-<details class="panel"><summary>Выгрузить историю изменений товаров</summary>
-<form class="filters" method="get" action="/changes/export.xlsx"><label>Период <select name="period"><option value="last_run">Последний запуск</option><option value="24h">24 часа</option><option value="7d">7 дней</option><option value="between">Между запусками</option></select></label><label>Первый запуск <input name="run_a" type="number" min="1"></label><label>Последний запуск <input name="run_b" type="number" min="1"></label><button>Excel</button><button formaction="/changes/export.csv">CSV</button></form>
-</details>
-<div class="tablewrap"><table><thead><tr><th>Запись</th><th>Поставщик</th><th>Статус / сообщение</th><th>Время</th><th>Результат</th></tr></thead><tbody>
-{% for r in runs %}
-<tr id="{{'job' if r.entry_type=='job' else 'run'}}-{{r.id}}">
-  <td>{% if r.entry_type=='job' %}Задание №{{r.id}}{% if r.crawl_run_id %} · <a href="/runs/{{r.crawl_run_id}}">Запуск №{{r.crawl_run_id}}</a>{% endif %}
-      {% else %}<a href="/runs/{{r.id}}">Запуск №{{r.id}}</a>{% endif %}</td>
-  <td>{{r.supplier_name}}</td>
-  <td><span{% if r.entry_type=='job' %} data-job-status-for="{{r.id}}"{% endif %}>{{'Нет связи с исполнителем' if r.manual_job_expired and r.status=='running' else r.status|ru}}</span>
+{% extends 'base.html' %}
+{% from '_collection_progress.html' import progress_meter %}
+{% block content %}
+<div class="collection-page">
+  <div class="pagehead collection-head">
+    <div><h2>Сбор и запуски</h2><p>Результаты, прогресс и причины остановок</p></div>
+    <div class="actions">
+      <a class="button secondary" href="/exports/runs.xlsx">Excel</a>
+      <a class="button secondary" href="/exports/runs.csv">CSV</a>
+    </div>
+  </div>
+  {% set listed_job_ids=runs|selectattr('entry_type','equalto','job')|map(attribute='id')|map('string')|list %}
+  {% if job_id and job_id not in listed_job_ids %}
+  <section class="panel"><h3>Задание №{{job_id}}</h3>{{progress_meter(url='/api/jobs/' ~ job_id ~ '/progress', show_link=true)}}</section>
+  {% endif %}
+  <form class="collection-filters" method="get" action="/runs" data-collection-filters>
+    <label>Поставщик
+      <select name="supplier"><option value="">Все поставщики</option>
+      {% for supplier in supplier_options %}<option value="{{supplier.code}}"{% if run_filters.supplier==supplier.code %} selected{% endif %}>{{supplier_display_name(supplier)}}</option>{% endfor %}</select>
+    </label>
+    <label>Статус
+      <select name="status"><option value="">Все статусы</option>
+      {% for value,label in collection_statuses.items() %}<option value="{{value}}"{% if run_filters.status==value %} selected{% endif %}>{{label}}</option>{% endfor %}</select>
+    </label>
+    <label>Порядок
+      <select name="order"><option value="oldest"{% if run_filters.order=='oldest' %} selected{% endif %}>Старые сверху</option><option value="newest"{% if run_filters.order=='newest' %} selected{% endif %}>Новые сверху</option></select>
+    </label>
+    <button type="submit" data-filter-submit>Применить</button>
+    {% if run_filters.status or run_filters.supplier or run_filters.order!='oldest' %}<a class="collection-filter-reset" href="/runs">Сбросить</a>{% endif %}
+  </form>
+  <div class="collection-journal-actions">
+    <nav aria-label="Быстрые фильтры запусков">
+      <a href="/runs?status=queued&amp;order=newest">В очереди</a>
+      <a href="/runs?status=running&amp;order=newest">Выполняются</a>
+      <a href="/runs?order=newest">Последние записи</a>
+    </nav>
+    <details class="collection-history-export">
+      <summary>История изменений товаров</summary>
+      <form class="collection-filters" method="get" action="/changes/export.xlsx">
+        <label>Период <select name="period"><option value="last_run">Последний запуск</option><option value="24h">24 часа</option><option value="7d">7 дней</option><option value="between">Между запусками</option></select></label>
+        <label>Первый запуск <input name="run_a" type="number" min="1"></label>
+        <label>Последний запуск <input name="run_b" type="number" min="1"></label>
+        <button>Excel</button><button class="secondary" formaction="/changes/export.csv">CSV</button>
+      </form>
+    </details>
+  </div>
+  <div class="collection-journal">
+    <table role="table" aria-label="Журнал сборов">
+      <thead role="rowgroup"><tr role="row">
+        <th scope="col" role="columnheader">Поставщик</th>
+        <th scope="col" role="columnheader">Состояние</th>
+        <th scope="col" role="columnheader">Результат</th>
+        <th scope="col" role="columnheader">Время</th>
+      </tr></thead>
+      <tbody role="rowgroup">
+      {% for r in runs %}
+      {% set is_job=r.entry_type=='job' %}
+      {% set state='lease_expired' if r.manual_job_expired and r.status=='running' else r.status %}
       {% set reason=r.error_message or (r.metadata or {}).get('failure') %}
-      {% if reason and r.status not in ['queued','running','succeeded'] %}<p>{{job_message(reason) or 'Подробности в запуске.'}}</p>{% endif %}</td>
-  <td>{{(r.started_at or r.created_at or 'нет данных')|msk}}{% if r.entry_type!='job' and r.finished_at %}<br>{{duration_label(r)}}{% endif %}</td>
-  <td>{% if r.entry_type=='job' %}
-        {% if (r.status in ['queued','running'] and not r.manual_job_expired) or r.id|string == job_id %}{{ progress_meter(url='/api/jobs/' ~ r.id ~ '/progress', show_link=not r.crawl_run_id) }}{% else %}—{% endif %}
-      {% elif r.metadata and r.metadata.get('source_runtime') %}
-        {{ progress_meter(run_collection_progress(r.metadata), '/api/runs/' ~ r.id ~ '/progress' if r.status=='running' and not r.manual_job_expired else '') }}
-      {% else %}{% set f=phase_summary(r) %}Сохранено: {{f.sql_count if f.sql_count is not none else 'нет данных'}}{% endif %}</td>
-</tr>
-{% else %}<tr><td colspan="5">Записей нет.</td></tr>{% endfor %}
-</tbody></table></div>
-{% if previous_page or next_page %}<nav class="actions" aria-label="Страницы истории сборов">{% if previous_page %}<a href="{{previous_page}}">Назад</a>{% endif %}<span>Страница {{page}}</span>{% if next_page %}<a href="{{next_page}}">Дальше</a>{% endif %}</nav>{% endif %}
-<script type="module" src="{{ url_for('static',path='collection-progress.js') }}" nonce="{{ csp_nonce }}"></script>{% endblock %}
+      {% set has_reason=reason and state not in ['queued','running','succeeded'] %}
+      {% set run_href='/runs/' ~ (r.crawl_run_id if is_job else r.id) if not is_job or r.crawl_run_id else '' %}
+      <tr role="row" id="{{'job' if is_job else 'run'}}-{{r.id}}">
+        <td role="cell" class="run-supplier">
+          <strong>{{supplier_display_name({'code':r.supplier_code|default(''),'name':r.supplier_name})}}</strong>
+          {% if is_job %}<span>Задание №{{r.id}}</span>{% endif %}
+          {% if run_href %}<a href="{{run_href}}">Запуск №{{r.crawl_run_id if is_job else r.id}}</a>{% endif %}
+        </td>
+        <td role="cell" class="run-state">
+          <span class="collection-state" data-collection-state="{{state}}"{% if is_job %} data-job-status-for="{{r.id}}"{% endif %}>{{collection_statuses.get(state, state|ru)}}</span>
+        </td>
+        <td role="cell" class="run-result">
+          {% if is_job %}
+            {% if (r.status in ['queued','running'] and not r.manual_job_expired) or r.id|string == job_id %}
+              {{progress_meter(url='/api/jobs/' ~ r.id ~ '/progress', show_link=not r.crawl_run_id)}}
+            {% else %}—{% endif %}
+          {% elif r.metadata and r.metadata.get('source_runtime') %}
+            {{progress_meter(run_collection_progress(r.metadata), '/api/runs/' ~ r.id ~ '/progress' if r.status=='running' and not r.manual_job_expired else '')}}
+          {% else %}
+            {% set phase=phase_summary(r) %}Сохранено: {{phase.sql_count if phase.sql_count is not none else 'нет данных'}}
+          {% endif %}
+          {% if has_reason or (not is_job and r.finished_at) %}
+          <details class="collection-run-notes">
+            <summary>Подробнее</summary>
+            {% if has_reason %}<p>{{job_message(reason) or 'Подробности в запуске.'}}</p>{% endif %}
+            {% if not is_job and r.finished_at %}<p>Длительность {{duration_label(r)}}</p>{% endif %}
+          </details>
+          {% endif %}
+        </td>
+        <td role="cell" class="run-time">{{(r.started_at or r.created_at or 'нет данных')|msk}}</td>
+      </tr>
+      {% else %}<tr role="row"><td role="cell" class="collection-journal-empty" colspan="4">Записей нет.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if previous_page or next_page %}
+  <nav class="actions collection-page-nav" aria-label="Страницы истории сборов">
+    {% if previous_page %}<a href="{{previous_page}}">Назад</a>{% endif %}
+    <span>Страница {{page}}</span>
+    {% if next_page %}<a href="{{next_page}}">Дальше</a>{% endif %}
+  </nav>
+  {% endif %}
+</div>
+<script type="module" src="{{url_for('static',path='collection-filters.js')}}?v=20261203" nonce="{{csp_nonce}}"></script>
+<script type="module" src="{{url_for('static',path='collection-progress.js')}}?v=20261203" nonce="{{csp_nonce}}"></script>
+{% endblock %}

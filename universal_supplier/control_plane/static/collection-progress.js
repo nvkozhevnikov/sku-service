@@ -28,7 +28,10 @@ for (const root of document.querySelectorAll("[data-collection-progress]")) {
         return;
       }
       phase.textContent = (active && progress.phase_label_ru) || statuses[status] || "Ожидается";
-      if (rowStatus && statuses[status]) rowStatus.textContent = statuses[status];
+      if (rowStatus && statuses[status]) {
+        rowStatus.textContent = statuses[status];
+        rowStatus.dataset.collectionState = status;
+      }
       const durable = progress.durable_progress === true;
       const count = (durable ? progress.succeeded : progress.processed) ?? 0;
       const total = progress.total;

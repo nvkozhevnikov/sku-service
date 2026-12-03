@@ -1,0 +1,51 @@
+{% from '_workspace_icons.html' import icon %}
+
+{% macro area(section, key, label, url, symbol) %}
+<a href="{{url}}" class="workspace-area workspace-area-{{key}}{% if section==key %} active{% endif %}"{% if section==key %} aria-current="location"{% endif %}>
+  {{icon(symbol)}}<span>{{label}}</span>
+</a>
+{% endmacro %}
+
+{% macro work_sections(section) %}
+  {{area(section, 'suppliers', 'Поставщики', '/suppliers', 'suppliers')}}
+  {% if monitoring_available or request.app.state.competitor_monitoring_available %}
+    {{area(section, 'monitoring', 'Мониторинг', '/competitor-monitoring', 'monitoring')}}
+  {% endif %}
+  {{area(section, 'studio', 'Контент-студия', '/content-studio/', 'studio')}}
+  {{area(section, 'team', 'Настройки и доступ', '/settings', 'settings')}}
+{% endmacro %}
+
+{% macro section_link(active, key, label, url, symbol='') %}
+<a href="{{url}}"{% if active==key %} class="active" aria-current="page"{% endif %}>
+  {% if symbol %}{{icon(symbol)}}{% endif %}<span>{{label}}</span>
+</a>
+{% endmacro %}
+
+{% macro supplier_navigation(active) %}
+<div class="workspace-collection-nav">
+  <p class="nav-caption">Сбор товаров</p>
+  {{section_link(active, 'suppliers', 'Источники', '/suppliers', 'suppliers')}}
+  {{section_link(active, 'runs', 'Сбор и запуски', '/runs', 'runs')}}
+</div>
+<details class="workspace-nav-group"{% if active in ['products','review','automatic_matching','xml_export','preview'] %} open{% endif %}>
+  <summary>Каталог и связи</summary>
+  {{section_link(active, 'products', 'Товары и предложения', '/products')}}
+  {{section_link(active, 'review', 'Требует проверки', '/review')}}
+  {{section_link(active, 'automatic_matching', 'Автосопоставление', '/automatic-matching')}}
+  {{section_link(active, 'xml_export', 'XML-выгрузка', '/exports/xml')}}
+</details>
+<details class="workspace-nav-group"{% if active in ['scheduler','data_quality','properties','rules','live11','commercial_qa','release_jobs','rc_final'] %} open{% endif %}>
+  <summary>Управление</summary>
+  {{section_link(active, 'scheduler', 'Планировщик', '/scheduler')}}
+  {{section_link(active, 'data_quality', 'Качество данных', '/data-quality')}}
+  {{section_link(active, 'properties', 'Свойства', '/properties')}}
+  {{section_link(active, 'rules', 'Правила и исключения', '/rules')}}
+  {% if cabinet_available %}
+    {{section_link(active, 'live11', 'Сбор всех источников', '/live11')}}
+    <a href="/scheduler/execution"{% if request.url.path=='/scheduler/execution' %} class="active" aria-current="page"{% endif %}>Автономные сеансы</a>
+  {% endif %}
+  {% if commercial_qa_available %}<a href="/commercial-qa">Ручной сбор</a><a href="/commercial-qa/proposals">Сопоставление и файлы</a>{% endif %}
+  {% if release_replay_available %}<a href="/release-jobs">Проверка сохранённых данных</a>{% endif %}
+  {% if final_rc_available %}<a href="/rc-final">Решения и финальные файлы</a>{% endif %}
+</details>
+{% endmacro %}

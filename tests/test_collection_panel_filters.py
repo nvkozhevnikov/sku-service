@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 
+from universal_supplier.control_plane.source_jobs import RUNTIME_SOURCES
 from universal_supplier.control_plane.store import (
     PostgresControlPlaneStore,
     ProductFilters,
@@ -35,6 +36,22 @@ def test_source_status_and_age_sort():
     assert html.index("/suppliers/3") < html.index("/suppliers/2") < html.index("/suppliers/1")
     html = client.get("/suppliers", params={"status": "partial", "order": "newest"}).text
     assert "/suppliers/2" in html and "/suppliers/1" not in html and "/suppliers/3" not in html
+
+
+def test_every_enabled_adapter_can_be_shown_with_a_supplier_history_link():
+    class AllSourceStore(PanelStore):
+        def suppliers(self):
+            return [
+                {"id": i, "name": code, "code": code, "products": 0, "enabled": True}
+                for i, code in enumerate(RUNTIME_SOURCES, start=1)
+            ]
+
+    client = TestClient(create_app(store=AllSourceStore("fixture"), auth_required=False))
+    html = client.get("/suppliers").text
+    assert html.count('class="source-card"') == len(RUNTIME_SOURCES)
+    for i, code in enumerate(RUNTIME_SOURCES, start=1):
+        assert f'href="/suppliers/{i}"' in html
+        assert f'href="/runs?supplier={code}&amp;order=newest"' in html
 
 
 def test_runs_keeps_filter_and_order_after_paging():

@@ -31,6 +31,7 @@ def supplier_display_name(row):
 def supplier_status(value):
     return {'succeeded':'Успешно','partial':'Частично','failed':'Ошибка','running':'Выполняется',
             'queued':'В очереди','cancelled':'Остановлен','stale_failed':'Прерван после сбоя',
+            'lease_expired':'Нет связи с исполнителем','never':'Сборов пока нет',
             'PACKAGED PASS':'Сохранённые данные'}.get(str(value or ''),'Не подтверждено')
 
 
