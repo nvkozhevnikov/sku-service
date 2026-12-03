@@ -389,12 +389,10 @@ def _identity_rows(isolated, committed, reason='SOURCE_IDENTITY_UNRESOLVED'):
     return rows
 
 
-def test_isolated_identity_reasons_still_stop_when_nothing_is_saved():
-    from universal_supplier.control_plane.source_runtime import (
-        INTERVESP_REFRESH_IDENTITY_ISSUES as reasons, ISOLATED_IDENTITY_STOP_MIN as minimum, mass_identity_failure)
-    assert not mass_identity_failure(_identity_rows(minimum - 1, 0), 5, isolated_identity_reasons=reasons)
-    assert mass_identity_failure(_identity_rows(minimum, 0), 5, isolated_identity_reasons=reasons)
-    # One saved card proves the layout still parses: stale addresses are only quarantined.
-    assert not mass_identity_failure(_identity_rows(500, 1), 5, isolated_identity_reasons=reasons)
-    # Without the isolation set the original majority rule applies.
+def test_mass_identity_failure_needs_gate_and_majority():
+    # bcd98b3: manual launches no longer stop on isolated identity issues;
+    # automated runs keep the majority rule over the whole phase.
+    from universal_supplier.control_plane.source_runtime import mass_identity_failure
     assert mass_identity_failure(_identity_rows(5, 1), 5)
+    assert not mass_identity_failure(_identity_rows(4, 0), 5)
+    assert not mass_identity_failure(_identity_rows(5, 6), 5)

@@ -153,7 +153,8 @@ def test_next_review_includes_assigned_and_reopened_but_never_resolved():
 
 def test_supplier_cards_show_truthful_run_fields():
     text=visible_text(app_client()[0].get("/").text)
-    for label in ("Последний сбор","Статус","Длительность","Найдено","Новых","Изменено","Ошибок","Следующий запуск","Очередь / выполняется"):
+    # fef9671: the state is a badge, not a "Статус" row; queue state is the badge too.
+    for label in ("Последний сбор","Результаты сбора","Длительность","Найдено","Новых","Изменено","Ошибок","Следующий запуск"):
         assert label in text
 
 

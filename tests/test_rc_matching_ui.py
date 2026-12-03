@@ -42,6 +42,7 @@ def test_rc_dashboard_templates_label_sources_and_link_proposals():
     # отдельные диагностические предложения" note was removed from the UI there.
     root = Path(__file__).resolve().parents[1] / "universal_supplier" / "control_plane" / "templates"
     template = "".join((root / name).read_text(encoding="utf-8") for name in ("dashboard.html", "_supplier_cards.html"))
-    assert "товаров источника" in template
+    assert "'товаров' if s.products is not none else 'источник не подключён'" in template
     assert "активных товаров" not in template
-    assert 'href="/commercial-qa/proposals"' in (root / "base.html").read_text(encoding="utf-8")
+    # fef9671 moved the navigation into _workspace_navigation.html.
+    assert 'href="/commercial-qa/proposals"' in (root / "_workspace_navigation.html").read_text(encoding="utf-8")
