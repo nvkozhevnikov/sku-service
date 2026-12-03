@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from pathlib import Path
 from starlette.concurrency import run_in_threadpool
 from universal_supplier.stage6e import effective_crawl_settings
+from ..collection_filters import COLLECTION_STATUSES, date_key, source_status
 from ..web import (
     form_values,
     MUTATING_ROLES,
@@ -36,9 +37,18 @@ def register(app, ctx) -> None:
     @app.get("/suppliers", response_class=HTMLResponse)
     def suppliers(request: Request):
         guard(request)
-        # The page shows supplier cards only. Phase and freshness details live on
-        # /suppliers/{id}/parsing and the freshness page, computed per supplier.
-        return templates.TemplateResponse(request, "suppliers.html", context(request, suppliers=store.suppliers(), active="suppliers"))
+        statuses = {**COLLECTION_STATUSES, "never": "Сборов пока нет"}
+        status = request.query_params.get("status", "")
+        status = status if status in statuses else ""
+        order = request.query_params.get("order", "oldest")
+        order = order if order in {"oldest", "newest", "name"} else "oldest"
+        rows = [row for row in store.suppliers() if not status or source_status(row) == status]
+        if order != "name":
+            rows.sort(key=lambda row: date_key(row.get("last_crawl") or row.get("last_successful_crawl")),
+                      reverse=order == "newest")
+        return templates.TemplateResponse(request, "suppliers.html", context(
+            request, suppliers=rows, active="suppliers", collection_statuses=statuses,
+            collection_status=status, collection_order=order))
 
     def parallel_collection_available():
         from ..manual_collection import enabled as manual_enabled

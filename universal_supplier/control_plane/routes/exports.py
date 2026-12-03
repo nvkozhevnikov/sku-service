@@ -9,6 +9,7 @@ import tempfile
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from universal_supplier.stage6e import csv_bytes, safe_export_filename, xlsx_bytes
+from ..collection_filters import select_suppliers
 from ..store import MAX_PAGE
 from ..web import filters_from_request, is_id, LOGGER, optional_int
 
@@ -76,7 +77,8 @@ def register(app, ctx) -> None:
         guard(request)
         mode, filters, summary, stats, preview_text, error, data, filename = _xml_payload(request)
         return templates.TemplateResponse(request, "xml_export.html", context(
-            request, mode=mode, filters=filters, options=store.filter_options(),
+            request, mode=mode, filters=filters,
+            options={"suppliers": select_suppliers(store)} if mode == "short" else store.filter_options(),
             preview=request.query_params.get("action") == "preview",
             summary=summary, stats=stats, preview_text=preview_text, error=error, active="xml_export"))
 

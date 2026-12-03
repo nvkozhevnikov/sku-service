@@ -44,8 +44,11 @@ for (const root of document.querySelectorAll("[data-collection-progress]")) {
       root.querySelector("[data-count]").textContent = (durable ? "Сохранено " : "Обработано ") + count
         + (total == null ? "" : " из " + total)
         + (percent === null ? "" : " · " + percentText.format(percent) + "%");
+      const checked = root.querySelector("[data-checked]");
+      checked.hidden = !durable || progress.processed == null || total == null;
+      if (!checked.hidden) checked.textContent = "Проверено адресов: " + progress.processed + " из " + total;
       for (const [selector, count, label] of [
-        ["[data-deferred]", progress.deferred, "Отложено из-за сети"],
+        ["[data-deferred]", progress.deferred, "Отложено до повтора"],
         ["[data-matching-conflicts]", progress.matching_conflicts, "Конфликты сопоставления"],
         ["[data-other-card-issues]", progress.other_card_issues, "Прочие проблемы с карточками"],
       ]) {

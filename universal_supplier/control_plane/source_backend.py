@@ -135,7 +135,7 @@ class SourceBackend:
                        observation.price_type,observation.price_raw,observation.price_source,Jsonb(observation.extraction_evidence)))
         return {'ingest_counts':counts}
     def probe(self,entry,receipt):
-        from .source_resume import (MANUAL_REDIRECT, MANUAL_STOP_INTERRUPTED, MANUAL_TLS_EOF,
+        from .source_resume import (MANUAL_HTTP_TRANSIENT, MANUAL_REDIRECT, MANUAL_STOP_INTERRUPTED, MANUAL_TLS_EOF,
                                     MANUAL_TRANSPORT_ERRORS, digest, quarantine_evidence_present)
         if receipt and receipt.get('state')=='QUARANTINED' and receipt.get('isolation',{}).get('category') in MANUAL_TRANSPORT_ERRORS:
             # This outcome was archived before any capture could reach ingest.
@@ -194,7 +194,7 @@ class SourceBackend:
             item=approved_scope_item(receipt,entry)
             with self.repo.connection.cursor() as q:scope_sql_absent(q,item)
             return 'NOT_FOUND'
-        if receipt and receipt.get('state')=='QUARANTINED' and receipt.get('isolation',{}).get('category')=='http':
+        if receipt and receipt.get('state')=='QUARANTINED' and category in ('http', MANUAL_HTTP_TRANSIENT):
             if not quarantine_evidence_present(receipt,entry):return 'UNKNOWN'
             record=receipt['http_evidence']
             with self.repo.connection.cursor() as q:

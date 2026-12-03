@@ -1,10 +1,11 @@
 """Operator view over saved collection evidence, including historic runs."""
 
 from .presentation import collection_issue_message, job_message
+from .source_resume import MANUAL_HTTP_TRANSIENT
 from .transport_diagnostics import MANUAL_DISCONNECT, MANUAL_TIMEOUT, MANUAL_TLS_EOF, technical_code
 
 
-NETWORK_ACTION = 'Проверьте доступность сайта. После обработки очереди воспользуйтесь кнопкой «Повторить сетевые ошибки», если она доступна.'
+NETWORK_ACTION = 'Проверьте доступность сайта. После обработки очереди воспользуйтесь кнопкой «Повторить отложенные карточки», если она доступна.'
 ADMIN_ACTION = 'Передайте администратору номер запуска и код из журнала.'
 ADMIN_ACTION_NO_CODE = 'Передайте администратору номер запуска.'
 IDENTITY_ACTION = 'Откройте адрес у поставщика и сверьте товар с сохранённой карточкой. Подтвердите новый адрес или сопоставление вручную.'
@@ -23,6 +24,7 @@ PROBLEM_MESSAGES = {
 CARD_ACTIONS = {
     MANUAL_TIMEOUT: NETWORK_ACTION,
     MANUAL_DISCONNECT: NETWORK_ACTION,
+    MANUAL_HTTP_TRANSIENT: NETWORK_ACTION,
     MANUAL_TLS_EOF: 'Передайте администратору адрес для проверки защищённого соединения.',
     'identity': IDENTITY_ACTION,
     'matching': IDENTITY_ACTION,

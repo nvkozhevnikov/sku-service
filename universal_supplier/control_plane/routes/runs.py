@@ -5,9 +5,11 @@ Moved unchanged from web.create_app; registered there in a fixed order.
 from __future__ import annotations
 
 from datetime import datetime
+from urllib.parse import urlencode
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from ..collection_diagnostics import journal_rows, stop_summary
+from ..collection_filters import COLLECTION_STATUSES, RUN_PAGE_SIZE, date_key, run_status, select_suppliers, supplier_filter
 from ..presentation import run_collection_progress
 from ..web import is_id, MUTATING_ROLES, safe_http_url
 
@@ -23,10 +25,48 @@ def register(app, ctx) -> None:
     @app.get("/runs", response_class=HTMLResponse)
     def runs(request: Request):
         guard(request)
-        job_status=request.query_params.get('job_status')
-        rows=store.runs(job_status=job_status) if job_status in ('queued','running') else store.runs()
-        job_id=request.query_params.get("job_id")
-        return templates.TemplateResponse(request, "runs.html", context(request, runs=rows, active="runs", job_id=job_id if is_id(job_id) else None))
+        query = request.query_params
+        legacy_status = query.get("job_status")
+        order = "newest" if query.get("order") == "newest" or legacy_status else "oldest"
+        status = query.get("status", "")
+        status = status if status in COLLECTION_STATUSES else ""
+        supplier = supplier_filter(query.get("supplier"))
+        raw_page = query.get("page", "")
+        page = int(raw_page) if raw_page.isascii() and raw_page.isdecimal() and len(raw_page) <= 5 else 1
+        page = max(1, page)
+        offset = (page - 1) * RUN_PAGE_SIZE
+        job_id = query.get("job_id")
+        job_id = job_id if is_id(job_id) else None
+        if legacy_status in ("queued", "running") and "status" not in query:
+            rows = store.runs(job_status=legacy_status)
+            status = legacy_status
+            page = 1
+            has_next = False
+        elif not getattr(type(store), "read_only", False) and callable(getattr(type(store), "filtered_runs", None)):
+            rows = store.filtered_runs(status=status, supplier=supplier, oldest=order == "oldest",
+                                       limit=RUN_PAGE_SIZE + 1, offset=offset)
+            has_next = len(rows) > RUN_PAGE_SIZE
+            rows = rows[:RUN_PAGE_SIZE]
+        else:
+            rows = [row for row in store.runs()
+                    if (not status or status == run_status(row))
+                    and (not supplier or supplier == row.get("supplier_code"))]
+            rows.sort(key=lambda row: date_key(row.get("started_at") or row.get("created_at")),
+                      reverse=order == "newest")
+            has_next = len(rows) > offset + RUN_PAGE_SIZE
+            rows = rows[offset:offset + RUN_PAGE_SIZE]
+        selection = {"status": status, "supplier": supplier, "order": order}
+        if job_id:
+            selection["job_id"] = job_id
+
+        def page_url(number):
+            return "/runs?" + urlencode({**selection, "page": number})
+
+        return templates.TemplateResponse(request, "runs.html", context(
+            request, runs=rows, active="runs", job_id=job_id, run_filters=selection,
+            collection_statuses=COLLECTION_STATUSES, supplier_options=select_suppliers(store),
+            page=page, previous_page=page_url(page - 1) if page > 1 else None,
+            next_page=page_url(page + 1) if has_next else None))
 
     @app.get("/runs/{run_id}", response_class=HTMLResponse)
     def run_detail(request: Request, run_id: int, journal_page: int = 1):
@@ -57,7 +97,8 @@ def register(app, ctx) -> None:
                 and not getattr(type(store), 'read_only', False) and manual_enabled() and runtime_enabled()):
             remaining = runtime.get('remaining') or runtime.get('discovery_remaining') or runtime.get('resume_available')
             retry_network = (item['status'] == 'partial' and runtime.get('remaining') == 0
-                             and not runtime.get('termination_reason') and bool(runtime.get('deferred')))
+                             and not runtime.get('termination_reason')
+                             and bool(runtime.get('deferred_cards', runtime.get('deferred'))))
             if remaining or retry_network:
                 approval = ManualRequest(user, signer.secret.decode('utf-8'), '', '', -1, 'RESUME',
                                          retry_network=not remaining)

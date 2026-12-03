@@ -650,9 +650,9 @@ class PostgresStage6EService:
           count(sp.id) FILTER(WHERE nullif(btrim(sp.brand_raw),'') IS NULL) AS without_brand,
           count(sp.id) FILTER(WHERE nullif(btrim(pid.own_model),'') IS NULL) AS without_model,
           count(sp.id) FILTER(WHERE nullif(btrim(sp.description_text),'') IS NULL) AS without_description,
-          count(sp.id) FILTER(WHERE coalesce(prop.cnt,0)=0) AS without_properties,
-          count(sp.id) FILTER(WHERE coalesce(media.images,0)=0) AS without_images,
-          count(sp.id) FILTER(WHERE coalesce(cat.cnt,0)=0) AS without_category,
+          count(sp.id) FILTER(WHERE NOT EXISTS(SELECT 1 FROM product_properties p WHERE p.source_product_id=sp.id)) AS without_properties,
+          count(sp.id) FILTER(WHERE NOT EXISTS(SELECT 1 FROM product_media m WHERE m.source_product_id=sp.id AND m.media_type='image')) AS without_images,
+          count(sp.id) FILTER(WHERE NOT EXISTS(SELECT 1 FROM product_category_paths cp WHERE cp.source_product_id=sp.id AND cp.is_current)) AS without_category,
           count(sp.id) FILTER(WHERE o.availability_normalized IS NULL OR o.availability_normalized='unknown') AS without_availability,
           count(sp.id) FILTER(WHERE pid.decision IN ('REVIEW_EXISTING','INSUFFICIENT_IDENTITY')) AS review,
           count(sp.id) FILTER(WHERE pid.decision='CONFLICT') AS conflicts,
@@ -664,9 +664,6 @@ class PostgresStage6EService:
         FROM suppliers s LEFT JOIN source_products sp ON sp.supplier_id=s.id
         LEFT JOIN LATERAL(SELECT price,currency,availability_normalized FROM offers WHERE source_product_id=sp.id AND active ORDER BY id LIMIT 1)o ON true
         LEFT JOIN product_identity_decisions pid ON pid.source_product_id=sp.id
-        LEFT JOIN LATERAL(SELECT count(*) cnt FROM product_properties WHERE source_product_id=sp.id)prop ON true
-        LEFT JOIN LATERAL(SELECT count(*) FILTER(WHERE media_type='image') images FROM product_media WHERE source_product_id=sp.id)media ON true
-        LEFT JOIN LATERAL(SELECT count(*) cnt FROM product_category_paths WHERE source_product_id=sp.id AND is_current)cat ON true
         LEFT JOIN LATERAL(SELECT critical,anomaly_codes,created_at FROM data_quality_snapshots
           WHERE supplier_id=s.id ORDER BY created_at DESC,id DESC LIMIT 1)latest ON true
         GROUP BY s.id,s.code,s.name,latest.critical,latest.anomaly_codes,latest.created_at ORDER BY s.name"""
@@ -687,19 +684,28 @@ class PostgresStage6EService:
             row["fill_rates_text"] = fill_rates_text(row.get("metrics"))
         return rows
 
-    def property_dashboard(self) -> dict[str, Any]:
+    def property_dashboard(self, *, mapping_limit=None, mapping_offset=0) -> dict[str, Any]:
+        joins = """FROM supplier_property_mappings m JOIN suppliers s ON s.id=m.supplier_id
+              LEFT JOIN canonical_properties c ON c.id=m.canonical_property_id
+              LEFT JOIN sterbrust_property_mappings sm ON sm.canonical_property_id=c.id AND sm.category_context=m.category_context"""
+        statuses = dict.fromkeys(("AUTO_PROPOSED","MANUAL_CONFIRMED","MANUAL_REJECTED","IGNORED","UNMAPPED"), 0)
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.execute("SELECT * FROM canonical_properties ORDER BY display_name_ru,id")
             properties = list(cursor.fetchall())
-            cursor.execute("""SELECT m.*,s.name AS supplier_name,c.display_name_ru AS canonical_name,c.canonical_unit,
+            bounds = " LIMIT %s OFFSET %s" if mapping_limit is not None else ""
+            cursor.execute(f"""SELECT m.*,s.name AS supplier_name,c.display_name_ru AS canonical_name,c.canonical_unit,
               c.show_in_characteristics,c.usable_as_filter,c.identity_critical,
               sm.sterbrust_property_id,sm.sterbrust_code,sm.sterbrust_name,
               sm.status AS sterbrust_status,sm.filter_enabled_evidence AS sterbrust_evidence
-              FROM supplier_property_mappings m JOIN suppliers s ON s.id=m.supplier_id
-              LEFT JOIN canonical_properties c ON c.id=m.canonical_property_id
-              LEFT JOIN sterbrust_property_mappings sm ON sm.canonical_property_id=c.id AND sm.category_context=m.category_context
-              ORDER BY s.name,m.category_context,m.source_name,m.id""")
+              {joins} ORDER BY s.name,m.category_context,m.source_name,m.id{bounds}""",
+                           (mapping_limit, mapping_offset) if bounds else ())
             mappings = list(cursor.fetchall())
+            if bounds:
+                cursor.execute(f"SELECT m.status,count(*) AS total {joins} GROUP BY m.status")
+                statuses.update({row["status"]: row["total"] for row in cursor.fetchall()})
+            else:
+                for row in mappings:
+                    statuses[row["status"]] += 1
             import json as _json
             for row in mappings:
                 if not isinstance(row.get("evidence"), str):
@@ -714,10 +720,7 @@ class PostgresStage6EService:
             if isinstance(props, str):
                 props = json.loads(props)
             row["properties"] = list(props or [])
-        statuses = {key: 0 for key in ("AUTO_PROPOSED","MANUAL_CONFIRMED","MANUAL_REJECTED","IGNORED","UNMAPPED")}
-        for row in mappings:
-            statuses[row["status"]] += 1
-        return {"total": len(mappings), "statuses": statuses, "properties": properties, "mappings": mappings, "profiles": profiles}
+        return {"total": sum(statuses.values()), "statuses": statuses, "properties": properties, "mappings": mappings, "profiles": profiles}
 
     def list_rules(self) -> list[dict[str, Any]]:
         with self._connect() as connection, connection.cursor() as cursor:

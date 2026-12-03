@@ -15,6 +15,9 @@ from .transport_diagnostics import MANUAL_DISCONNECT, MANUAL_TIMEOUT, MANUAL_TLS
 
 STATES=frozenset({'COMMITTED','HTTP_CAPTURED_NOT_COMMITTED','FAILED','NOT_REQUESTED','UNCERTAIN','QUARANTINED'})
 MANUAL_TRANSPORT_ERRORS = frozenset({MANUAL_TIMEOUT, MANUAL_DISCONNECT})
+MANUAL_HTTP_TRANSIENT = 'manual_http_transient'
+RETRYABLE_CARD_ERRORS = MANUAL_TRANSPORT_ERRORS | {MANUAL_HTTP_TRANSIENT}
+TRANSIENT_CARD_HTTP_STATUSES = frozenset({408, 500, 502, 503, 504})
 CRASH_PROOF_KINDS = frozenset({'PRODUCT_SQL_ABSENT', 'DISCOVERY_NODE_WRITES_NO_SQL'})
 MANUAL_REDIRECT = 'manual_out_of_scope_redirect'
 MANUAL_STOP_INTERRUPTED = 'manual_stop_interrupted'
@@ -182,9 +185,29 @@ def quarantine_evidence_present(receipt,entry):
         from .source_recovery import approved_scope_item
         try:approved_scope_item(receipt,entry);return True
         except (PermissionError,ValueError,KeyError,OSError):return False
-    if receipt.get('isolation',{}).get('category')!='http':return original_capture_present(receipt,entry)
+    if category not in ('http', MANUAL_HTTP_TRANSIENT):return original_capture_present(receipt,entry)
     record=receipt.get('http_evidence') or {}
     try:
+        if category == MANUAL_HTTP_TRANSIENT:
+            from .source_runtime import job_dir
+
+            origin = receipt['origin']
+            source, job_id = origin['source'], origin['job_id']
+            if (source not in SUPPLIER_CONFIGS or type(job_id) is not int or job_id < 1
+                    or record['http_status'] not in TRANSIENT_CARD_HTTP_STATUSES or 'retry_after_seconds' not in record
+                    or record['retry_after_seconds'] is not None
+                    or record['origin_job_id'] != job_id
+                    or record['input_sha256'] != origin['manifest_sha256']
+                    or receipt['isolation']['reason'] != f"HTTP_{record['http_status']}"):
+                return False
+            folder = job_dir(source, job_id).resolve()
+            response_key = hashlib.sha256((entry['url'] + '|' + record['observed_at']).encode()).hexdigest()
+            response_file = (folder/'responses'/(response_key + '.json')).resolve()
+            capture = Path(record['file'])
+            if (response_file.parent != folder/'responses' or capture.resolve().parent != folder/'captures'
+                    or capture.stem != record['evidence_sha256']
+                    or digest(json.loads(response_file.read_bytes())) != digest(record)):
+                return False
         return (record['url']==entry['url'] and type(record['http_status']) is int and
             400<=record['http_status']<=599 and record['http_status'] not in (403,429) and
             not record.get('error') and len(record['evidence_sha256'])==64 and
@@ -220,7 +243,7 @@ def classify(entries,receipts,sql_probe,*,source,parent_job_id,manifest_sha256):
             if state=='QUARANTINED' and not (receipt.get('isolation',{}).get('before_ingest') is True and
                     receipt['isolation'].get('category') in ('parse','identity','http','matching','operator_scope','page_role',
                                                             MANUAL_REDIRECT,MANUAL_STOP_INTERRUPTED,MANUAL_TLS_EOF,
-                                                            *MANUAL_TRANSPORT_ERRORS)):state='UNCERTAIN'
+                                                            *RETRYABLE_CARD_ERRORS)):state='UNCERTAIN'
             if state=='QUARANTINED' and receipt['isolation']['category']=='matching':
                 proof=receipt['isolation'].get('rejection_proof',{})
                 if not (proof.get('rollback_verified') is True and proof.get('sql_absent') is True and
@@ -252,7 +275,7 @@ def pending_manifest(original,classified,*,parent_job_id,parent_manifest_sha256,
 
 def retryable_network_urls(state):
     return sorted(url for url,row in state['terminal'].items() if row['state']=='QUARANTINED'
-                  and row['receipt'].get('isolation',{}).get('category') in MANUAL_TRANSPORT_ERRORS)
+                  and row['receipt'].get('isolation',{}).get('category') in RETRYABLE_CARD_ERRORS)
 
 
 class SourceCheckpoint:
@@ -326,7 +349,7 @@ class SourceCheckpoint:
                 if not history or history[-1]!=receipt:history=history+[deepcopy(receipt)]
                 self.state['terminal'][url]={'state':state,'receipt':deepcopy(receipt),'history':history};self.state['inflight'].pop(url,None)
                 if defer_to_tail:
-                    if (state!='QUARANTINED' or receipt.get('isolation',{}).get('category') not in MANUAL_TRANSPORT_ERRORS
+                    if (state!='QUARANTINED' or receipt.get('isolation',{}).get('category') not in RETRYABLE_CARD_ERRORS
                             or not quarantine_evidence_present(receipt,{'url':url}) or url in self.state['frontier']):
                         raise ValueError('DEFERRED_TIMEOUT_PROOF_REQUIRED')
                     self.state['frontier'].append(url)
@@ -341,7 +364,7 @@ class SourceCheckpoint:
             prior=self.state['terminal'].get(url,{})
             if (url in self.state['inflight'] and receipt.get('state')=='NOT_REQUESTED'
                     and receipt.get('transport_started') is False
-                    and prior.get('receipt',{}).get('isolation',{}).get('category') in MANUAL_TRANSPORT_ERRORS):
+                    and prior.get('receipt',{}).get('isolation',{}).get('category') in RETRYABLE_CARD_ERRORS):
                 self.state['inflight'].pop(url)
                 self.state['frontier'].insert(0,url)
                 return
@@ -403,7 +426,7 @@ class SourceCheckpoint:
                                            'history':item['history']+[deepcopy(receipt)]}
             self.state['frontier'].append(url)
     def retry_network(self,urls):
-        """Admit only proven, operator-selected network failures from a drained queue."""
+        """Admit only proven transient failures from a drained queue."""
         with self._change():
             if not urls or self.state['frontier'] or self.state['inflight'] or urls!=retryable_network_urls(self.state):
                 raise ValueError('MANUAL_NETWORK_RETRY_SCOPE_CHANGED')

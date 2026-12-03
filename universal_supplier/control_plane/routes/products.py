@@ -4,6 +4,8 @@ Moved unchanged from web.create_app; registered there in a fixed order.
 """
 from __future__ import annotations
 
+from ..collection_filters import select_suppliers
+
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 from universal_supplier.stage6e import csv_chunks, product_workbook, safe_export_filename
@@ -65,7 +67,7 @@ def register(app, ctx) -> None:
     @app.get("/review", response_class=HTMLResponse)
     def review(request: Request):
         guard(request); rows = filtered_review_cases(request)
-        return templates.TemplateResponse(request, "review_queue.html", context(request, rows=rows, counts=admin_store.review_counts(), suppliers=store.suppliers(), users=admin_store.list_users(), filters=request.query_params, active="review"))
+        return templates.TemplateResponse(request, "review_queue.html", context(request, rows=rows, counts=admin_store.review_counts(), suppliers=select_suppliers(store), users=admin_store.list_users(), filters=request.query_params, active="review"))
 
     @app.get("/review/{case_id}", response_class=HTMLResponse)
     def review_case(request: Request, case_id: int):

@@ -304,7 +304,8 @@ def create_app(*, store=None, queue=None, admin_store=None, stage6e_service=None
                 report = None
         from .presentation import matching_run_summary
         try:
-            summary = matching_run_summary(store.runs(limit=60))
+            native_runs = not getattr(type(store), "read_only", False) and callable(getattr(type(store), "matching_runs", None))
+            summary = matching_run_summary(store.matching_runs() if native_runs else store.runs(limit=60))
             summary_error = None
         except Exception as error:  # the page must stay readable when SQL is unavailable
             LOGGER.warning('automatic_matching_runs_unavailable error=%s', type(error).__name__)

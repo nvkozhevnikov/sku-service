@@ -172,12 +172,14 @@ def job_message(value):
 
 
 def collection_issue_counts(receipts):
+    from .source_resume import RETRYABLE_CARD_ERRORS
+
     counts = {'matching_conflicts': 0, 'other_card_issues': 0}
     for receipt in receipts or ():
         category = (receipt.get('isolation') or {}).get('category')
         if category == 'matching':
             counts['matching_conflicts'] += 1
-        elif category not in ('manual_read_timeout', 'manual_remote_disconnect'):
+        elif category not in RETRYABLE_CARD_ERRORS:
             counts['other_card_issues'] += 1
     return counts
 
@@ -188,6 +190,8 @@ def run_collection_progress(metadata):
 
 
 def collection_issue_message(receipt):
+    from .source_resume import MANUAL_HTTP_TRANSIENT
+
     isolation = receipt.get('isolation') or {}
     reason = isolation.get('reason')
     category = isolation.get('category')
@@ -195,6 +199,8 @@ def collection_issue_message(receipt):
         return 'Соединение оборвалось. Карточка отложена.'
     if category == 'manual_read_timeout':
         return 'Карточка не ответила вовремя и была отложена.'
+    if category == MANUAL_HTTP_TRANSIENT:
+        return 'Сайт вернул временную ошибку. Карточка отложена для повтора.'
     if category == 'manual_out_of_scope_redirect':
         return 'Карточка ведёт на другой адрес. Исходный адрес отложен для проверки.'
     if category == 'manual_stop_interrupted':

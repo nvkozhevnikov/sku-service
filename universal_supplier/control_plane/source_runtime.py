@@ -36,10 +36,6 @@ MODES = ('REFRESH', 'DISCOVERY', 'RESUME')
 AGENT = 'UniversalSupplierReadOnly/1.0'
 ROBOTS_EXCEPTION_KIND = 'robots-policy-exception/v1'
 MANUAL_NETWORK_PAUSES = (60, 120, 240)
-INTERVESP_REFRESH_IDENTITY_ISSUES = frozenset({'SOURCE_IDENTITY_UNRESOLVED', 'SOURCE_EXTERNAL_ID_CHANGED'})
-# Isolated identity issues still stop a run that has saved nothing: then the
-# site layout, not stale addresses, is the likely cause.
-ISOLATED_IDENTITY_STOP_MIN = 20
 # The run page shows the first records; the counters keep the full picture.
 MAX_REQUEST_ISSUES = 500
 
@@ -74,31 +70,23 @@ class CardExtractionError(ValueError):
         self.proof=proof
 
 
-def mass_identity_failure(terminal, gate_size, *, isolated_identity_reasons=frozenset()):
+def mass_identity_failure(terminal, gate_size):
     """Semantic data quality STOP requires enough failures and a majority.
 
     Count the whole actual phase, including earlier COMMITTED receipts, rather
     than treating three new ambiguous cards after 59 successes as site failure.
-    Isolated reasons are skipped by that rule, but a phase that has only such
-    quarantines and no saved card still stops: a changed site layout looks so.
     """
-    attempted = semantic = isolated = committed = 0
+    attempted = semantic = 0
     for row in terminal.values():
         if row['state'] == 'NOT_REQUESTED':
             continue
-        committed += row['state'] == 'COMMITTED'
         if row['state'] == 'QUARANTINED':
             isolation = row['receipt'].get('isolation', {})
             if isolation.get('category') == 'page_role':
                 continue
             if isolation.get('category') == 'identity':
-                if isolation.get('reason') in isolated_identity_reasons:
-                    isolated += 1
-                    continue
                 semantic += 1
         attempted += 1
-    if isolated >= max(gate_size, ISOLATED_IDENTITY_STOP_MIN) and committed == 0:
-        return True
     return semantic >= gate_size and semantic * 2 >= attempted
 
 def engine_fingerprint():
@@ -302,11 +290,13 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
     quarantine_counts = Counter()
     isolated=[];consecutive_card_errors=0;network_pauses=0
     network_backoff=0
-    from .source_resume import (MANUAL_TRANSPORT_ERRORS, MANUAL_TLS_EOF, STOPPED_REQUEST, manual_redirect_receipt,
-                                manual_stop_receipt, manual_transport_receipt, quarantine_evidence_present)
+    from .source_resume import (MANUAL_TRANSPORT_ERRORS, MANUAL_HTTP_TRANSIENT, RETRYABLE_CARD_ERRORS,
+                                TRANSIENT_CARD_HTTP_STATUSES, MANUAL_TLS_EOF, STOPPED_REQUEST,
+                                manual_redirect_receipt, manual_stop_receipt, manual_transport_receipt,
+                                quarantine_evidence_present)
 
     def deferred_count(checkpoint):
-        return sum(item['receipt'].get('isolation',{}).get('category') in MANUAL_TRANSPORT_ERRORS
+        return sum(item['receipt'].get('isolation',{}).get('category') in RETRYABLE_CARD_ERRORS
                    for item in checkpoint.state['terminal'].values())
 
     try:
@@ -499,6 +489,14 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
         product_attempts=dispatch_budget.attempts if dispatch_budget is not None else rate.max_attempts
         if retry_network is not None:product_attempts=1
 
+        def defer_card_error(checkpoint, receipt, attempt_limit):
+            url = receipt['url']
+            history = checkpoint.state['terminal'].get(url, {}).get('history', [])
+            previous_failures = sum(item.get('isolation', {}).get('category') in RETRYABLE_CARD_ERRORS
+                                    for item in history)
+            retry = previous_failures + 1 < attempt_limit and receipt['isolation']['category'] != MANUAL_TLS_EOF
+            checkpoint.record_terminal([receipt], defer_to_tail=retry)
+
         def defer_transport_error(checkpoint,outcome,attempt_limit):
             nonlocal consecutive_card_errors
             if not (manual and (outcome.timeout_refusal or outcome.disconnect_refusal) and outcome.response is None
@@ -508,14 +506,26 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             if is_tls_eof and not (canary and original['mode']=='REFRESH' and backend
                                   and backend.probe(byurl[outcome.url],receipt)=='NOT_FOUND'):
                 return False
-            history=checkpoint.state['terminal'].get(outcome.url,{}).get('history',[])
-            previous_failures=sum(item.get('isolation',{}).get('category') in MANUAL_TRANSPORT_ERRORS
-                                  for item in history)
-            retry=not is_tls_eof and previous_failures+1<attempt_limit
-            checkpoint.record_terminal([receipt],defer_to_tail=retry)
-            consecutive_card_errors+=1
-            if consecutive_card_errors>=rate.consecutive_error_threshold and not fetcher.network_pause.is_set():
-                fetcher.stop('SOURCE_CARD_ERROR_THRESHOLD')
+            defer_card_error(checkpoint, receipt, attempt_limit)
+            if not manual_launch:
+                consecutive_card_errors+=1
+                if consecutive_card_errors>=rate.consecutive_error_threshold and not fetcher.network_pause.is_set():
+                    fetcher.stop('SOURCE_CARD_ERROR_THRESHOLD')
+            return True
+
+        def defer_http_error(checkpoint, outcome, attempt_limit):
+            if not manual_launch or outcome.error or fetcher.stop_reason:
+                return False
+            record = records.get(outcome.url)
+            if (outcome.response is None or not record
+                    or outcome.response.status_code not in TRANSIENT_CARD_HTTP_STATUSES
+                    or record['retry_after_seconds'] is not None):
+                return False
+            read_body(record)
+            receipt = {'url': outcome.url, 'state': 'QUARANTINED', 'origin': origin,
+                       'http_evidence': record, 'isolation': {'before_ingest': True,
+                       'category': MANUAL_HTTP_TRANSIENT, 'reason': f"HTTP_{record['http_status']}"}}
+            defer_card_error(checkpoint, receipt, attempt_limit)
             return True
 
         def wait_for_network():
@@ -644,6 +654,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                         break
                     nodes+=1
                     if outcomes and defer_transport_error(discovery,outcomes[0],rate.max_attempts):continue
+                    if outcomes and defer_http_error(discovery, outcomes[0], rate.max_attempts):continue
                     if not outcomes or outcomes[0].error or outcomes[0].response.status_code!=200:raise ValueError(fetcher.stop_reason or 'DISCOVERY_HTTP_FAILED')
                     network_backoff=0
                     rec=records[node];body=read_body(rec)
@@ -673,8 +684,12 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 candidates={p['url']:p for r in discovery.state['discovery_receipts'].values() for p in r.get('products',[])}
                 entries=[candidates[u] for u in sorted(candidates)[:limit]]
                 skipped_sections=discovery.skipped_pagination_sections
+                # Older transport-only manifests retain their original fields on
+                # resume. New HTTP deferrals prove the traversal was incomplete.
+                incomplete_http = any(item['receipt'].get('isolation', {}).get('category') == MANUAL_HTTP_TRANSIENT
+                                      for item in discovery.state['terminal'].values())
                 manifest={'format':'source-discovered-manifest/v1','supplier_code':code,'input_sha256':sha,
-                          'entries':entries,'traversal_finished':not (discovery.state['frontier'] or skipped_sections),
+                          'entries':entries,'traversal_finished':not (discovery.state['frontier'] or skipped_sections or incomplete_http),
                           'external_catalog_completeness':'NOT_PROVEN'}
                 if skipped_sections:manifest['skipped_pagination_sections']=skipped_sections
                 frozen_json(folder/'manifest.json',manifest)
@@ -771,11 +786,6 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 offline=[r for r in classified if r['state']=='HTTP_CAPTURED_NOT_COMMITTED']
             else:offline=[]
             seen={}
-            isolated_identity_reasons = frozenset()
-            if manual_launch and code == 'intervesp' and original['mode'] == 'REFRESH':
-                # These addresses lack proof of the original product. Each response
-                # is quarantined before ingestion and the remaining queue can run.
-                isolated_identity_reasons = INTERVESP_REFRESH_IDENTITY_ISSUES
             def process(entry,record=None,receipt=None):
                 nonlocal sql_seconds,parse_seconds,counts_known
                 url=entry['url'];cap=capture_from_record(record) if record else restore_capture(receipt['original_capture_metadata'])
@@ -846,13 +856,15 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 quarantine_counts[f"{value['isolation']['category']}:{quarantine_reason}"] += 1
                 LOGGER.debug('source_card_quarantined source=%s job=%s category=%s reason=%s',
                              code, job.id, value['isolation']['category'], quarantine_reason)
-                # A coherent page with a contradictory model is a semantic
-                # quarantine, not evidence that the parser/site structure broke.
-                # Keep the original consecutive threshold for parse/HTTP failures.
                 missing_card=manual and category=='http' and record['http_status'] in (404,410)
-                consecutive_card_errors=0 if missing_card or value['isolation']['category'] in ('identity','matching','page_role') else consecutive_card_errors+1
-                if consecutive_card_errors>=rate.consecutive_error_threshold or mass_identity_failure(
-                        cp.state['terminal'], gate_size, isolated_identity_reasons=isolated_identity_reasons):
+                semantic_card_issue = value['isolation']['category'] in ('identity','matching','page_role')
+                if manual_launch and (missing_card or semantic_card_issue or category is None):
+                    # A proven, isolated card failure cannot stop the manual queue.
+                    consecutive_card_errors = 0
+                    return
+                consecutive_card_errors=0 if missing_card or semantic_card_issue else consecutive_card_errors+1
+                if consecutive_card_errors>=rate.consecutive_error_threshold or (
+                        not manual_launch and mass_identity_failure(cp.state['terminal'], gate_size)):
                     fetcher.stop('SOURCE_CARD_ERROR_THRESHOLD')
             for item in offline:
                 if stopped():termination=str(stopped());break
@@ -890,6 +902,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     fetched_count+=sum(o.transport_started is not False for o in outcomes) if manual else len(urls)
                     for outcome in outcomes:
                         if defer_transport_error(cp,outcome,product_attempts):continue
+                        if defer_http_error(cp, outcome, product_attempts):continue
                         if manual and (outcome.error_diagnostics or {}).get('wire_outcome')=='REDIRECT_NOT_FOLLOWED':
                             receipt=manual_redirect_receipt(origin,outcome.url,job.id,error_files[outcome.url])
                             cp.record_terminal([receipt])
@@ -968,7 +981,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             manifest_path=folder/('manifest-partial-r'+str(discovery.state['revision'])+'.json')
             frozen_json(manifest_path,{'format':'source-discovered-manifest/v1','supplier_code':code,'input_sha256':sha,'entries':locals().get('entries',[]),'traversal_finished':False,'external_catalog_completeness':'NOT_PROVEN'})
         deferred_urls=[url for checkpoint in (cp,discovery) for url,item in checkpoint.state['terminal'].items()
-                       if item['receipt'].get('isolation',{}).get('category') in MANUAL_TRANSPORT_ERRORS]
+                       if item['receipt'].get('isolation',{}).get('category') in RETRYABLE_CARD_ERRORS]
         deferred=len(deferred_urls)
         quarantined=[x['receipt'] for x in cp.state['terminal'].values() if x['state']=='QUARANTINED']
         result={'status':'partial' if termination or errors or remaining or deferred or skipped_sections or (manual and quarantined) else 'succeeded','supplier_code':code,'collection_mode':mode,
@@ -983,6 +996,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             'external_catalog_completeness':'NOT_PROVEN','deactivation_allowed':False,
             'sql_committed':sum(x['state']=='COMMITTED' for x in cp.state['terminal'].values()),
             'deferred':deferred,'deferred_urls':deferred_urls,'network_pauses':network_pauses,
+            'deferred_cards':deferred_count(cp),'discovery_deferred':deferred_count(discovery),
             'network_retry_count':len(retry_network) if retry_network is not None else None,
             'sql_committed_this_job':len(committed),'rows':rows,'errors':len(errors)+len(quarantined),'error_details':errors,
             'quarantined':quarantined,

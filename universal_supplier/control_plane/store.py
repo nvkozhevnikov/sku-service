@@ -188,6 +188,22 @@ class PostgresControlPlaneStore:
             kinds = [row["value"] for row in cursor.fetchall()]
         return {"suppliers": suppliers, "brands": brands, "decisions": DECISIONS, "kinds": kinds}
 
+    def supplier_options(self) -> list[dict]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT id,code,name FROM suppliers ORDER BY name,id")
+            return list(cursor.fetchall())
+
+    def scheduler_suppliers(self) -> list[dict]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute("""SELECT s.id,s.code,s.name,s.base_url,s.rate_settings,s.crawl_settings,
+                       ss.enabled AS schedule_enabled,ss.cron_expression,ss.timezone
+                FROM suppliers s LEFT JOIN supplier_schedules ss ON ss.supplier_id=s.id
+                ORDER BY s.name,s.id""")
+            rows = list(cursor.fetchall())
+        for row in rows:
+            row["next_runs"] = next_occurrences(row["cron_expression"], row["timezone"], count=3) if row["schedule_enabled"] and row["cron_expression"] else []
+        return rows
+
     def products(self, filters: ProductFilters) -> dict:
         return self._products(filters)
 
@@ -196,23 +212,35 @@ class PostgresControlPlaneStore:
         if exact_external_id is not None:
             where += ' AND sp.external_id=%s AND '+('sp.external_id_is_stable' if stable_only else 'NOT sp.external_id_is_stable')
             params.append(exact_external_id)
-        joins = """FROM source_products sp JOIN suppliers s ON s.id=sp.supplier_id
-            LEFT JOIN product_identity_decisions pid ON pid.source_product_id=sp.id
-            LEFT JOIN LATERAL (SELECT availability_normalized,price,quantity,currency FROM offers
+        base = "FROM source_products sp JOIN suppliers s ON s.id=sp.supplier_id"
+        identity = "LEFT JOIN product_identity_decisions pid ON pid.source_product_id=sp.id"
+        offer = """LEFT JOIN LATERAL (SELECT availability_normalized,price,quantity,currency FROM offers
                 WHERE source_product_id=sp.id AND (active OR s.code IN ('intervesp','beka_mak','beka_mak_tr','kami'))
-                ORDER BY active DESC,id LIMIT 1) o ON true
-            LEFT JOIN LATERAL (SELECT price_state,price,currency,availability_normalized,observed_at,capture_id
+                ORDER BY active DESC,id LIMIT 1) o ON true"""
+        commercial = """LEFT JOIN LATERAL (SELECT price_state,price,currency,availability_normalized,observed_at
                 FROM offer_commercial_observations co WHERE co.source_product_id=sp.id
                   AND COALESCE(co.region_code,'')=COALESCE(sp.raw_data->>'_commercial_projection_region','')
-                ORDER BY co.observed_at DESC,co.id DESC LIMIT 1) commercial ON true
-            LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE media_type='image') AS image_count FROM product_media WHERE source_product_id=sp.id) media ON true
-            LEFT JOIN LATERAL (SELECT count(*) AS property_count FROM product_properties WHERE source_product_id=sp.id) prop ON true
-            LEFT JOIN LATERAL (SELECT string_agg(node.raw_name,' / ' ORDER BY node.position) AS category_path FROM product_category_paths path JOIN product_category_path_nodes node ON node.path_id=path.id WHERE path.source_product_id=sp.id AND path.is_current) cat ON true"""
+                ORDER BY co.observed_at DESC,co.id DESC LIMIT 1) commercial ON true"""
+        media = "LEFT JOIN LATERAL (SELECT count(*) AS image_count FROM product_media WHERE source_product_id=sp.id AND media_type='image') media ON true"
+        properties = "LEFT JOIN LATERAL (SELECT count(*) AS property_count FROM product_properties WHERE source_product_id=sp.id) prop ON true"
+        category = """LEFT JOIN LATERAL (
+                SELECT string_agg(node.raw_name,' / ' ORDER BY node.position) AS category_path
+                FROM product_category_paths path JOIN product_category_path_nodes node ON node.path_id=path.id
+                WHERE path.source_product_id=sp.id AND path.is_current) cat ON true"""
+        # WHERE contains only internal SQL fragments. Bind all filter values as parameters.
+        filter_joins = " ".join(fragment for alias, fragment in (
+            ("pid.", identity), ("o.", offer), ("media.", media), ("prop.", properties), ("cat.", category)
+        ) if alias in where)
+        ordering = "s.code,coalesce(sp.brand_raw,''),sp.name,sp.id"
         with self._connect() as connection, connection.cursor() as cursor:
             if exact_external_id is None:
-                cursor.execute(f"SELECT count(*) AS total {joins} WHERE {where}", params)
+                cursor.execute(f"SELECT count(*) AS total {base} {filter_joins} WHERE {where}", params)
                 total = cursor.fetchone()["total"]
-            cursor.execute(f"""SELECT sp.id,sp.external_id,sp.sku,sp.name,sp.brand_raw,sp.source_url,s.code AS supplier_code,s.name AS supplier_name,
+            cursor.execute(f"""WITH page AS MATERIALIZED (
+                SELECT sp.id {base} {filter_joins} WHERE {where}
+                ORDER BY {ordering} LIMIT %s OFFSET %s
+            )
+                SELECT sp.id,sp.external_id,sp.sku,sp.name,sp.brand_raw,sp.source_url,s.code AS supplier_code,s.name AS supplier_name,
                        pid.decision,pid.product_kind,pid.own_model,pid.reference_model,pid.best_sterbrust_id,
                        pid.decision_reason,coalesce(cat.category_path,'') AS category,
                        coalesce(commercial.availability_normalized,o.availability_normalized) AS availability_normalized,
@@ -221,8 +249,8 @@ class PostgresControlPlaneStore:
                        coalesce(commercial.currency,o.currency) AS currency,
                        commercial.price_state,commercial.observed_at AS commercial_observed_at,
                        o.quantity,coalesce(media.image_count,0) AS image_count
-                {joins} WHERE {where}
-                ORDER BY s.code,coalesce(sp.brand_raw,''),sp.name,sp.id LIMIT %s OFFSET %s""",
+                {base} JOIN page ON page.id=sp.id {identity} {offer} {commercial} {media} {category}
+                ORDER BY {ordering}""",
                 [*params, 2 if exact_external_id is not None else filters.page_size,
                  0 if exact_external_id is not None else (filters.page - 1) * filters.page_size])
             items = list(cursor.fetchall())
@@ -415,6 +443,47 @@ class PostgresControlPlaneStore:
                 WHERE j.crawl_run_id IS NULL ORDER BY j.id DESC LIMIT %s""",(limit,))
             rows.extend(cursor.fetchall())
             return sorted(rows,key=lambda r:str(r.get('started_at') or r.get('created_at') or ''),reverse=True)[:limit]
+
+    def filtered_runs(self, *, status, supplier, oldest, limit, offset) -> list[dict]:
+        # Sort narrow rows first. Read run metadata only for entries on the page.
+        direction = "ASC" if oldest else "DESC"
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(f"""WITH entries AS (
+                SELECT cr.id,cr.supplier_id,cr.started_at AS display_at,'run' AS entry_type,
+                    cr.status,cr.status='running' AND EXISTS (
+                        SELECT 1 FROM crawl_jobs j WHERE j.crawl_run_id=cr.id AND j.status='running'
+                          AND j.lease_expires_at<now() AND j.settings_snapshot ? 'manual_collection'
+                    ) AS manual_job_expired
+                FROM crawl_runs cr
+                UNION ALL
+                SELECT j.id,j.supplier_id,coalesce(j.started_at,j.created_at),'job',j.status,
+                    coalesce(j.status='running' AND j.lease_expires_at<now()
+                             AND j.settings_snapshot ? 'manual_collection',false)
+                FROM crawl_jobs j WHERE j.crawl_run_id IS NULL
+            ), page AS MATERIALIZED (
+                SELECT e.*,s.name AS supplier_name FROM entries e JOIN suppliers s ON s.id=e.supplier_id
+                WHERE (%s='' OR s.code=%s)
+                  AND (%s='' OR CASE WHEN e.manual_job_expired THEN 'lease_expired' ELSE e.status END=%s)
+                ORDER BY e.display_at {direction},e.entry_type,e.id {direction} LIMIT %s OFFSET %s
+            )
+            SELECT p.*,p.display_at AS started_at,cr.finished_at,cr.fetched_count,cr.metadata,
+                j.crawl_run_id,j.error_message
+            FROM page p
+            LEFT JOIN crawl_runs cr ON p.entry_type='run' AND cr.id=p.id
+            LEFT JOIN crawl_jobs j ON p.entry_type='job' AND j.id=p.id
+            ORDER BY p.display_at {direction},p.entry_type,p.id {direction}""",
+                           (supplier, supplier, status, status, limit, offset))
+            return list(cursor.fetchall())
+
+    def matching_runs(self, limit=30) -> list[dict]:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute("""SELECT r.id,r.status,r.started_at,s.code AS supplier_code,s.name AS supplier_name,
+                       jsonb_build_object('identity_post_processing',r.metadata->'identity_post_processing',
+                                          'source_runtime',jsonb_build_object('identity_post_processing',
+                                              r.metadata->'source_runtime'->'identity_post_processing')) AS metadata
+                FROM crawl_runs r JOIN suppliers s ON s.id=r.supplier_id
+                ORDER BY r.started_at DESC,r.id DESC LIMIT %s""", (limit,))
+            return list(cursor.fetchall())
 
     def run(self, run_id: int) -> dict | None:
         with self._connect() as connection, connection.cursor() as cursor:

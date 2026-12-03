@@ -20,11 +20,16 @@ def register(app, ctx) -> None:
     store = ctx.store
     templates = ctx.templates
 
+    def scheduler_sources():
+        if not getattr(type(store), "read_only", False) and callable(getattr(type(store), "scheduler_suppliers", None)):
+            return store.scheduler_suppliers()
+        return store.suppliers()
+
     @app.get("/scheduler", response_class=HTMLResponse)
     def scheduler_page(request: Request):
         guard(request)
         advanced = request.query_params.get("advanced") == "1"
-        suppliers = store.suppliers()
+        suppliers = scheduler_sources()
         for supplier in suppliers: supplier["schedule_controls"] = schedule_to_controls(supplier.get("cron_expression"))
         return templates.TemplateResponse(request, "scheduler.html", context(request, suppliers=suppliers, active="scheduler", advanced=advanced, saved=request.query_params.get("saved")))
 
@@ -55,7 +60,7 @@ def register(app, ctx) -> None:
                 "respect_retry_after":raw.get("respect_retry_after","true")=="true","consecutive_error_threshold":int(raw.get("consecutive_error_threshold","5")),
                 "cooldown_seconds":float(raw.get("cooldown_seconds","30")),"max_run_duration_seconds":float(raw.get("max_run_duration_seconds","7200"))}
             from ..source_jobs import SOURCES
-            source=next((r for r in store.suppliers() if r['id']==supplier_id),None)
+            source=next((r for r in scheduler_sources() if r['id']==supplier_id),None)
             if source and source['code'] in SOURCES:
                 if not raw.get('min_request_interval_seconds'):raise HTTPException(400,'Укажите интервал утверждённой host policy')
                 from ..host_fetch import compile_policy
@@ -64,7 +69,7 @@ def register(app, ctx) -> None:
                 except PermissionError as error:raise ValueError('Профиль host не утверждён: '+str(error))
             DomainRatePolicy.from_mapping(values)
         except (TypeError, ValueError) as error:
-            suppliers = store.suppliers()
+            suppliers = scheduler_sources()
             for supplier in suppliers: supplier["schedule_controls"] = schedule_to_controls(supplier.get("cron_expression"))
             return templates.TemplateResponse(request, "scheduler.html", context(request, suppliers=suppliers, active="scheduler", advanced=True, validation_error=f"Настройки не сохранены: {error}"), status_code=400)
         store.save_schedule(supplier_id, values); admin_store.audit(user.id, "SCHEDULE_CHANGED", "supplier_schedule", supplier_id, None, values)

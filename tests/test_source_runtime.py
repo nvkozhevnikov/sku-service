@@ -41,7 +41,8 @@ def isolation(monkeypatch,tmp_path):
 def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',backend=None,config=None,
           new_search=False,known_card=False,all_known=False,redirect_to_known=False,
           rate_options=None,respect_live_robots_pace=False,admin_pace_priority=False,
-          intervesp_categories=(),cnc1_pagination=False,intervesp_card_responses=None):
+          intervesp_categories=(),cnc1_pagination=False,intervesp_card_responses=None,
+          first_product_status=None):
     from xml.sax.saxutils import escape
     from universal_supplier.control_plane.manual_collection import MANUAL_EXECUTION
 
@@ -93,10 +94,15 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
         job=replace(job,settings_snapshot=snapshot)
         backend.matching=lambda ids:{'status':'succeeded','matching_applied':False}
     class Client:
+        failed_product = False
+
         def get_validated(self,target,*,validator,timeout_seconds):
             validator(target);self.before_request(target);calls.append((target,clock.monotonic(),timeout_seconds))
             if target.endswith('/robots.txt'):
                 return HttpResponse(target,200,'text/plain',robots if isinstance(robots,bytes) else robots.encode())
+            if target == url and first_product_status is not None and not Client.failed_product:
+                Client.failed_product = True
+                return HttpResponse(target,first_product_status,'text/plain',b'temporary upstream error')
             if target in card_responses:
                 return HttpResponse(target,200,'text/html; charset=utf-8',card_responses[target])
             if target in intervesp_categories:
@@ -153,6 +159,19 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
             MANUAL_EXECUTION.reset(manual_token)
             LEASED_HOST.reset(token)
     return run,job,backend,calls,url
+
+
+@pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster','cnc1_metalcraft','stanko_tech'))
+def test_manual_catalogue_products_retry_transient_http_with_actual_adapter(code):
+    run,_,backend,calls,url=setup(code,'DISCOVERY',new_search=True,
+                                 rate_options={'max_attempts':2},first_product_status=502)
+    result=run()
+    assert result['status']=='succeeded' and not result['termination_reason']
+    assert result['remaining']==result['deferred']==0 and result['sql_committed']==1
+    assert [target for target,_,_ in calls].count(url)==2
+    assert [capture.requested_url for capture in backend.writes]==[url]
+    assert result['request_issues'][0]['status']==502
+    assert not result['matching_applied'] and not result['deactivation_allowed']
 
 
 @pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster','cnc1_metalcraft','stanko_tech'))

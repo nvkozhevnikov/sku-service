@@ -6,7 +6,8 @@ from __future__ import annotations
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from universal_supplier.stage6e import safe_export_filename, xlsx_bytes
+from universal_supplier.stage6e import PostgresStage6EService, safe_export_filename, xlsx_bytes
+from ..collection_filters import select_suppliers
 from ..presentation import mark_quality_repeats
 from ..web import form_values, is_id, MUTATING_ROLES, require_trusted_origin
 
@@ -33,7 +34,7 @@ def register(app, ctx) -> None:
     @app.get("/rules", response_class=HTMLResponse)
     def rules(request: Request):
         guard(request); rows=stage6e_service.list_rules() if hasattr(stage6e_service,"list_rules") else stage6e_service.rules
-        return templates.TemplateResponse(request,"rules.html",context(request,rows=rows,suppliers=store.suppliers(),active="rules"))
+        return templates.TemplateResponse(request,"rules.html",context(request,rows=rows,suppliers=select_suppliers(store),active="rules"))
 
     @app.post("/rules")
     async def add_rule(request: Request):
@@ -58,8 +59,19 @@ def register(app, ctx) -> None:
         return RedirectResponse("/rules?saved=1",303)
 
     @app.get("/properties", response_class=HTMLResponse)
-    def properties(request: Request):
-        guard(request); return templates.TemplateResponse(request,"properties.html",context(request,data=stage6e_service.property_dashboard(),active="properties"))
+    def properties(request: Request, page: int = 1):
+        guard(request)
+        page = min(100_000, max(1, page))
+        page_size = 50
+        offset = (page - 1) * page_size
+        if isinstance(stage6e_service, PostgresStage6EService):
+            data = stage6e_service.property_dashboard(mapping_limit=page_size, mapping_offset=offset)
+        else:
+            data = stage6e_service.property_dashboard()
+            data = {**data, "mappings": data["mappings"][offset:offset + page_size]}
+        pages = max(1, (data["total"] + page_size - 1) // page_size)
+        return templates.TemplateResponse(request, "properties.html", context(
+            request, data=data, mapping_page=page, mapping_pages=pages, active="properties"))
 
     @app.post("/properties/mappings/{mapping_id}/confirm")
     async def confirm_property_mapping(request: Request,mapping_id:int):

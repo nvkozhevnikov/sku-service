@@ -48,7 +48,7 @@ def native_manual(*, fail_tail=False, end_window=False, block=False, robots_repl
                   card_count=3, initial_network_failures=0, duration=100, block_card=None,
                   stop_during_cooldown=False, redirect_target=None, redirect_card=1,
                   first_card_failures=1, missing_cards=0, pause_card=None,
-                  max_attempts=2):
+                  max_attempts=2, product_responses=None):
     code='partner_st'
     base='https://partner-st.ru'
     rate_values={'max_attempts':max_attempts,'max_concurrency':1,'jitter_max_seconds':0}
@@ -119,6 +119,10 @@ def native_manual(*, fail_tail=False, end_window=False, block=False, robots_repl
             if number==2 and second_error and calls.count(2)==1:
                 raise second_error('connection reset')
             if (number==2 and block) or number==block_card:return HttpResponse(url,429,'text/plain',b'busy')
+            if product_responses and number in product_responses:
+                sequence = product_responses[number]
+                if calls.count(number) <= len(sequence):
+                    return HttpResponse(url, *sequence[calls.count(number) - 1])
             return HttpResponse(url,200,'text/html; charset=utf-8',html(number).encode())
 
     def run(value):
@@ -188,6 +192,51 @@ def test_broken_issue_recorder_does_not_change_request_outcome(monkeypatch):
     run, job, backend, calls = native_manual(robots_replies=iter([503, 200]), first_card_failures=1)
     result = run(job)
     assert result['status'] == 'succeeded' and len(backend.writes) == 3
+
+
+@pytest.mark.parametrize('card_count', [24, 120])
+def test_full_manual_queue_drains_then_retries_only_addresses_with_proven_failures(card_count):
+    from copy import deepcopy
+    from universal_supplier.control_plane.source_resume import quarantine_evidence_present
+
+    missing = (404, 'text/plain', b'missing')
+    broken = (200, 'text/html; charset=utf-8', b'<h1>Unrecognised card</h1>')
+    busy = (502, 'text/plain', b'bad gateway')
+    responses = {card: [broken] for card in range(2, 9)}
+    responses.update({9: [missing], 10: [busy], 11: [busy, busy]})
+    run, job, backend, calls = native_manual(
+        card_count=card_count, duration=600, robots_replies=iter([200, 200]),
+        product_responses=responses, first_card_failures=2)
+    first = run(job)
+    assert first['termination_reason'] is None and first['remaining'] == 0
+    assert first['processed'] == card_count and first['sql_committed'] == card_count - 10
+    assert first['status'] == 'partial' and first['deferred'] == 2
+    assert calls == ['robots', *range(1, card_count + 1), 1, 10, 11]
+    assert {r['status'] for r in first['request_issues'] if 'status' in r} == {404, 502}
+    assert {r['isolation']['category'] for r in first['quarantined']} == {
+        'parse', 'http', 'manual_http_transient', 'manual_read_timeout'}
+    transient = next(r for r in first['quarantined'] if r['isolation']['category'] == 'manual_http_transient')
+    forged = deepcopy(transient)
+    forged['isolation']['reason'] = 'HTTP_503'
+    forged['http_evidence']['http_status'] = 503
+    assert not quarantine_evidence_present(forged, {'url': forged['url']})
+
+    snapshot = job.settings_snapshot
+    checkpoint = json.loads(Path(first['checkpoint']).read_bytes())
+    retry = sorted(entry['url'] for entry in snapshot['source_input']['entries']
+                   if entry['source_external_id'] in {'1', '11'})
+    child = replace(job, id=2, settings_snapshot={
+        **snapshot, 'manual_resume': {'previous_engine': snapshot['source_input']['engine_sha256'],
+                                     'checkpoint_sha256': checkpoint['checksum'],
+                                     'retry_network_urls': retry},
+        'crawl_settings': {**snapshot['crawl_settings'], 'collection_mode': 'RESUME',
+                           'resume_owner_job_id': 1, 'resume_input_sha256': first['input_sha256']}})
+    second = run(child)
+    assert second['termination_reason'] is None and second['remaining'] == second['deferred'] == 0
+    assert second['status'] == 'partial' and len(second['quarantined']) == 8
+    assert second['sql_committed_this_job'] == 2 and second['sql_committed'] == card_count - 8
+    assert calls[-3:] == ['robots', 1, 11]
+    assert len({item.requested_url for item in backend.writes}) == len(backend.writes) == card_count - 8
 
 
 @pytest.mark.parametrize('product_error',[lambda message:URLError(TimeoutError(10060,message)),ConnectionResetError])
@@ -273,7 +322,8 @@ def test_temporary_connection_setup_failure_retries_after_other_cards(error):
     assert result['status']=='succeeded' and len(backend.writes)==3
 
 
-def test_manual_catalog_node_recovers_in_same_job():
+@pytest.mark.parametrize('failure', ['timeout', 'temporary_http', 'permanent_http'])
+def test_manual_catalog_node_preserves_outcome(failure):
     from test_ivstankomaster import BASE, CODE, URL, card
     from universal_supplier.control_plane.source_discovery import root_urls
 
@@ -300,7 +350,9 @@ def test_manual_catalog_node_recovers_in_same_job():
             if url.endswith('/robots.txt'):
                 return HttpResponse(url,200,'text/plain',b'User-agent: *\nAllow: /\n')
             if url==seed:
-                if calls.count(seed)<=2:
+                if failure == 'permanent_http' or (failure == 'temporary_http' and calls.count(seed) <= 2):
+                    return HttpResponse(url,502,'text/plain',b'upstream temporarily unavailable')
+                if failure == 'timeout' and calls.count(seed)<=2:
                     raise TimeoutError('catalog temporarily unavailable')
                 body=f'<a href="{URL}">Станок</a>'
             else:
@@ -316,10 +368,26 @@ def test_manual_catalog_node_recovers_in_same_job():
         MANUAL_EXECUTION.reset(auth)
         LEASED_HOST.reset(lease)
 
-    assert calls==[BASE+'/robots.txt',seed,seed,seed,URL]
-    assert result['status']=='succeeded',result
-    assert result['network_pauses']==result['sql_committed']==len(backend.writes)==1
-    assert result['discovery_visited']==1 and not result['deferred']
+    assert calls[:4]==[BASE+'/robots.txt',seed,seed,seed]
+    if failure == 'permanent_http':
+        assert calls[4:]==[] and not backend.writes
+        assert result['status']=='partial' and not result['discovery_complete']
+        assert result['discovery_deferred']==1 and result['deferred_cards']==0
+        assert not json.loads(Path(result['manifest']).read_bytes())['traversal_finished']
+    else:
+        assert calls[4:]==[URL] and result['status']=='succeeded'
+        assert result['network_pauses']==int(failure=='timeout')
+        assert result['sql_committed']==len(backend.writes)==1
+        assert result['discovery_visited']==1 and not result['deferred']
+
+
+def test_explicit_retry_after_stops_without_requeue():
+    run, job, backend, calls = native_manual(
+        first_card_failures=0, product_responses={1: [(503, 'text/plain', b'busy', (), None, {'Retry-After': '120'})]})
+    result = run(job)
+    assert calls==[1] and not backend.writes
+    assert result['termination_reason']=='SOURCE_RETRY_AFTER_HTTP_503'
+    assert result['deferred']==0 and result['request_issues'][0]['retry_after']==120
 
 
 def test_timeout_then_reset_does_not_stop_remaining_cards():
@@ -765,7 +833,7 @@ def test_partial_collection_separates_network_and_matching_for_operator(tmp_path
          'isolation':{'category':'matching','reason':'SOURCE_UPDATE_SEMANTIC_CONFLICT:EXISTING_LINK_CONFLICT'}},
         {'url':'javascript:alert(1)','isolation':{'category':'http','reason':'HTTP_410'}},
     ]
-    progress={'total':9,'succeeded':6,'deferred':1,'durable_progress':True}
+    progress={'total':9,'processed':9,'succeeded':6,'deferred':1,'durable_progress':True}
     details={'id':105,'supplier_name':'КАМИ','status':'partial','supplier_id':5812,'manual_job_id':214,
              'metadata':{'progress':progress,'source_runtime':{'remaining':0,'quarantined':receipts}},
              'errors':[]}
@@ -774,7 +842,8 @@ def test_partial_collection_separates_network_and_matching_for_operator(tmp_path
         'run_id':105,'matching_conflicts':1,'other_card_issues':1,'quarantined':receipts},raising=False)
     page=c.get('/runs/105')
     assert page.status_code==200 and 'Очередь обработана' in page.text
-    assert 'Отложено из-за сети: 1' in page.text and 'Конфликты сопоставления: 1' in page.text
+    assert 'Проверено адресов: 9 из 9' in page.text and 'Сохранено 6 из 9' in page.text
+    assert 'Отложено до повтора: 1' in page.text and 'Конфликты сопоставления: 1' in page.text
     assert 'Прочие проблемы с карточками: 1' in page.text
     assert 'Прежняя связь сохранена' in page.text
     assert 'Карточка недоступна по сохранённому адресу' in page.text
@@ -835,7 +904,7 @@ def test_drained_manual_collection_offers_a_separate_retry_action(tmp_path,monke
         checks.append((sid,jid,approval.retry_network))
     monkeypatch.setattr(c.app.state.queue,'manual_resume_status',check,raising=False)
     page=c.get('/runs/105')
-    assert 'Повторить сетевые ошибки' in page.text and 'name="retry_network" value="yes"' in page.text
+    assert 'Повторить отложенные карточки' in page.text and 'name="retry_network" value="yes"' in page.text
     assert 'Продолжить сбор' not in page.text
     assert checks==[(5812,214,True)]
     requests=[]
@@ -851,7 +920,7 @@ def test_drained_manual_collection_offers_a_separate_retry_action(tmp_path,monke
     assert requests[0]['source_mode']=='RESUME' and requests[0]['resume_job_id']==214
     details['metadata']['source_runtime']['remaining']=3
     page=c.get('/runs/105')
-    assert 'Продолжить сбор' in page.text and 'Повторить сетевые ошибки' not in page.text
+    assert 'Продолжить сбор' in page.text and 'Повторить отложенные карточки' not in page.text
     assert checks[-1]==(5812,214,False)
     details['metadata']['source_runtime']['resume_uncertain']=True
     assert 'Продолжить сбор' in c.get('/runs/105').text

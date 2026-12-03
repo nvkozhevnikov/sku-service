@@ -33,16 +33,19 @@
     {% if current_user and current_user.role=='ADMIN' and collection_stop.code %}
       <details><summary>Код остановки</summary><p><code>{{collection_stop.code}}</code></p></details>
     {% endif %}
+  {% elif item.status=='partial' and rt.get('discovery_deferred') %}
+    <p><strong>Обход каталога неполный.</strong> Доступные страницы обработаны.</p>
   {% elif item.status=='partial' and rt.get('remaining')==0 and rt.get('discovery_remaining',0)==0 and not rt.get('skipped_pagination_sections') %}
-    <p>Очередь обработана. Ниже причины, по которым часть карточек не сохранилась.</p>
+    <p><strong>Очередь обработана.</strong> Ниже причины, по которым часть карточек не сохранилась.</p>
   {% endif %}
   {% if rt.get('remaining') %}<p>В очереди осталось карточек: {{rt.remaining}}</p>{% endif %}
   {% if rt.get('discovery_remaining') %}<p>Осталось проверить страниц каталога: {{rt.discovery_remaining}}</p>{% endif %}
+  {% if rt.get('discovery_deferred') %}<p>Страниц каталога с ошибкой: {{rt.discovery_deferred}}. После восстановления сайта повторите поиск новых товаров.</p>{% endif %}
   {% if rt.get('skipped_pagination_sections') %}
     <p>Разделов с пропущенными страницами: {{rt.skipped_pagination_sections|length}}. Полнота каталога не подтверждена.</p>
     <p><a href="#collection-journal">Посмотреть причину пропуска</a></p>
   {% endif %}
-  {% if rt.get('network_retry_count') %}<p>Повторный сбор сетевых ошибок. Карточек в этой попытке: {{rt.network_retry_count}}</p>{% endif %}
+  {% if rt.get('network_retry_count') %}<p>Повторный сбор отложенных карточек. Карточек в этой попытке: {{rt.network_retry_count}}</p>{% endif %}
   {% if rt.get('run_duration_budget_seconds') %}<p>Лимит этого продолжения: {{(rt.run_duration_budget_seconds // 3600)|int}} ч.</p>{% endif %}
   {% if manual_resume_available %}
     <form method="post" action="/suppliers/{{item.supplier_id}}/manual-start">
@@ -51,8 +54,8 @@
       <input type="hidden" name="resume_job_id" value="{{item.manual_job_id}}">
       {% if manual_resume_available=='retry_network' %}
       <input type="hidden" name="retry_network" value="yes">
-      <button>Повторить сетевые ошибки</button>
-      <p>Одна попытка для каждой карточки, которая не ответила. Уже сохранённые товары не запрашиваются.</p>
+      <button>Повторить отложенные карточки</button>
+      <p>По одной попытке для карточек с тайм-аутом, обрывом связи или временной ошибкой сайта. Уже сохранённые товары не запрашиваются.</p>
       {% else %}
       {% if manual_resume_time %}
       <label>Лимит времени, часов<input type="number" name="duration_hours" min="1" max="24" step="1"
