@@ -53,3 +53,50 @@ def test_run_page_messages():
         return collection_issue_message({'isolation': {'category': 'page_role', 'reason': reason}})
     assert 'несколько товаров' in message('NON_PRODUCT_CATEGORY_PAGE:USS_MULTI_PRODUCT_PAGE')
     assert 'раздел каталога' in message('NON_PRODUCT_CATEGORY_PAGE:USS_SECTION_INDEX')
+
+
+def column_table(*items):
+    head = '<tr class="dop"><td>&nbsp;</td><td>Номер арт.</td><td>Цена,<br>руб. с НДС</td><td>Наличие</td><td>&nbsp;</td></tr>'
+    rows = ''.join(
+        f'<tr><td>{name}</td><td>{art}</td><td><span class="itemprice">{price}</span></td>'
+        f'<td><a name="art{art.replace(" ", "")}"></a>на складе</td>'
+        f'<td><a class="bnt_to_cart" onclick="add_to_cart(\'43\',\'{i}\', \'x.jpg\')">В корзину</a></td></tr>'
+        for i, (name, art, price) in enumerate(items))
+    return f'<table class="data">{head}{rows}</table>'
+
+
+def gate(source, url):
+    from universal_supplier.ltt_uss_capture import _card_gate
+    status, diagnostics = _card_gate('uss_stanko', source, url)
+    return status.value, diagnostics
+
+
+def test_unpriced_index_and_catalog_pages_are_sections():
+    from universal_supplier.adapters.uss_stanko import uss_unpriced_page_role
+    page = '<html><body><h1 class="zagolovok_m">Вертикальные фрезерные обрабатывающие центры</h1><table class="ip"><tr><td><a href="/mach/vmc/a.htm">A</a></td></tr></table></body></html>'
+    assert gate(page, BASE + '/mach/cnc_frez/index.htm') == ('NON_PRODUCT_CATEGORY_PAGE', ('USS_SECTION_INDEX',))
+    assert uss_unpriced_page_role(page, BASE + '/mach/catalog.htm') == 'USS_SECTION_INDEX'
+    # A non-index address or any commercial trace keeps the parser error.
+    assert uss_unpriced_page_role(page, BASE + '/mach/cnc/a.htm') is None
+    assert uss_unpriced_page_role(page.replace('</body>', 'Цена по запросу</body>'), BASE + '/mach/cnc_frez/index.htm') is None
+    assert uss_unpriced_page_role(page.replace('</body>', '<a name="art1"></a></body>'), BASE + '/mach/cnc_frez/index.htm') is None
+
+
+def test_several_article_tables_are_a_listing():
+    page = ('<html><body><h1 class="zagolovok_air">Наборы пневмоинструмента Aircraft</h1>'
+            '<h2>Набор 1</h2>' + column_table(('Набор 1', '240 0001', '1 000'))
+            + '<h2>Набор 2</h2>' + column_table(('Набор 2', '240 0002', '2 000')) + '</body></html>')
+    assert gate(page, BASE + '/compressor/pneumo/nabor.htm') == ('NON_PRODUCT_CATEGORY_PAGE', ('USS_MULTI_PRODUCT_PAGE',))
+
+
+def test_one_table_selling_two_articles_is_multi_variant():
+    page = ('<html><body><h1 class="zagolovok_m">Cистема обработки ГеММа 3D</h1>'
+            + column_table(('Гемма 3D (фрезерная)', '400 0001', '46 800'), ('Гемма 3D (токарная)', '400 0002', '31 200'))
+            .replace('</table>', '<tr><td></td><td></td><td></td><td></td><td></td></tr></table>') + '</body></html>')
+    assert gate(page, BASE + '/mach/cnc/gemma.htm') == ('AMBIGUOUS', ('MULTI_VARIANT',))
+
+
+def test_single_unparsed_card_stays_a_parser_error():
+    page = ('<html><body><h1 class="zagolovok_air">Обдувочные пистолеты Aircraft</h1>'
+            + column_table(('Пистолет', '240 0001', '1 000')) + '</body></html>')
+    assert gate(page, BASE + '/compressor/pneumo/pistolet.htm') == ('AMBIGUOUS', ('uss_spec_table_missing',))

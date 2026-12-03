@@ -46,6 +46,38 @@ def uss_page_role(source: str, source_url: str | None) -> str | None:
     siblings = {urlparse(urljoin(source_url, href)).path for href in _LOCAL_PAGE_RE.findall(source)}
     siblings = {p for p in siblings if p.startswith(folder) and p != path and not p.endswith("/index.htm")}
     return "USS_SECTION_INDEX" if len(siblings) >= 2 else None
+
+
+_UNPRICED_INDEX_NAMES = ("index.htm", "catalog.htm")
+
+
+def uss_unpriced_page_role(source: str, source_url: str | None) -> str | None:
+    """Explain a page whose single price row was not found. Never makes a card.
+
+    Called only after the card parser failed, so the page is quarantined in
+    any case; the result names why. USS_SECTION_INDEX: an index or catalog
+    address without any price, article anchor or purchase control.
+    USS_MULTI_PRODUCT_PAGE: at least two own article rows in column tables.
+    MULTI_VARIANT: one table that sells two or more articles (a model matrix);
+    it is a real product family the parser does not split.
+    """
+    from .ltt_uss_html import soup
+    dom = soup(source)
+    anchors = dom.select('a[name^="art"]')
+    articles = {_norm(a.get("name", "")) for a in anchors}
+    controls = _purchase_controls(dom)
+    path = urlparse(source_url or "").path
+    if (not anchors and not controls and "itemprice" not in source and not re.search(r"Цена", source)
+            and (path.endswith("/") or path.rsplit("/", 1)[-1] in _UNPRICED_INDEX_NAMES)):
+        return "USS_SECTION_INDEX"
+    tables = [t for t in dom.find_all("table") if not t.find("table")]
+    rows = sum(len(items) for items in (_column_items(t) for t in tables) if items)
+    if rows >= 2 and len(articles) >= 2:
+        return "USS_MULTI_PRODUCT_PAGE"
+    if any(len({_norm(a.get("name", "")) for a in t.select('a[name^="art"]')}) >= 2
+           and len(_purchase_controls(t)) >= 2 for t in tables):
+        return "MULTI_VARIANT"
+    return None
 _H1_RE = re.compile(r"<h1\b[^>]*class=[\"'][^\"']*zagolovok[^\"']*[\"'][^>]*>(.*?)</h1\s*>", re.I | re.S)
 _H1_ANY_RE = re.compile(r"<h1\b[^>]*>(.*?)</h1\s*>", re.I | re.S)
 _CANONICAL_RE = re.compile(r"<link\s+rel=[\"']canonical[\"']\s+href=[\"']([^\"']+)[\"']", re.I)

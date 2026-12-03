@@ -263,6 +263,12 @@ def _card_gate(supplier: str, text: str, source_url: str | None = None) -> tuple
     if not product.name or not product.site_internal_id:
         return CaptureStatus.AMBIGUOUS, ('source_identity_unresolved',)
     if supplier == 'uss_stanko' and 'uss_price_row_not_found' in product.price.diagnostics:
+        from .adapters.uss_stanko import uss_unpriced_page_role
+        role = uss_unpriced_page_role(text, source_url)
+        if role == 'MULTI_VARIANT':
+            return CaptureStatus.AMBIGUOUS, ('MULTI_VARIANT',)
+        if role:
+            return CaptureStatus.NON_PRODUCT_CATEGORY_PAGE, (role,)
         return CaptureStatus.AMBIGUOUS, ('uss_spec_table_missing',)
     if product.price.state == PriceState.PARSE_ERROR:
         return CaptureStatus.PARSE_ERROR, ('price_parser_error',) + product.price.diagnostics
