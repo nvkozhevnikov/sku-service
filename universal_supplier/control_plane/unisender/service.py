@@ -46,10 +46,10 @@ class Service:
         self.clock = clock or (lambda: datetime.now(UTC))
 
     @classmethod
-    def from_env(cls, config):
+    def from_env(cls, config, **store_options):
         if config is None or os.environ.get("SKU_UNISENDER_ENABLED") != "YES":
             return None
-        return cls(Store(config), Secrets(os.environ.get("SKU_UNISENDER_KEY_FILE"),
+        return cls(Store(config, **store_options), Secrets(os.environ.get("SKU_UNISENDER_KEY_FILE"),
                                           os.environ.get("SKU_UNISENDER_KEY_VERSION", "1")),
                    writes_enabled=os.environ.get("SKU_UNISENDER_WRITE_ENABLED") == "YES")
 

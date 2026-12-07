@@ -14,8 +14,8 @@ OPEN = ("queued", "running", "reconcile", "review")
 
 
 class Store:
-    def __init__(self, config, *, connect=None):
-        self.connect = connect or partial(connect_postgres, config, autocommit=True, row_factory=dict_row)
+    def __init__(self, config, *, connect=None, connection_factory=connect_postgres):
+        self.connect = connect or partial(connection_factory, config, autocommit=True, row_factory=dict_row)
 
     @staticmethod
     def connection(db, *, lock=False):

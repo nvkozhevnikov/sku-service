@@ -56,3 +56,15 @@ CREATE TABLE unisender_events (
     run_id bigint REFERENCES unisender_runs(id),
     happened_at timestamptz NOT NULL DEFAULT now()
 );
+
+DO $grants$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rc_runtime') THEN
+        GRANT SELECT, UPDATE ON unisender_connection TO rc_runtime;
+        GRANT SELECT, INSERT, UPDATE ON unisender_runs, unisender_batches TO rc_runtime;
+        GRANT INSERT ON unisender_events TO rc_runtime;
+        GRANT USAGE ON SEQUENCE unisender_runs_id_seq, unisender_batches_id_seq,
+            unisender_events_id_seq TO rc_runtime;
+    END IF;
+END
+$grants$;

@@ -74,3 +74,15 @@ services:
       - ./runtime-secrets:/run/secrets:ro
       - ./deployment-contract.json:/run/config/deployment-contract.json:ro
       - ./runtime-data/reports:/app/reports
+  unisender-worker:
+    image: sterbrust-unified-release:local
+    network_mode: host
+    profiles: [unisender]
+    restart: "no"
+    env_file: .env.release
+    environment:
+      STERBRUST_RUNTIME_CREDENTIALS: /run/secrets/supplier.json
+    command: ["python", "-m", "universal_supplier.control_plane.unisender.worker"]
+    volumes:
+      - ./runtime-secrets:/run/secrets:ro
+      - ./deployment-contract.json:/run/config/deployment-contract.json:ro

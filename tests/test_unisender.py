@@ -360,3 +360,58 @@ def test_authenticated_browser_forms_and_server_progress(setup):
         response = client.get("/unisender")
         assert "Предпросмотр" in response.text and "К добавлению" in response.text
         assert "sample1@gmail.com" not in response.text
+
+
+@pytest.mark.parametrize("enabled", ["YES", "NO"])
+def test_release_panel_uses_guarded_database_for_unisender(monkeypatch, enabled):
+    from scripts import supplier_panel
+    from universal_supplier.control_plane import web
+
+    config = object()
+    guard = supplier_panel.guarded_connect
+    monkeypatch.setenv("SKU_UNISENDER_ENABLED", enabled)
+    for key in ("STERBRUST_ALLOW_SUPPLIER_HTTP", "STERBRUST_ALLOW_SOURCE_WRITES",
+                "STERBRUST_RC_MATCHING_APPLY_APPROVED", "SCHEDULER_ENABLED",
+                "STERBRUST_CABINET_LIVE11_WRITE_CONFIRM"):
+        monkeypatch.setenv(key, "NO")
+    monkeypatch.setattr(supplier_panel, "runtime_config", lambda: config)
+    monkeypatch.setattr(supplier_panel, "inspect", lambda _: {"blockers": []})
+    monkeypatch.setattr(web, "create_app", lambda **fields: fields)
+    service = supplier_panel.build_app()["unisender_service"]
+    if enabled == "YES":
+        assert service.store.connect.func is guard
+        assert service.store.connect.args == (config,)
+    else:
+        assert service is None
+
+
+def test_release_worker_is_opt_in_and_does_not_start_a_supplier_worker(monkeypatch):
+    from universal_supplier.control_plane.unisender import worker
+
+    calls = []
+    config = object()
+
+    class SingleTick:
+        def tick(self):
+            calls.append("unisender")
+
+    class FinishedTest(BaseException):
+        pass
+
+    def build_service(destination, *, connection_factory):
+        assert destination is config and connection_factory is worker.guarded_connect
+        return SingleTick()
+
+    def stop(_):
+        raise FinishedTest
+
+    monkeypatch.setattr(worker, "runtime_config", lambda: config)
+    monkeypatch.setattr(Service, "from_env", build_service)
+    monkeypatch.setattr(worker, "sleep", stop)
+    monkeypatch.setenv("SKU_UNISENDER_ENABLED", "NO")
+    worker.main()
+    assert not calls
+    monkeypatch.setenv("SKU_UNISENDER_ENABLED", "YES")
+    with pytest.raises(FinishedTest):
+        worker.main()
+    assert calls == ["unisender"]
