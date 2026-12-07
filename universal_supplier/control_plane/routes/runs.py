@@ -27,7 +27,11 @@ def register(app, ctx) -> None:
         guard(request)
         query = request.query_params
         legacy_status = query.get("job_status")
-        order = "newest" if query.get("order") == "newest" or legacy_status else "oldest"
+        requested_order = query.get("order")
+        saved_order = request.cookies.get("runs_order")
+        order = requested_order if requested_order in ("oldest", "newest") else (
+            saved_order if saved_order in ("oldest", "newest") else "oldest"
+        )
         status = query.get("status", "")
         status = status if status in COLLECTION_STATUSES else ""
         supplier = supplier_filter(query.get("supplier"))
@@ -39,6 +43,8 @@ def register(app, ctx) -> None:
         job_id = job_id if is_id(job_id) else None
         if legacy_status in ("queued", "running") and "status" not in query:
             rows = store.runs(job_status=legacy_status)
+            rows.sort(key=lambda row: date_key(row.get("started_at") or row.get("created_at")),
+                      reverse=order == "newest")
             status = legacy_status
             page = 1
             has_next = False
@@ -62,11 +68,15 @@ def register(app, ctx) -> None:
         def page_url(number):
             return "/runs?" + urlencode({**selection, "page": number})
 
-        return templates.TemplateResponse(request, "runs.html", context(
+        response = templates.TemplateResponse(request, "runs.html", context(
             request, runs=rows, active="runs", job_id=job_id, run_filters=selection,
             collection_statuses=COLLECTION_STATUSES, supplier_options=select_suppliers(store),
             page=page, previous_page=page_url(page - 1) if page > 1 else None,
             next_page=page_url(page + 1) if has_next else None))
+        if requested_order in ("oldest", "newest"):
+            response.set_cookie("runs_order", order, max_age=31536000, httponly=True,
+                                secure=request.url.scheme == "https", samesite="lax", path="/runs")
+        return response
 
     @app.get("/runs/{run_id}", response_class=HTMLResponse)
     def run_detail(request: Request, run_id: int, journal_page: int = 1):

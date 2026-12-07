@@ -67,6 +67,18 @@ def test_runs_keeps_filter_and_order_after_paging():
     assert 'id="job-51"' in client.get("/runs?status=lease_expired").text
 
 
+def test_runs_remembers_selected_order_across_navigation_and_refresh():
+    client = TestClient(create_app(store=PanelStore("fixture"), auth_required=False))
+    client.get("/runs?order=newest")
+    newest = client.get("/runs").text
+    assert newest.index('id="run-50"') < newest.index('id="run-49"')
+    oldest = client.get("/runs?order=oldest").text
+    assert oldest.index('id="run-0"') < oldest.index('id="run-48"')
+    for path in ("/runs", "/runs?status=partial", "/runs?order=invalid", "/runs?job_status=running"):
+        assert 'value="oldest" selected' in client.get(path).text
+    assert 'value="newest" selected' in client.get("/runs?order=newest").text
+
+
 def test_properties_paginates_the_page_and_retains_summary():
     mappings = [{"id": i, "source_name": f"Параметр {i:03d}", "status": "UNMAPPED"}
                 for i in range(51)]
