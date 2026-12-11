@@ -293,8 +293,9 @@ def create_app(*, store=None, queue=None, admin_store=None, stage6e_service=None
     def automatic_matching(request: Request):
         guard(request)
         import json
-        from universal_supplier.automatic_matching import runtime_matching_policy, POLICY_VERSION
-        policy = runtime_matching_policy(config or vars(store).get('config'))
+        from universal_supplier.automatic_matching import runtime_matching_policy, service_matching_approval, POLICY_VERSION
+        # Show the mode the launched workers get, not the web process's own reset value.
+        policy = runtime_matching_policy(config or vars(store).get('config'), approval=service_matching_approval())
         report = None
         report_path = os.environ.get('AUTOMATIC_MATCHING_REPORT')
         if report_path:

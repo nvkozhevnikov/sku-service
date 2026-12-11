@@ -255,3 +255,18 @@ def test_panel_survives_unreadable_runs(monkeypatch):
         def runs(self, limit=100, job_status=None): raise RuntimeError('db down')
     response = TestClient(create_app(store=Store('offline'), auth_required=False)).get('/automatic-matching')
     assert response.status_code == 200 and 'Не удалось прочитать запуски' in response.text
+
+
+@pytest.mark.parametrize('service,banner',[('YES',False),('NO',True)])
+def test_page_shows_service_approval_not_web_process_reset(monkeypatch,service,banner):
+    from universal_supplier.control_plane.web import create_app
+    from universal_supplier.control_plane.store import UnavailableControlPlaneStore
+    class Store(UnavailableControlPlaneStore):
+        def runs(self, limit=100, job_status=None): return []
+    monkeypatch.delenv('AUTOMATIC_MATCHING_REPORT', raising=False)
+    monkeypatch.setenv('STERBRUST_UNIFIED_RC','YES')
+    monkeypatch.setenv('STERBRUST_RC_MATCHING_APPLY_APPROVED','NO')  # supplier_panel.build_app reset
+    monkeypatch.setenv('STERBRUST_SERVICE_MATCHING_APPLY_APPROVED',service)
+    text = TestClient(create_app(store=Store('offline'), auth_required=False)).get('/automatic-matching').text
+    assert ('Временный режим разработки' in text) is banner
+    assert ('Результаты записываются в базу' in text) is not banner

@@ -31,6 +31,10 @@ def build_app(*, competitor_service=None, competitor_collection=None):
     if state['blockers']:raise PermissionError(';'.join(state['blockers']))
     # Web process does not own execution. Only an independently approved bounded
     # worker may enable transport, SQL ingestion and matching in its own process.
+    # Keep the deployment's matching approval for launched workers and the page,
+    # before the reset below. setdefault: a second build_app must not save the reset NO.
+    from universal_supplier.automatic_matching import SERVICE_APPROVAL_ENV, service_matching_approval
+    os.environ.setdefault(SERVICE_APPROVAL_ENV, service_matching_approval())
     for key in ('STERBRUST_ALLOW_SUPPLIER_HTTP','STERBRUST_ALLOW_SOURCE_WRITES','STERBRUST_RC_MATCHING_APPLY_APPROVED','SCHEDULER_ENABLED'):
         os.environ[key]='NO'
     os.environ.pop('STERBRUST_CABINET_LIVE11_WRITE_CONFIRM',None)

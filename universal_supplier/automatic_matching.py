@@ -179,12 +179,31 @@ def summarize(plans):
             "by_source": sources, "reasons": {k: dict(v) for k, v in reasons.items()}}
 
 
-def runtime_matching_policy(config=None):
+APPLY_APPROVAL_ENV = "STERBRUST_RC_MATCHING_APPLY_APPROVED"
+# The web process resets APPLY_APPROVAL_ENV to NO: it never runs matching itself.
+# It keeps the deployment's approval here, for the workers it launches and for the page.
+SERVICE_APPROVAL_ENV = "STERBRUST_SERVICE_MATCHING_APPLY_APPROVED"
+
+
+def service_matching_approval(environ=None):
+    """The deployment's matching-write approval: YES or NO.
+
+    In the web process this is the value saved before the reset; in any other
+    process it is APPLY_APPROVAL_ENV itself. Anything but an explicit YES is NO.
+    """
+    import os
+    environ = os.environ if environ is None else environ
+    value = environ.get(SERVICE_APPROVAL_ENV, environ.get(APPLY_APPROVAL_ENV))
+    return "YES" if value == "YES" else "NO"
+
+
+def runtime_matching_policy(config=None, approval=None):
     """RC initial writes require a separately approved operator launch, not a UI bypass."""
     import os
     pinned_rc = config is not None and config.host == TARGET_HOST and config.port == TARGET_PORT and config.dbname == UNIFIED_RC_DATABASE
     rc = pinned_rc or os.environ.get("STERBRUST_UNIFIED_RC") == "YES"
-    apply = not rc or os.environ.get("STERBRUST_RC_MATCHING_APPLY_APPROVED") == "YES"
+    approved = os.environ.get(APPLY_APPROVAL_ENV) if approval is None else approval
+    apply = not rc or approved == "YES"
     return {"policy_version": POLICY_VERSION, "automatic_matching": True,
             "mode": "SAFE_AUTOMATIC" if apply else "DRY_RUN_PENDING_INITIAL_APPROVAL",
             "apply_allowed": apply, "existing_ids_preserved": True,

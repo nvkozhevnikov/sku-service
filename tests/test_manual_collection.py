@@ -624,3 +624,31 @@ def test_manual_new_search_signs_source_specific_catalog_scope(code):
     value['discovery_known_urls'].append('https://invalid.test/item/')
     with pytest.raises(PermissionError):
         verify(snapshot,KEY)
+
+
+@pytest.mark.parametrize('service,own,expected',[
+    ('YES','NO','YES'),   # web process: approval saved before the reset to NO
+    ('NO','NO','NO'),
+    (None,'YES','YES'),   # no saved value: the process's own flag
+    (None,None,'NO'),
+    ('yes','NO','NO'),
+])
+def test_launched_worker_gets_service_matching_approval_not_web_reset(service,own,expected):
+    from universal_supplier.control_plane.manual_collection import worker_environment
+    environ={'OTHER':'1'}
+    if service is not None:environ['STERBRUST_SERVICE_MATCHING_APPLY_APPROVED']=service
+    if own is not None:environ['STERBRUST_RC_MATCHING_APPLY_APPROVED']=own
+    env=worker_environment(environ,key='k')
+    assert env['STERBRUST_RC_MATCHING_APPLY_APPROVED']==expected
+    assert env['SESSION_SIGNING_SECRET']=='k' and env['OTHER']=='1'
+    assert environ.get('STERBRUST_RC_MATCHING_APPLY_APPROVED')==own  # web process keeps its own NO
+
+
+def test_launch_passes_service_approval_to_worker(monkeypatch):
+    from universal_supplier.control_plane import manual_collection
+    calls=[]
+    monkeypatch.setattr(manual_collection.subprocess,'Popen',lambda *a,**kw:calls.append(kw))
+    monkeypatch.setenv('STERBRUST_SERVICE_MATCHING_APPLY_APPROVED','YES')
+    monkeypatch.setenv('STERBRUST_RC_MATCHING_APPLY_APPROVED','NO')
+    manual_collection.launch(7,key='k')
+    assert calls[0]['env']['STERBRUST_RC_MATCHING_APPLY_APPROVED']=='YES'

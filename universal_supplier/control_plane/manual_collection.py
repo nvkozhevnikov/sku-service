@@ -393,12 +393,24 @@ def verify(snapshot, key, *, now=None):
     return marker
 
 
+def worker_environment(environ, *, key=None):
+    """Environment of a launched manual worker.
+
+    The web process holds STERBRUST_RC_MATCHING_APPLY_APPROVED=NO for itself;
+    the worker gets the deployment's approval saved before that reset.
+    """
+    from universal_supplier.automatic_matching import APPLY_APPROVAL_ENV, service_matching_approval
+    env=dict(environ)
+    env[APPLY_APPROVAL_ENV]=service_matching_approval(environ)
+    if key is not None:env['SESSION_SIGNING_SECRET']=key
+    return env
+
+
 def launch(job_id, *, key=None):
     """No shell, secret arguments, background daemon or unrelated queue claims."""
     import sys
     require(type(job_id) is int and job_id>0,'Неверный номер задания')
-    env=dict(os.environ)
-    if key is not None:env['SESSION_SIGNING_SECRET']=key
+    env=worker_environment(os.environ,key=key)
     subprocess.Popen([sys.executable,'-B','-m','universal_supplier.control_plane.manual_worker','--job-id',str(job_id)],
         cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=None,  # stderr -> container log
         close_fds=True,env=env)
