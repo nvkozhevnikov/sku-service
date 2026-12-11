@@ -93,3 +93,21 @@ jobs:
         run: |
           python -m pytest -q -rs tests/test_kami_lifecycle_db.py tests/test_phase2_targeted_blockers_db.py tests/test_uss_family_db.py | tee pytest-db.txt
           if grep -qi "skipped" pytest-db.txt; then echo "::error::scratch-DB tests skipped"; exit 1; fi
+      - name: Verify Unisender against a separate scratch database
+        env:
+          SKU_UNISENDER_TEST_PG_PORT: "5432"
+          SKU_UNISENDER_TEST_PG_PASSWORD: ci-fixture-unisender-only
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          from psycopg import sql
+          from universal_supplier.postgres import PostgresConfig
+
+          with psycopg.connect(**PostgresConfig.from_env().kwargs(), autocommit=True) as connection:
+              password = sql.Literal(os.environ["SKU_UNISENDER_TEST_PG_PASSWORD"])
+              connection.execute(sql.SQL("CREATE ROLE unisender_qa LOGIN PASSWORD {}").format(password))
+              connection.execute("CREATE DATABASE sku_unisender_test OWNER unisender_qa")
+          PY
+          python -m pytest -q -rs tests/test_unisender.py

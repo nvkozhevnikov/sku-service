@@ -199,7 +199,8 @@ def filters_from_request(request: Request, *, forced_decision: str = "") -> Prod
 def create_app(*, store=None, queue=None, admin_store=None, stage6e_service=None,
                session_secret: str | None = None, auth_required: bool | None = None,
                commercial_qa_service=None, competitor_service=None, competitor_collection=None,
-               release_dispatch=None,cabinet_service=None,content_studio_options=None,manual_launcher=None) -> FastAPI:
+               release_dispatch=None,cabinet_service=None,content_studio_options=None,manual_launcher=None,
+               unisender_service=None) -> FastAPI:
     injected = store is not None; config = None
     if store is None:
         if os.environ.get("CONTROL_PLANE_DEMO_SNAPSHOT") == "YES":
@@ -207,6 +208,9 @@ def create_app(*, store=None, queue=None, admin_store=None, stage6e_service=None
         else:
             config = PostgresConfig.from_env(); store = PostgresControlPlaneStore(config); queue = queue or PostgresJobQueue(config)
     queue = queue or InMemoryJobQueue(); auth_required = (not injected) if auth_required is None else auth_required
+    if unisender_service is None and config is not None and os.environ.get("SKU_UNISENDER_ENABLED") == "YES":
+        from .unisender.service import Service
+        unisender_service = Service.from_env(config)
     if admin_store is None:
         admin_store = PostgresAdminStore(config or store.config) if auth_required and hasattr(store, "config") else InMemoryAdminStore()
     preview_password = os.environ.get("PREVIEW_ADMIN_PASSWORD")
@@ -280,6 +284,7 @@ def create_app(*, store=None, queue=None, admin_store=None, stage6e_service=None
             "commercial_qa_available": bool(getattr(commercial_qa_service, "enabled", False)),
             "final_rc_available": bool(os.environ.get("FINAL_RC_ARTIFACTS_DIR")),
             "monitoring_available": competitor_service is not None,
+            "unisender_available": unisender_service is not None,
             "cabinet_available":cabinet_service is not None,
             "release_replay_available": release_dispatch is not None,
             "control_plane_read_only": read_only_source,
@@ -479,6 +484,9 @@ def create_app(*, store=None, queue=None, admin_store=None, stage6e_service=None
     # products must run first: it publishes ctx.filtered_review_cases for exports.
     for group in (products, suppliers, commercial_qa, runs, scheduler, previews, settings, exports, parser_tools, users):
         group.register(app, ctx)
+    if unisender_service is not None:
+        from .routes import unisender
+        unisender.register(app, ctx, unisender_service)
 
     def final_release_store():
         from .final_release_store import FinalReleaseStore

@@ -41,8 +41,13 @@ def build_app(*, competitor_service=None, competitor_collection=None):
     from universal_supplier.control_plane.cabinet import CabinetService
     from universal_supplier.control_plane.commercial_qa import DisabledCommercialQaService
     store=PostgresControlPlaneStore(cfg,connection_factory=guarded_connect);commercial=DisabledCommercialQaService('Legacy55449 не используется writer55461')
+    unisender = None
+    if os.environ.get("SKU_UNISENDER_ENABLED") == "YES":
+        from universal_supplier.control_plane.unisender.service import Service
+        unisender = Service.from_env(cfg, connection_factory=guarded_connect)
     return create_app(store=store,admin_store=PostgresAdminStore(cfg,connection_factory=guarded_connect),queue=PostgresJobQueue(cfg,connection_factory=guarded_connect),
-        commercial_qa_service=commercial,cabinet_service=CabinetService(store,commercial),auth_required=True,competitor_service=competitor_service,competitor_collection=competitor_collection)
+        commercial_qa_service=commercial,cabinet_service=CabinetService(store,commercial),auth_required=True,
+        competitor_service=competitor_service,competitor_collection=competitor_collection,unisender_service=unisender)
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('action',choices=('inspect','serve'));p.add_argument('--allow-loopback-http',action='store_true')
