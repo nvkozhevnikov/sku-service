@@ -164,8 +164,20 @@ class Orchestrator:
             submitted += 1
         return submitted
 
-    def run_forever(self) -> None:
+    def run_forever(self, *, unisender=None) -> None:
+        if unisender is None:
+            self._poll()
+            return
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="unisender") as pool:
+            self._poll(unisender=unisender, pool=pool)
+
+    def _poll(self, *, unisender=None, pool=None) -> None:
+        unisender_task = None
         while True:
+            if pool is not None and (unisender_task is None or unisender_task.done()):
+                if unisender_task is not None and unisender_task.exception() is not None:
+                    LOGGER.error("Unisender state is unavailable; supplier jobs continue.")
+                unisender_task = pool.submit(unisender.tick)
             try:
                 self.tick()
             except Exception as error:
@@ -181,7 +193,12 @@ def main() -> None:
     maximum = int(os.environ.get("MAX_PARALLEL_SUPPLIER_JOBS", "2"))
     orchestrator = Orchestrator(config, max_parallel_supplier_jobs=maximum)
     orchestrator.heartbeat = HeartbeatRecorder(config, "orchestrator", orchestrator.poll_seconds)
-    orchestrator.run_forever()
+    unisender = None
+    if os.environ.get("SKU_UNISENDER_ENABLED") == "YES":
+        from .unisender.service import Service
+
+        unisender = Service.from_env(config)
+    orchestrator.run_forever(unisender=unisender)
 
 
 if __name__ == "__main__":

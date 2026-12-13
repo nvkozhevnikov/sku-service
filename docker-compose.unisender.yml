@@ -1,0 +1,18 @@
+# Optional overlay for docker-compose.server.yml. The base deployment stays disabled.
+x-unisender-environment: &unisender
+  SKU_UNISENDER_ENABLED: "YES"
+  SKU_UNISENDER_WRITE_ENABLED: ${SKU_UNISENDER_WRITE_ENABLED:-NO}
+  SKU_UNISENDER_KEY_FILE: /run/secrets/sku_unisender_master
+  SKU_UNISENDER_KEY_VERSION: ${SKU_UNISENDER_KEY_VERSION:-1}
+
+services:
+  web:
+    environment: *unisender
+    secrets: [sku_unisender_master]
+  worker:
+    environment: *unisender
+    secrets: [sku_unisender_master]
+
+secrets:
+  sku_unisender_master:
+    file: ${SKU_UNISENDER_MASTER_FILE:?set the external key file}

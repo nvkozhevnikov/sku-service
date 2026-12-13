@@ -13,6 +13,9 @@
   {% endif %}
   {{area(section, 'studio', 'Контент-студия', '/content-studio/', 'studio')}}
   {{area(section, 'team', 'Настройки и доступ', '/settings', 'settings')}}
+  {% if unisender_available and current_user.role=='ADMIN' %}
+    {{area(section, 'unisender', 'Unisender', '/unisender', 'workspace')}}
+  {% endif %}
 {% endmacro %}
 
 {% macro section_link(active, key, label, url, symbol='') %}

@@ -1,0 +1,99 @@
+{% extends 'base.html' %}
+{% macro form_fields(action) %}<input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="action" value="{{action}}">{% endmacro %}
+{% set states = {'queued':'В очереди','running':'Выполняется','reconcile':'Запрошена сверка','review':'Требуется сверка','complete':'Завершено','stopped':'Остановлено'} %}
+{% set labels = {'candidate_requires_fresh_contact_check':'К добавлению','already_segmented':'Уже распределён',
+  'review_both_targets':'В обоих списках','review_existing_other_target':'В другом сегменте',
+  'review_duplicate_identity':'Дублирующийся контакт','review_invalid_email':'Некорректный адрес',
+  'review_subscription_time':'Нет надёжной даты подписки','hold_status_or_opt_out':'Пропущено по статусу',
+  'unsubscribed':'Отписка или исключение','blocked':'Заблокирован','disabled':'Отключён',
+  'not_confirmed':'Подписка не подтверждена','unavailable':'Адрес недоступен'} %}
+{% block content %}
+<div class="pagehead"><div><h2>Unisender</h2><p>Распределение контактов из основной базы</p></div></div>
+{% if error %}<div class="notice" role="alert">{{error}}</div>{% endif %}
+{% if view %}
+{% set connection = view.connection %}
+<section class="panel">
+  <h3>Подключение Unisender</h3>
+  <p>{{'Подключено' if connection.enabled else 'Отключено'}}{% if connection.checked_at %}
+     · {{'Связь подтверждена' if connection.check_ok else 'Проверка не пройдена'}} {{connection.checked_at|msk}}{% endif %}</p>
+  {% if not view.active and request.url.scheme == 'https' %}
+  <details{% if not connection.enabled %} open{% endif %}>
+    <summary>{{'Заменить ключ' if connection.enabled else 'Подключить'}}</summary>
+    <form method="post" action="/unisender" autocomplete="off">
+      {{form_fields('connect')}}<input type="hidden" name="revision" value="{{connection.revision}}">
+      <label>Ключ API <input type="password" name="api_key" autocomplete="new-password" maxlength="512" required></label>
+      <button>Проверить и сохранить</button>
+    </form>
+  </details>
+  {% elif request.url.scheme != 'https' %}
+  <p class="form-hint">Для подключения или замены ключа откройте панель по HTTPS.</p>
+  {% endif %}
+  {% if connection.enabled %}
+  <div class="actions">
+    <form method="post" action="/unisender">{{form_fields('check')}}<input type="hidden" name="revision" value="{{connection.revision}}"><button class="secondary">Проверить соединение</button></form>
+    {% if not view.active %}<form method="post" action="/unisender">{{form_fields('disconnect')}}<input type="hidden" name="revision" value="{{connection.revision}}"><button class="secondary">Отключить</button></form>{% endif %}
+  </div>
+  {% endif %}
+</section>
+<section class="panel">
+  <h3>Распределение контактов</h3>
+  {% if connection.checkpoint %}<p>Последнее подтверждённое окно до {{connection.checkpoint|msk}}</p>{% endif %}
+  {% if view.active %}
+  <p role="status">Запуск №{{view.active.id}} · {{states[view.active.state]}}</p>
+  {% if view.active.reason %}<p>{{view.active.reason}}</p>{% endif %}
+  {% if view.pending %}<p>Пакет списка №{{view.pending.target}} · контактов {{view.pending.contact_count}}.</p>{% endif %}
+  {% if view.active.state == 'review' and view.pending and not view.pending.contradiction %}
+  <form method="post" action="/unisender">{{form_fields('reconcile')}}<input type="hidden" name="run_id" value="{{view.active.id}}"><button>Сверить пакет через API</button></form>
+  {% endif %}
+  <a href="/unisender">Обновить состояние</a>
+  {% elif connection.enabled %}
+  <form method="post" action="/unisender">{{form_fields('preview')}}<button class="secondary">Получить предпросмотр</button></form>
+  {% endif %}
+  {% if view.preview %}
+  {% set report = view.preview.summary %}
+  <h4>Предпросмотр №{{view.preview.id}}{% if not view.preview.unused %} · использован{% endif %}</h4>
+  <p>Снимок {{report.snapshot_at}}. Подписки с {{report.window[0]}} до {{report.window[1]}} (верхняя граница исключена).</p>
+  <dl>
+    <dt>Подписки в окне</dt><dd>{{report.in_window}}</dd>
+    <dt>Физические лица · №911</dt><dd>{{report.proposed_by_target['911']}}</dd>
+    <dt>Юридические лица · №912</dt><dd>{{report.proposed_by_target['912']}}</dd>
+    <dt>Уже распределены</dt><dd>{{report.outcomes.get('already_segmented',0)}}</dd>
+    <dt>Пересечения двух списков</dt><dd>{{report.target_overlap_all_dates}}</dd>
+    {% if report.late_candidates %}<dt>Запоздавшие кандидаты</dt><dd>{{report.late_candidates}}</dd>{% endif %}
+  </dl>
+  <details><summary>Причины пропусков и примеры</summary>
+    <ul>{% for reason, count in report.outcomes.items() if reason.startswith('review_') %}<li>{{labels[reason]}} · {{count}}</li>{% endfor %}
+    {% for reason, count in report.skip_reasons.items() %}<li>{{labels[reason]}} · {{count}}</li>{% endfor %}</ul>
+    <div class="tablewrap"><table><thead><tr><th>Адрес</th><th>Домен</th><th>Подписка</th><th>Список</th><th>Решение</th></tr></thead>
+    <tbody>{% for row in report.examples %}<tr><td>{{row.email}}</td><td>{{row.domain}}</td><td>{{row.subscribed or '—'}}</td><td>{{row.target or '—'}}</td><td>{{labels[row.reason]}}</td></tr>{% endfor %}</tbody></table></div>
+  </details>
+  {% if writes_enabled and not view.active and connection.enabled and view.preview.unused and report.proposed_by_target.values()|sum %}
+  <form method="post" action="/unisender">
+    {{form_fields('apply')}}<input type="hidden" name="preview_id" value="{{view.preview.id}}">
+    <p>Проверьте триггерные, массовые и прежние цепочки, включая условия сегментов.
+    <a href="https://app.unisender.com/ru/v5/omnichannel-automation" target="_blank" rel="noopener noreferrer">Триггерные</a> ·
+    <a href="https://app.unisender.com/ru/v5/omnichannel-automation/campaigns" target="_blank" rel="noopener noreferrer">Массовые</a> ·
+    <a href="https://app.unisender.com/ru/v5/spa/automation/tab/all" target="_blank" rel="noopener noreferrer">Прежние цепочки</a></p>
+    <label class="collection-check"><input type="checkbox" name="approve" value="yes" required>
+    Проверил цепочки. Добавление не запустит рассылку. Разрешаю один проход до 45 минут, сопутствующую привязку телефона к тому же списку и обновление служебных IP-полей запроса.</label>
+    <button>Подтвердить цепочки и запустить</button>
+  </form>
+  {% endif %}
+  {% endif %}
+  {% if not writes_enabled %}<p class="form-hint">Запись в Unisender выключена в настройках сервера.</p>{% endif %}
+</section>
+<section class="panel">
+  <h3>История</h3>
+  {% if view.history %}
+  <div class="tablewrap"><table><thead><tr><th>Запуск</th><th>Начало</th><th>Состояние</th><th>Результат</th></tr></thead>
+  <tbody>{% for run in view.history %}
+  <tr><td>№{{run.id}} · {{'Предпросмотр' if run.kind=='preview' else 'Распределение'}}</td><td>{{run.requested_at|msk}}</td>
+      <td>{{states[run.state]}}</td><td>
+      {% if run.kind=='apply' %}Подтверждено {{run.confirmed}}{% if run.summary.proposed_by_target is defined %} · осталось {{run.summary.proposed_by_target.values()|sum}}{% endif %}
+      {% if run.phoned or run.ip_changes %}<div>Телефонных привязок {{run.phoned}}, обновлений IP-полей {{run.ip_changes}}</div>{% endif %}{% endif %}
+      {% if run.reason %}<div>{{run.reason}}</div>{% endif %}</td></tr>
+  {% endfor %}</tbody></table></div>
+  {% else %}<p>Запусков пока нет.</p>{% endif %}
+</section>
+{% endif %}
+{% endblock %}
