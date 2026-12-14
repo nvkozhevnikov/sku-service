@@ -22,12 +22,17 @@ PERMISSIONS = {
     "content.ai.use": "Контент-студия: явная генерация ИИ",
     "content.vk.publish": "Контент-студия: подготовка и подтверждение ВК",
     "content.site.export": "Контент-студия: HTML для сайта",
+    "prices.read": "Прайсы поставщиков: просмотр и скачивание файлов",
+    "prices.process": "Прайсы поставщиков: получение, загрузка и обработка",
+    "prices.manage": "Прайсы поставщиков: настройки профиля и расписания",
 }
 SECTION_EXPORT_PERMISSIONS = {
     "review": "matching.read", "suppliers": "catalog.read", "runs": "catalog.read",
     "quality": "catalog.read", "properties": "catalog.read",
 }
-LEGACY_READ = frozenset(k for k in PERMISSIONS if k.endswith(".read") and not k.startswith('content.'))
+# Explicit-only sections: never granted implicitly to users without a permission list.
+EXPLICIT_ONLY_PREFIXES = ('content.', 'prices.')
+LEGACY_READ = frozenset(k for k in PERMISSIONS if k.endswith(".read") and not k.startswith(EXPLICIT_ONLY_PREFIXES))
 
 
 def allowed(user, permission):
@@ -50,6 +55,10 @@ def request_permission(path, method):
         return "accounts.admin"
     if path.startswith("/applications"):
         return "applications.read"
+    if path == "/prices" or path.startswith("/prices/"):
+        if not write:
+            return "prices.read"
+        return "prices.manage" if path.endswith("/settings") else "prices.process"
     if path.startswith(("/competitor-monitoring", "/news", "/api/competitor-monitoring", "/cabinet/competitor-runs")):
         return "competitor.collect" if write else "competitor.read"
     # Section exports carry the permission of the section they export, not xml.read.

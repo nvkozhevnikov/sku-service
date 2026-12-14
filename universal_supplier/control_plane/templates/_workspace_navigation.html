@@ -27,6 +27,12 @@
   {{section_link(active, 'suppliers', 'Источники', '/suppliers', 'suppliers')}}
   {{section_link(active, 'runs', 'Сбор и запуски', '/runs', 'runs')}}
 </div>
+{% if price_lists_available %}
+<div class="workspace-collection-nav">
+  <p class="nav-caption">Обработка прайсов</p>
+  {{section_link(active, 'prices', 'Прайсы поставщиков', '/prices')}}
+</div>
+{% endif %}
 <details class="workspace-nav-group"{% if active in ['products','review','automatic_matching','xml_export','preview'] %} open{% endif %}>
   <summary>Каталог и связи</summary>
   {{section_link(active, 'products', 'Товары и предложения', '/products')}}

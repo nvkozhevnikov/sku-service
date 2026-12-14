@@ -1,0 +1,18 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="pagehead"><div><span class="eyebrow">ОБРАБОТКА ПРАЙСОВ</span><h2>Прайсы поставщиков</h2>
+<p>SKU получает прайс, считает рубли по курсу ЦБ, соединяет с сайтом по артикулу и готовит файлы. На сайт SKU ничего не пишет: импорт делает оператор.</p></div></div>
+<div class="cards">
+{% for c in cards %}
+<article class="panel">
+  <h3><a href="/prices/{{c.row.code}}">{{c.profile.title}}</a></h3>
+  <p>Поставщик: {{c.row.supplier_code}} · источник: {{'Google-таблица' if c.row.source_kind=='google_sheets' else 'ручная загрузка'}}</p>
+  {% if c.latest %}<p>Последний запуск №{{c.latest.id}}: <strong>{{c.latest.status}}</strong> · {{c.latest.started_at|msk}}</p>{% else %}<p>Запусков ещё не было.</p>{% endif %}
+  {% if c.last_ready %}<p>Последний готовый файл: запуск №{{c.last_ready.id}}, {{'%.0f'|format(c.age_hours)}} ч назад{% if c.stale %} — <strong>устарел</strong>{% endif %}</p>{% endif %}
+  <p><a class="button" href="/prices/{{c.row.code}}">Открыть</a></p>
+</article>
+{% else %}
+<p class="notice warning">Профилей нет: поставщик «kami» не найден в SKU.</p>
+{% endfor %}
+</div>
+{% endblock %}
