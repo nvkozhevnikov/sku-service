@@ -9,7 +9,7 @@
   <p>Поставщик: {{c.row.supplier_code}} · источник: {{'Google-таблица' if c.row.source_kind=='google_sheets' else 'ручная загрузка'}}</p>
   {% if c.latest %}<p>Последний запуск №{{c.latest.id}}: <strong>{{c.latest.status}}</strong> · {{c.latest.started_at|msk}}</p>{% else %}<p>Запусков ещё не было.</p>{% endif %}
   {% if c.last_ready %}<p>Последний готовый файл: запуск №{{c.last_ready.id}}, {{'%.0f'|format(c.age_hours)}} ч назад{% if c.stale %} — <strong>устарел</strong>{% endif %}</p>{% endif %}
-  <p><a class="button" href="/prices/{{c.row.code}}">Открыть</a></p>
+  <p><a class="button" href="/prices/{{c.row.code}}">Открыть</a>{% if c.sheet_url %} <a class="button secondary" href="{{c.sheet_url}}" target="_blank" rel="noopener noreferrer">Открыть таблицу в Google</a>{% endif %}</p>
 </article>
 {% else %}
 <p class="notice warning">Профилей нет: поставщик «kami» не найден в SKU.</p>

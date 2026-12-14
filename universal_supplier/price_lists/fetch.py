@@ -1,6 +1,7 @@
 """Bounded HTTP fetchers with host allowlists (Google export, CBR)."""
 from __future__ import annotations
 
+import re
 from urllib.parse import urljoin, urlsplit
 
 GOOGLE_EXPORT = "https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx"
@@ -16,9 +17,15 @@ class FetchError(RuntimeError):
 
 
 def google_export_url(sheet_id: str) -> str:
-    if not sheet_id or not all(ch.isalnum() or ch in "-_" for ch in sheet_id):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sheet_id or ""):
         raise FetchError("GOOGLE_SHEET_ID_INVALID")
     return GOOGLE_EXPORT.format(sheet_id=sheet_id)
+
+
+def google_sheet_url(sheet_id: str) -> str:
+    """Human link to the sheet (opens in the browser; SKU never edits it)."""
+    google_export_url(sheet_id)  # same ID validation
+    return f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
 
 
 def _google_host_ok(url: str) -> bool:

@@ -223,6 +223,18 @@ def test_webhook_must_be_sterbrust_rest(url):
         validate_webhook(url)
 
 
+def test_sheet_link_is_built_only_from_a_valid_id(tmp_path):
+    from universal_supplier.price_lists.fetch import google_sheet_url
+    assert google_sheet_url("abc_-1") == "https://docs.google.com/spreadsheets/d/abc_-1/edit"
+    with pytest.raises(FetchError):
+        google_sheet_url('x"><script>')
+    with pytest.raises(FetchError):
+        google_sheet_url("таблица")
+    service, store, _ = make_service(tmp_path)
+    store.profiles_by_code["kami-main"]["source_ref"] = 'bad"id'
+    assert service.overview("kami-main")["sheet_url"] is None
+
+
 def test_google_hosts_are_allowlisted():
     assert google_export_url("abc_-1").startswith("https://docs.google.com/spreadsheets/d/abc_-1/export")
     assert _google_host_ok("https://doc-00-1c-sheets.googleusercontent.com/export/x")
@@ -283,6 +295,9 @@ def test_web_fetch_preview_download_and_upload(tmp_path, monkeypatch):
     client, service, store = web_client(tmp_path, monkeypatch)
     page = client.get("/prices/kami-main")
     assert page.status_code == 200 and "Получить из Google и обработать" in page.text
+    sheet = "https://docs.google.com/spreadsheets/d/1mLI95MnHcELpaMSpQrHPehj6yYikb8jbJy6WeK5boOo/edit"
+    assert f'href="{sheet}" target="_blank" rel="noopener noreferrer">Открыть таблицу в Google' in page.text
+    assert sheet in client.get("/prices").text
     assert "Прайсы поставщиков" in client.get("/prices").text
     response = client.post("/prices/kami-main/fetch", data={"csrf_token": csrf(page)}, follow_redirects=False)
     assert response.status_code == 303
