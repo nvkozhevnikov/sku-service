@@ -1,0 +1,74 @@
+{% extends 'base.html' %}
+{% block content %}
+{% set p = o.profile %}{% set last = o.last_ready %}{% set latest = o.latest %}
+<p><a href="/prices">← Прайсы поставщиков</a></p>
+<div class="pagehead"><div><span class="eyebrow">ПРАЙС ПОСТАВЩИКА</span><h2>{{p.title}}</h2>
+<p>Версия профиля {{o.row.config_sha256[:12]}} · листы: {{p.sheets|join(', ')}} · валюта прайса {{p.price_currency}} → RUB по курсу ЦБ, округление {{p.rounding_step}} ₽</p></div>
+<span class="badge {{'ok' if last and not o.stale}}">{% if last %}Готовый файл: {{'%.0f'|format(o.age_hours)}} ч назад{% else %}Готового файла нет{% endif %}</span></div>
+
+{% if notice=='busy' %}<p class="notice warning">Профиль занят: идёт другой запуск. Подождите и обновите страницу.</p>{% endif %}
+{% if notice=='saved' %}<p class="notice">Настройки сохранены новой версией профиля.</p>{% endif %}
+{% if o.stale %}<p class="notice warning">Последнему готовому файлу больше {{p.max_success_age_hours}} ч. Проверьте утреннюю подготовку.</p>{% endif %}
+{% if not p.kda_profiles_confirmed %}<p class="notice warning">Постоянные профили KDA не подтверждены. Файл для KDA выдаётся с пометкой PROVERKA_ — сверьте колонки перед импортом.</p>{% endif %}
+
+<section class="panel">
+<h3>Последний готовый файл</h3>
+{% if last %}
+<p>Запуск <a href="/prices/{{o.row.code}}/runs/{{last.id}}">№{{last.id}}</a> · {{last.finished_at|msk}}
+{% if last.fx %} · курс {{last.fx.currency}} {{last.fx.value}} за {{last.fx.nominal}} (установлен {{last.fx.rate_date}}){% endif %}</p>
+{% set st = last.summary.statuses or {} %}
+<p>Обновить цену: <strong>{{st.UPDATE or 0}}</strong> (товары {{st.kda_products or 0}}, ТП {{st.kda_offers or 0}}) · без изменений {{st.NO_CHANGE or 0}} · нет цены {{st.NO_PRICE or 0}} · новые {{st.NEW_CANDIDATE or 0}} · проверить {{(st.PRICE_ONLY or 0) + (st.PARENT_WITH_OFFERS or 0)}} · конфликты {{st.CONFLICT or 0}} · нет в прайсе {{st.NOT_IN_PRICE or 0}}</p>
+<p class="actions"><a class="button" href="/prices/{{o.row.code}}/runs/{{last.id}}/files/kda">Скачать файл для KDA</a>
+<a class="button secondary" href="/prices/{{o.row.code}}/runs/{{last.id}}/files/summary">Скачать сводку</a></p>
+{% else %}<p>Пока нет. Получите прайс или загрузите файл.</p>{% endif %}
+</section>
+
+{% if can_process %}
+<section class="panel">
+<h3>Действия</h3>
+{% if o.row.source_kind=='google_sheets' %}
+<form method="post" action="/prices/{{o.row.code}}/fetch"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<button>Получить из Google и обработать</button></form>
+{% endif %}
+<form method="post" action="/prices/{{o.row.code}}/upload" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<label>Загрузить файл XLSX (до 20 МБ) <input type="file" name="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required></label>
+<button class="secondary">Загрузить и обработать</button></form>
+<p>Обработка занимает до минуты: SKU скачивает курс ЦБ и читает сайт.</p>
+</section>
+{% endif %}
+
+<section class="panel">
+<h3>История запусков</h3>
+<div class="tablewrap"><table><thead><tr><th>№</th><th>Начат (МСК)</th><th>Как запущен</th><th>Статус</th><th>Курс</th><th>Файл KDA: товары / ТП</th><th>Причина</th></tr></thead><tbody>
+{% for r in o.runs %}<tr>
+<td><a href="/prices/{{o.row.code}}/runs/{{r.id}}">{{r.id}}</a></td><td>{{r.started_at|msk}}</td><td>{{trigger_labels.get(r.trigger, r.trigger)}}</td>
+<td>{{status_labels.get(r.status, r.status)}}</td><td>{% if r.fx %}{{r.fx.value}} ({{r.fx.rate_date}}){% else %}—{% endif %}</td>
+<td>{% if r.status=='READY' %}{{(r.summary.statuses or {}).kda_products or 0}} / {{(r.summary.statuses or {}).kda_offers or 0}}{% else %}—{% endif %}</td>
+<td>{% if r.error_code %}{{r.error_code}}{% elif r.blockers %}{{r.blockers[0][0]}}{% endif %}</td></tr>
+{% else %}<tr><td colspan="7">Запусков ещё не было.</td></tr>{% endfor %}
+</tbody></table></div>
+</section>
+
+<details{% if notice=='saved' %} open{% endif %}><summary>Настройки профиля</summary>
+<article class="panel">
+<p>Каждое сохранение создаёт новую версию профиля. Запуски ссылаются на версию, по которой были сделаны.</p>
+{% if can_manage %}
+<form method="post" action="/prices/{{o.row.code}}/settings"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<label><input type="checkbox" name="schedule_enabled"{% if p.schedule_enabled %} checked{% endif %}> Утренняя подготовка</label>
+<label>Время (МСК) <input name="schedule_time" value="{{p.schedule_time}}" pattern="[0-2][0-9]:[0-5][0-9]" required></label>
+<label>Порог изменения цены для файла KDA (доля) <input name="min_change_ratio" value="{{p.min_change_ratio}}"></label>
+<label>Скачок цены, раз <input name="jump_ratio" value="{{p.jump_ratio}}"></label>
+<label>Расхождение с ценой на сайте поставщика (доля) <input name="supplier_site_mismatch_ratio" value="{{p.supplier_site_mismatch_ratio}}"></label>
+<label>Шаг округления, ₽ <input name="rounding_step" value="{{p.rounding_step}}"></label>
+<label><input type="checkbox" name="kda_profiles_confirmed"{% if p.kda_profiles_confirmed %} checked{% endif %}> Постоянные профили KDA созданы</label>
+<label>Профиль KDA «товары» № <input name="kda_product_profile_id" value="{{p.kda_product_profile_id or ''}}" inputmode="numeric"></label>
+<label>Профиль KDA «ТП» № <input name="kda_offer_profile_id" value="{{p.kda_offer_profile_id or ''}}" inputmode="numeric"></label>
+<label>Причина изменения <input name="reason" required></label>
+<button>Сохранить новую версию</button>
+</form>
+{% else %}
+<p>Расписание: {{'включено, ' ~ p.schedule_time ~ ' МСК' if p.schedule_enabled else 'выключено'}} · порог изменения {{p.min_change_ratio}} · скачок ×{{p.jump_ratio}} · профили KDA: {{'подтверждены' if p.kda_profiles_confirmed else 'не подтверждены'}}</p>
+{% endif %}
+</article>
+</details>
+{% endblock %}

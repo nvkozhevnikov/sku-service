@@ -1,0 +1,58 @@
+{% extends 'base.html' %}
+{% block content %}
+{% set st = run.summary.statuses or {} %}
+<p><a href="/prices/{{o.row.code}}">← {{o.profile.title}}</a></p>
+<div class="pagehead"><div><span class="eyebrow">ЗАПУСК №{{run.id}}</span><h2>{{status_labels.get(run.status, run.status)}}</h2>
+<p>{{trigger_labels.get(run.trigger, run.trigger)}} · начат {{run.started_at|msk}}{% if run.finished_at %} · завершён {{run.finished_at|msk}}{% endif %}{% if run.parent_run_id %} · повтор запуска №{{run.parent_run_id}}{% endif %}</p></div>
+<span class="badge {{'ok' if run.status=='READY'}}">{{run.status}}</span></div>
+
+{% if run.status=='RUNNING' %}<p class="notice">Запуск выполняется. Обновите страницу через минуту.</p>{% endif %}
+{% if run.error_code %}<p class="notice error">Ошибка: {{run.error_code}}{% if run.error_detail %} — {{run.error_detail}}{% endif %}. Предыдущий готовый файл остаётся доступен.</p>{% endif %}
+{% for b in run.blockers %}<p class="notice error">Блокировка {{b[0]}}: {{b[1]}}</p>{% endfor %}
+{% for w in run.warnings %}<p class="notice warning">{{w[0]}}: {{w[1]}}</p>{% endfor %}
+
+<section class="panel">
+<h3>Итог</h3>
+<p>Источник: {{run.source_name or '—'}}{% if run.source_sha256 %} · SHA-256 {{run.source_sha256[:12]}}{% endif %}</p>
+{% if run.fx %}<p>Курс ЦБ: {{run.fx.currency}} {{run.fx.value}} за {{run.fx.nominal}}, установлен {{run.fx.rate_date}}, запрошен на {{run.fx.requested_for}}</p>{% endif %}
+{% if run.summary.sheets %}
+<div class="tablewrap"><table><thead><tr><th>Лист</th><th>Товарных строк</th><th>Скрытых</th><th>Групп</th><th>Ошибок</th><th>Колонки</th></tr></thead><tbody>
+{% for name, c in run.summary.sheets.items() %}<tr><td>{{name}}</td><td>{{c.products}}</td><td>{{c.hidden_products}}</td><td>{{c.group_rows}}</td><td>{{c.errors}}</td>
+<td>{% for f, col in (run.summary.columns.get(name) or {}).items() %}{{f}}={{col}} {% endfor %}</td></tr>{% endfor %}
+</tbody></table></div>
+<p>Обновить цену: <strong>{{st.UPDATE or 0}}</strong> (товары {{st.kda_products or 0}}, ТП {{st.kda_offers or 0}}) · без изменений {{st.NO_CHANGE or 0}} · нет цены {{st.NO_PRICE or 0}} · новые {{st.NEW_CANDIDATE or 0}} · проверить {{(st.PRICE_ONLY or 0) + (st.PARENT_WITH_OFFERS or 0)}} · конфликты {{st.CONFLICT or 0}} · нет в прайсе {{st.NOT_IN_PRICE or 0}} · ошибок в прайсе {{run.summary.row_errors or 0}}</p>
+<p>Сверено с ценой на сайте поставщика: {{st.supplier_compared or 0}}, расходится: {{st.supplier_mismatched or 0}}. Товаров сайта прочитано: {{run.summary.site_items or 0}}.</p>
+{% endif %}
+<p class="actions">
+{% if 'kda' in files %}<a class="button" href="/prices/{{o.row.code}}/runs/{{run.id}}/files/kda">Скачать файл для KDA</a>{% endif %}
+{% if 'summary' in files %}<a class="button secondary" href="/prices/{{o.row.code}}/runs/{{run.id}}/files/summary">Скачать сводку</a>{% endif %}
+{% if 'source' in files %}<a class="button secondary" href="/prices/{{o.row.code}}/runs/{{run.id}}/files/source">Исходный прайс</a>{% endif %}
+</p>
+{% if can_process and 'source' in files and run.status!='RUNNING' %}
+<form method="post" action="/prices/{{o.row.code}}/runs/{{run.id}}/reprocess"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<button class="secondary">Обработать заново (тот же курс)</button></form>
+<form method="post" action="/prices/{{o.row.code}}/runs/{{run.id}}/reprocess"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="new_rate" value="1">
+<button class="secondary">Обработать с курсом на сегодня</button></form>
+{% endif %}
+</section>
+
+{% if run.summary.sheets %}
+<section class="panel">
+<h3>Предпросмотр строк</h3>
+<p class="actions">{% for key, label in [('UPDATE','Обновить цену'),('ON_REQUEST','По запросу при цене на сайте'),('NO_CHANGE','Без изменений'),('NEW_CANDIDATE','Новые'),('PRICE_ONLY','Только в прайсе'),('PARENT_WITH_OFFERS','Товар с ТП'),('CONFLICT','Конфликты'),('NOT_IN_PRICE','Нет в прайсе')] %}
+<a class="button {{'' if selected==key else 'secondary'}}" href="?status={{key}}">{{label}}</a>{% endfor %}</p>
+<p>Показано {{rows|length}} из {{rows_total}}. Полный список — в сводке.</p>
+<div class="tablewrap"><table><thead><tr><th>Артикул</th><th>Цель</th><th>Места в прайсе</th><th>РРЦ в прайсе</th><th>Цена к записи, ₽</th><th>Цена на сайте, ₽</th><th>Изменение</th><th>Резерв / Кимры</th><th>Причина</th><th>Предупреждения</th></tr></thead><tbody>
+{% for r in rows %}<tr><td>{{r.article}}</td>
+<td>{% if r.target_kind %}{{'ТП' if r.target_kind=='offer' else 'товар'}} {{r.target_id}}{% if r.parent_id %} (родитель {{r.parent_id}}){% endif %}{% else %}—{% endif %}</td>
+<td>{{r.source_places}}</td><td>{{r.price_source if r.price_source is not none else '—'}}</td>
+<td>{{r.price_rub if r.price_rub is not none else '—'}}</td><td>{{r.site_price if r.site_price is not none else '—'}}</td>
+<td>{% if r.change_ratio is not none %}{{'%.2f'|format(r.change_ratio|float * 100)}}%{% else %}—{% endif %}</td>
+<td>{{r.reserve if r.reserve is not none else '—'}} / {{r.kimry if r.kimry is not none else '—'}}</td>
+<td>{% for c in r.reasons %}{{reason_labels.get(c, c)}}{% if not loop.last %}; {% endif %}{% endfor %}</td>
+<td>{% for c in r.warnings %}{{warning_labels.get(c, c)}}{% if not loop.last %}; {% endif %}{% endfor %}</td></tr>
+{% else %}<tr><td colspan="10">Нет строк с таким статусом.</td></tr>{% endfor %}
+</tbody></table></div>
+</section>
+{% endif %}
+{% endblock %}
