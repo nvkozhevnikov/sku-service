@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Callable
 
-from .fetch import FetchError
+from .fetch import FetchError, google_sheet_url
 from .fx import CbrRateProvider, FxError, FxRate, MOSCOW, moscow_today
 from .merge import MergeResult, merge
 from .output import build_kda, build_summary, kda_content_digest
@@ -225,8 +225,14 @@ class PriceListService:
         if last_ready and last_ready.get("finished_at"):
             age_hours = (self.now() - last_ready["finished_at"]).total_seconds() / 3600
         stale = age_hours is not None and age_hours > profile.max_success_age_hours
+        sheet_url = None
+        if row["source_kind"] == "google_sheets":
+            try:
+                sheet_url = google_sheet_url(row["source_ref"])
+            except FetchError:
+                sheet_url = None
         return {"row": row, "profile": profile, "runs": runs, "last_ready": last_ready, "age_hours": age_hours,
-                "stale": stale, "latest": runs[0] if runs else None}
+                "stale": stale, "latest": runs[0] if runs else None, "sheet_url": sheet_url}
 
 
 def run_label(status: str) -> str:

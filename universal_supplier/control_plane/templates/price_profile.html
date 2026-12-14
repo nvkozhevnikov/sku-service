@@ -3,6 +3,7 @@
 {% set p = o.profile %}{% set last = o.last_ready %}{% set latest = o.latest %}
 <p><a href="/prices">← Прайсы поставщиков</a></p>
 <div class="pagehead"><div><span class="eyebrow">ПРАЙС ПОСТАВЩИКА</span><h2>{{p.title}}</h2>
+{% if o.sheet_url %}<p><a class="button secondary" href="{{o.sheet_url}}" target="_blank" rel="noopener noreferrer">Открыть таблицу в Google</a></p>{% endif %}
 <p>Версия профиля {{o.row.config_sha256[:12]}} · листы: {{p.sheets|join(', ')}} · валюта прайса {{p.price_currency}} → RUB по курсу ЦБ, округление {{p.rounding_step}} ₽</p></div>
 <span class="badge {{'ok' if last and not o.stale}}">{% if last %}Готовый файл: {{'%.0f'|format(o.age_hours)}} ч назад{% else %}Готового файла нет{% endif %}</span></div>
 
