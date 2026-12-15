@@ -46,13 +46,31 @@ def bitrix_answers(products=None, offers=None, prices=None):
     ]
     calls = []
 
+    def page(method, payload):
+        start = int(payload.get("start", 0))
+        rows = products if method == "catalog.product.list" else offers
+        key = "products" if method == "catalog.product.list" else "offers"
+        chunk = rows[start:start + 50]
+        answer = {"result": {key: chunk}, "total": len(rows)}
+        if start + 50 < len(rows):
+            answer["next"] = start + 50
+        return answer
+
     def transport(url, payload):
         calls.append((url, payload))
-        method = url.rsplit("/", 1)[1].removesuffix(".json")
-        if method == "catalog.product.list":
-            return {"result": {"products": products}}
-        if method == "catalog.product.offer.list":
-            return {"result": {"offers": offers}}
+        assert url.endswith("/") and ".json" not in url
+        method = url.rstrip("/").rsplit("/", 1)[1]
+        if method in ("catalog.product.list", "catalog.product.offer.list"):
+            return page(method, payload)
+        if method == "batch":
+            from urllib.parse import parse_qs
+            body = {"result": {}, "result_error": [], "result_total": {}, "result_next": {}}
+            for name, command in payload["cmd"].items():
+                sub, query = command.split("?", 1)
+                answer = page(sub, {"start": parse_qs(query)["start"][0]})
+                body["result"][name] = answer["result"]
+                body["result_total"][name] = answer["total"]
+            return {"result": body}
         if method == "catalog.productPropertyEnum.list":
             return {"result": {"productPropertyEnums": [{"id": 3435, "value": "В наличии"}]}}
         if method == "catalog.price.list":
@@ -196,9 +214,18 @@ def test_site_reader_parses_products_offers_prices_and_enums():
     assert items[("product", 10)].has_offers and items[("offer", 11)].parent_id == 10
     assert items[("offer", 11)].xml_id == "X-11" and items[("product", 40)].article == "ДП 999999"
     assert snapshot_from_json(snapshot_to_json(snapshot.items)) == snapshot.items
-    methods = [url.rsplit("/", 1)[1] for url, _ in calls]
-    assert set(methods) <= {"catalog.product.list.json", "catalog.product.offer.list.json", "catalog.price.list.json",
-                            "catalog.productPropertyEnum.list.json"}
+    methods = [url.rstrip("/").rsplit("/", 1)[1] for url, _ in calls]
+    assert set(methods) <= {"catalog.product.list", "catalog.product.offer.list", "catalog.price.list",
+                            "catalog.productPropertyEnum.list"}
+    assert all(url.endswith("/") for url, _ in calls)
+
+
+def test_form_pairs_use_php_style_keys():
+    from universal_supplier.price_lists.site_reader import form_pairs
+    assert form_pairs({"select": ["id", "iblockId"], "filter": {"iblockId": 48, "productId": [1, 2], "!property2367": False},
+                       "start": 0}) == [
+        ("select[]", "id"), ("select[]", "iblockId"), ("filter[iblockId]", "48"), ("filter[productId][]", "1"),
+        ("filter[productId][]", "2"), ("filter[!property2367]", ""), ("start", "0")]
 
 
 def test_site_reader_pages_and_errors():
@@ -214,6 +241,32 @@ def test_site_reader_pages_and_errors():
     two_prices = bitrix_answers(prices=[{"productId": 1, "price": "1", "currency": "RUB"}, {"productId": 1, "price": "2", "currency": "RUB"}])[0]
     with pytest.raises(SiteReadError, match="SITE_PRICE_NOT_UNIQUE"):
         BitrixSiteReader(WEBHOOK, two_prices, KAMI_PROFILE, min_interval=0).read()
+
+
+def test_site_reader_scans_whole_catalog_through_batch_and_keeps_supplier_rows():
+    filler = [{"id": 1000 + i, "iblockId": 48, "name": f"Чужой {i}", "active": "Y", "type": 1, "property2367": None}
+              for i in range(2600)]
+    kami = {"id": 9999, "iblockId": 48, "name": "КАМИ в хвосте", "active": "Y", "type": 1, "property2367": {"value": "МК 1"}}
+    transport, calls = bitrix_answers(products=filler + [kami], offers=[{"id": 11, "iblockId": 80, "parentId": {"value": "9999"},
+                                                                        "property2368": None}], prices=[])
+    snapshot = BitrixSiteReader(WEBHOOK, transport, KAMI_PROFILE, min_interval=0).read()
+    assert [(i.kind, i.id) for i in snapshot.items] == [("product", 9999)]
+    assert snapshot.items[0].has_offers  # a parent of an offer without a KAMI article is still a parent
+    assert snapshot.raw_counts["catalog_products"] == 2601
+    batches = [p for url, p in calls if url.endswith("/batch/")]
+    assert len(batches) == 2 and len(batches[0]["cmd"]) == 50
+    assert all(c.startswith("catalog.product.list?") for b in batches for c in b["cmd"].values())
+
+
+def test_site_reader_refuses_shifted_scan_and_foreign_batch_commands():
+    transport, _ = bitrix_answers(products=[{"id": 5, "iblockId": 48, "property2367": None}] * 60)
+    with pytest.raises(SiteReadError, match="SITE_SNAPSHOT_INCOMPLETE"):
+        BitrixSiteReader(WEBHOOK, transport, KAMI_PROFILE, min_interval=0).read()
+    reader = BitrixSiteReader(WEBHOOK, transport, KAMI_PROFILE, min_interval=0)
+    with pytest.raises(SiteReadError, match="SITE_METHOD_NOT_ALLOWED"):
+        reader._call("batch", {"cmd": {"c0": "catalog.product.add?fields[name]=x"}})
+    with pytest.raises(SiteReadError, match="SITE_METHOD_NOT_ALLOWED"):
+        reader._call("batch", {"cmd": {}})
 
 
 @pytest.mark.parametrize("url", ["http://sterbrust.com/rest/1/t/", "https://evil.com/rest/1/t/",
