@@ -29,9 +29,12 @@ def pg_store():
                               VALUES(%s,%s,true,'Станок у КАМИ','https://kami-stanki.ru/catalog/x/',
                                      '{"visible_supplier_codes":["МК 437505"]}'::jsonb,now(),now(),now()) RETURNING id""",
                            (supplier, "pl-" + token)).fetchone()[0]
-        c.execute("""INSERT INTO offers(supplier_id,source_product_id,price,price_type,currency,availability_normalized,
-                         first_seen_at,last_seen_at,last_success_at)
-                     VALUES(%s,%s,1600000,'retail','RUB','in_stock',now(),now(),now())""", (supplier, source))
+        # Contract mode stores offers with active=false; an older crawl's price must not count.
+        c.execute("""INSERT INTO offers(supplier_id,source_product_id,offer_kind,price,price_type,currency,
+                         availability_normalized,first_seen_at,last_seen_at,last_success_at,active)
+                     VALUES(%s,%s,'default',1600000,'retail','RUB','in_stock',now(),now(),now(),false),
+                           (%s,%s,'variant',1500000,'retail','RUB','in_stock',now()-interval '9 days',
+                            now()-interval '9 days',now()-interval '9 days',false)""", (supplier, source, supplier, source))
     yield PostgresPriceListStore(config), config, source
 
 
