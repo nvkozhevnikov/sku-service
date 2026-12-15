@@ -374,8 +374,13 @@ class PostgresPriceListStore:
             q.execute("""
                 SELECT sp.id, sp.name, COALESCE(sp.canonical_url, sp.source_url) AS url, sp.sku,
                        sp.raw_data->'visible_supplier_codes' AS codes,
+                       -- offers.active is always false in contract mode (rc_catalog_refresh), so the current
+                       -- supplier-site price is the RUB price of the card's latest crawl, at most 30 days old.
                        ARRAY(SELECT DISTINCT o.price FROM offers o
-                              WHERE o.source_product_id=sp.id AND o.active AND o.currency='RUB' AND o.price > 0) AS prices,
+                              WHERE o.source_product_id=sp.id AND o.currency='RUB' AND o.price > 0
+                                AND o.last_seen_at > now() - interval '30 days'
+                                AND o.last_seen_at = (SELECT max(o2.last_seen_at) FROM offers o2
+                                                      WHERE o2.source_product_id=sp.id)) AS prices,
                        ARRAY(SELECT sb.sterbrust_product_id FROM sterbrust_products sb
                               WHERE sp.catalog_product_id IS NOT NULL AND sb.catalog_product_id=sp.catalog_product_id) AS site_ids
                 FROM source_products sp JOIN suppliers s ON s.id=sp.supplier_id
