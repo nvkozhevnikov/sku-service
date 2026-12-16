@@ -100,3 +100,49 @@ def test_single_unparsed_card_stays_a_parser_error():
     page = ('<html><body><h1 class="zagolovok_air">Обдувочные пистолеты Aircraft</h1>'
             + column_table(('Пистолет', '240 0001', '1 000')) + '</body></html>')
     assert gate(page, BASE + '/compressor/pneumo/pistolet.htm') == ('AMBIGUOUS', ('uss_spec_table_missing',))
+
+
+def _page(h1, body, cls='zagolovok_opt'):
+    return f'<html><body><div id="div_body"><h1 class="{cls}">{h1}</h1>{body}</div></body></html>'
+
+
+def test_reference_articles_are_named_not_errors():
+    from universal_supplier.adapters.uss_stanko import uss_unpriced_page_role
+    for h1, url in (('Нормы точности фрезерных станков: BF16 Vario', '/mach/frez/pruf_bf16.htm'),
+                    ('Рекомендуемые режимы резания ленточных пил.', '/mach/sagen/rr.htm'),
+                    ('Характеристики и возможности токарных станков', '/mach/lathes/tokar_xar.htm')):
+        source = _page(h1, '<table><tr><td>Радиальное биение</td><td>0,015 мм</td></tr></table>')
+        assert gate(source, BASE + url) == ('NON_PRODUCT_CATEGORY_PAGE', ('USS_REFERENCE_PAGE',))
+    # An unpriced page with another heading keeps the parser error.
+    other = _page('Токарный станок Optimum', '<table><tr><td>Модель</td><td>A1</td></tr></table>')
+    assert uss_unpriced_page_role(other, BASE + '/mach/lathes/a1.htm') is None
+
+
+def test_list_of_machines_without_offers_is_a_category_listing():
+    links = ''.join(f'<tr><td><a href="m{i}.htm">M{i}</a></td><td>{100 + i} 460 руб</td></tr>' for i in range(4))
+    source = _page('Настольные станки', f'<table>{links}</table>')
+    assert gate(source, BASE + '/mach/frez/nastolnie.htm') == ('NON_PRODUCT_CATEGORY_PAGE', ('USS_CATEGORY_LISTING',))
+    # Too few prices or links: not enough evidence.
+    few = _page('Станки', '<table><tr><td><a href="a.htm">A</a></td><td>100 460 руб</td></tr></table>')
+    assert gate(few, BASE + '/mach/frez/few.htm')[0] == 'AMBIGUOUS'
+    # Any article anchor or "Цена" label means a sales page, never a listing.
+    assert gate(source.replace('</div>', 'Цена по запросу</div>'), BASE + '/mach/frez/nastolnie.htm')[0] == 'AMBIGUOUS'
+
+
+def test_matrix_without_articles_and_price_on_request_sells_nothing():
+    body = ('<table class="data"><tr><td>Модель</td><td>CDS6250B</td><td>CDS6250C</td></tr>'
+            '<tr><td>Цена (с учетом НДС)</td><td>по запросу</td><td>по запросу</td></tr>'
+            '<tr><td>Наличие</td><td>на складе</td><td>на складе</td></tr></table>')
+    assert gate(_page('Токарный станок CDS6250B', body, 'zagolovok_x'), BASE + '/dmtg/x/cds6250b.htm') == (
+        'NON_PRODUCT_CATEGORY_PAGE', ('USS_NO_OFFER_PAGE',))
+
+
+def test_overview_index_repeating_section_offers_is_a_section_index():
+    def one(i):  # the real page keeps each offer in its own small table
+        return ('<table class="data"><tr><td></td><td>Номер арт.</td><td>Цена, руб. с НДС</td><td>Наличие</td><td></td></tr>'
+                f'<tr><td>Набор {i}</td><td>344 160{i}</td><td>9 360</td><td><a name="art344160{i}"></a>на складе</td>'
+                f'<td><a class="bnt_to_cart" onclick="add_to_cart(\'43\',\'{i}\', \'x.jpg\')">В корзину</a></td></tr></table>')
+    source = _page('Режущий инструмент', ''.join(one(i) for i in range(3)))
+    assert gate(source, BASE + '/mach/instrument/index.htm') == ('NON_PRODUCT_CATEGORY_PAGE', ('USS_SECTION_INDEX',))
+    # Any other address with several offers keeps the existing listing role.
+    assert gate(source, BASE + '/mach/instrument/instr_x.htm')[1] == ('USS_MULTI_PRODUCT_PAGE',)

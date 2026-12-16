@@ -56,8 +56,29 @@ def uss_offerless_page(source: str) -> bool:
     from .ltt_uss_html import soup
     dom = soup(source)
     return (not dom.select('a[name^="art"]') and not _purchase_controls(dom)
-            and "itemprice" not in source and not _DATA_PRICE_ROW_RE.search(source)
+            and "itemprice" not in source and not _has_numeric_price_row(dom)
             and not _LISTING_PRICE_ROW_RE.search(source))
+
+
+def _has_numeric_price_row(dom) -> bool:
+    """A "Цена" row with at least one number; "по запросу" alone is no offer."""
+    for row in dom.find_all("tr"):
+        cells = [text(c) for c in row.find_all(["td", "th"], recursive=False)]
+        if cells and cells[0].lower().startswith("цена") and any(re.search(r"\d", c) for c in cells[1:]):
+            return True
+    return False
+
+
+def uss_overview_with_items(source: str, source_url: str | None) -> bool:
+    """An index/catalog address that repeats offers owned by its section pages."""
+    from .ltt_uss_html import soup
+    name = urlparse(source_url or "").path.rsplit("/", 1)[-1]
+    return name in _UNPRICED_INDEX_NAMES and len(soup(source).select('a[name^="art"]')) >= 2
+
+
+_REFERENCE_H1_RE = re.compile(
+    r"^(?:Нормы точности|Рекомендуемые режимы резания|Характеристики и возможности)\b", re.I)
+_PRICE_MENTION_RE = re.compile(r"\d[\d\u00a0 ]{2,}\s*(?:руб|USD)", re.I)
 
 
 def uss_unpriced_page_role(source: str, source_url: str | None) -> str | None:
@@ -79,6 +100,22 @@ def uss_unpriced_page_role(source: str, source_url: str | None) -> str | None:
     if (not anchors and not controls and "itemprice" not in source and not re.search(r"Цена", source)
             and (path.endswith("/") or path.rsplit("/", 1)[-1] in _UNPRICED_INDEX_NAMES)):
         return "USS_SECTION_INDEX"
+    if path.rsplit("/", 1)[-1] in _UNPRICED_INDEX_NAMES and len(articles) >= 2:
+        # An overview repeats offers owned by its section pages.
+        return "USS_SECTION_INDEX"
+    if not anchors and not controls and not re.search(r"Цена", source):
+        # No offer anywhere on the page: a reference article, or a list of machines
+        # whose own cards carry the articles.
+        heading = dom.find("h1")
+        if heading is not None and _REFERENCE_H1_RE.match(text(heading)):
+            return "USS_REFERENCE_PAGE"
+        body = dom.select_one("#div_body") or dom
+        mentions = len(_PRICE_MENTION_RE.findall(text(body))) + len(body.select("span.itemprice"))
+        cards = {urlparse(urljoin(source_url or "", a["href"])).path
+                 for a in body.find_all("a", href=True) if a["href"].split("#")[0].endswith(".htm")}
+        cards = {c for c in cards if c != path and not c.endswith("/index.htm")}
+        if mentions >= 3 and len(cards) >= 3:
+            return "USS_CATEGORY_LISTING"
     tables = [t for t in dom.find_all("table") if not t.find("table")]
     rows = sum(len(items) for items in (_column_items(t) for t in tables) if items)
     if rows >= 2 and len(articles) >= 2:

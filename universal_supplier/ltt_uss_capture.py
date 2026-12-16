@@ -257,9 +257,12 @@ def _card_gate(supplier: str, text: str, source_url: str | None = None) -> tuple
             return CaptureStatus.NON_PRODUCT_CATEGORY_PAGE, (role,)
         product = parse_uss_stanko_detail(text, source_url=source_url)
         if 'MULTI_VARIANT' in product.diagnostics:
-            from .adapters.uss_stanko import uss_offerless_page
+            from .adapters.uss_stanko import uss_offerless_page, uss_overview_with_items
             if uss_offerless_page(text):
                 return CaptureStatus.NON_PRODUCT_CATEGORY_PAGE, ('USS_NO_OFFER_PAGE',)
+            if uss_overview_with_items(text, source_url):
+                # Section overview: its items are owned by the section pages.
+                return CaptureStatus.NON_PRODUCT_CATEGORY_PAGE, ('USS_SECTION_INDEX',)
             return CaptureStatus.AMBIGUOUS, ('MULTI_VARIANT',)
     else:
         return CaptureStatus.AMBIGUOUS, ('unknown_supplier',)

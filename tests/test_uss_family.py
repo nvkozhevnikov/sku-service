@@ -118,3 +118,72 @@ def test_price_without_any_currency_evidence_is_named_not_stored_as_numeric():
     price = products[0].price
     assert price.state.value == 'parse_error' and price.current_price is None and price.currency is None
     assert 'currency_unproven' in price.diagnostics
+
+
+def _stock(art):
+    return f'<a name="art{art.replace(" ", "")}"></a>под заказ'
+
+
+RAGGED = ('<table class="data"><tr><td colspan="3">Основные технические характеристики</td></tr>'
+          '<tr><td>Модель</td><td>TU2506</td><td>TU2506V</td></tr>'
+          f'<tr><td>Номер арт.</td><td>342 5001 (220 В)</td><td>342 5006</td></tr>'
+          '<tr><td>Цена (с учетом НДС), руб.</td><td>210 240</td><td>345 180</td></tr>'
+          f'<tr><td>Наличие</td><td>{_stock("342 5001")}</td><td>{_stock("342 5006")}</td></tr>'
+          f'<tr><td></td><td>{buy(1)}</td><td>{buy(2)}</td></tr>'
+          # a narrower block under the same header: the second cell is empty
+          '<tr><td>Номер арт.</td><td>342 5003 (380 В)</td><td></td></tr>'
+          '<tr><td>Цена (с учетом НДС), руб.</td><td>210 240</td><td></td></tr>'
+          f'<tr><td>Наличие</td><td>{_stock("342 5003")}</td><td></td></tr>'
+          f'<tr><td></td><td>{buy(3)}</td><td></td></tr>'
+          '<tr><td colspan="3">Технические характеристики</td></tr>'
+          '<tr><td>Двигатель</td><td>750 Вт</td></tr></table>')
+
+
+def test_narrower_second_block_gives_its_own_article():
+    """Prod pages d240, d280, tu2406, d320, d420: blocks of different width in one table."""
+    url = BASE + '/mach/lathes/d240.htm'
+    products = by_id(parse_uss_stanko_family(page(RAGGED, 'Станки токарные настольные Optimum TU2506', '/mach/lathes/d240.htm'), source_url=url))
+    assert sorted(i.rsplit('#art', 1)[1] for i in products) == ['3425001', '3425003', '3425006']
+    wide = products[member_id(url, '342 5006')]
+    narrow = products[member_id(url, '342 5003')]
+    assert int(wide.price.current_price) == 345180 and wide.price.currency == 'RUB'
+    assert int(narrow.price.current_price) == 210240 and narrow.supplier_model == 'TU2506'
+    # Several article blocks: specification columns cannot be tied to a block, only shared rows stay.
+    assert ('Двигатель', '750 Вт') in narrow.technical_properties
+
+
+def test_missing_cell_for_a_listed_article_is_still_unproven():
+    broken = RAGGED.replace('<td>345 180</td>', '<td></td>')
+    assert parse_uss_stanko_family(page(broken, 'Станки', '/mach/lathes/d240.htm'),
+                                   source_url=BASE + '/mach/lathes/d240.htm') == ()
+
+
+def test_accessory_heading_h3_ends_the_page_and_its_own_h1_is_ignored():
+    """Prod page msr.htm: the accessory group opens with an h3 and its own h1."""
+    body = ('<table class="data"><tr><td>Модель</td><td>MSR 4</td><td>MSR 7</td></tr>'
+            f'<tr><td>Номер арт.</td><td>335 7610</td><td>335 7611</td></tr>'
+            '<tr><td>Цена (с учетом НДС), руб</td><td>20 520</td><td>33 540</td></tr>'
+            f'<tr><td>Наличие</td><td>{_stock("335 7610")}</td><td>{_stock("335 7611")}</td></tr>'
+            f'<tr><td></td><td>{buy(1)}</td><td>{buy(2)}</td></tr></table>'
+            '<h3>Рекомендуемые дополнительные принадлежности:</h3>'
+            '<h1 class="zagolovok_opt">Измерительная система LMS 1</h1>'
+            '<table class="data"><tr><td>Модель</td><td>LMS 1</td></tr>'
+            f'<tr><td>Номер арт.</td><td>338 3881</td></tr><tr><td>Цена, руб</td><td>9 000</td></tr>'
+            f'<tr><td>Наличие</td><td>{_stock("338 3881")}</td></tr><tr><td></td><td>{buy(3)}</td></tr></table>')
+    url = BASE + '/mach/sagen/msr.htm'
+    source = page(body, 'Рольганги MSR 4, MSR 7', '/mach/sagen/msr.htm')
+    assert sorted(p.manufacturer_article for p in parse_uss_stanko_family(source, source_url=url)) == ['335 7610', '335 7611']
+    # Two headings without the accessory marker stay unproven.
+    assert parse_uss_stanko_family(source.replace('<h3>Рекомендуемые дополнительные принадлежности:</h3>', ''),
+                                   source_url=url) == ()
+
+
+def test_page_without_h1_takes_names_from_its_own_table_titles():
+    """Prod page instr_frez.htm: sets under h2 headings, no h1 at all."""
+    body = ('<h2>Набор фрез 3 - 20 мм 20 шт.</h2>'
+            '<table class="data"><tr><td></td><td>Номер арт.</td><td>Цена, руб. с НДС</td><td>Наличие</td><td></td></tr>'
+            f'<tr><td>Набор фрез 3 - 20 мм 20 шт.</td><td>335 2255</td><td>13 860</td><td>{_stock("335 2255")}</td><td>{buy(1)}</td></tr></table>')
+    source = page(body, '', '/mach/instrument/instr_frez.htm').replace('<h1 class="zagolovok_x"></h1>', '')
+    products = parse_uss_stanko_family(source, source_url=BASE + '/mach/instrument/instr_frez.htm')
+    assert [p.manufacturer_article for p in products] == ['335 2255']
+    assert products[0].name == 'Набор фрез 3 - 20 мм 20 шт'
