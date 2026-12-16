@@ -116,11 +116,20 @@ def _foreign_link(cell, page_url: str) -> bool:
     return False
 
 
+def _aligned(open_block: list[dict], values: list[str]) -> bool:
+    """Every article column has its own cell and no cell stands without an article."""
+    columns = {block["column"] for block in open_block}
+    if any(index >= len(values) or not values[index] for index in columns):
+        return False
+    return all(not value for index, value in enumerate(values) if index not in columns)
+
+
 def _label_table(table, title: str) -> list[_Member]:
     """Label column first: Модель / Номер арт. / Цена / Наличие rows."""
     members: list[dict] = []
     models: list[str] = []
     open_block: list[dict] = []
+    article_rows = 0
     shared: list[tuple[str, str]] = []
     per_column: list[tuple[str, list[str]]] = []
     for tr in _rows(table):
@@ -135,7 +144,11 @@ def _label_table(table, title: str) -> list[_Member]:
         article_label = _ARTICLE_LABEL_RE.match(label)
         if article_label:
             open_block = []
+            article_rows += 1
             for index, value in enumerate(values):
+                if not value:
+                    # A narrower block under a wider header: an empty cell sells nothing.
+                    continue
                 split = _split_article(value)
                 if split is None:
                     return []
@@ -147,16 +160,16 @@ def _label_table(table, title: str) -> list[_Member]:
                 members.append(block)
             continue
         if open_block and _PRICE_LABEL_RE.match(label):
-            if len(values) != len(open_block):
+            if not _aligned(open_block, values):
                 return []
-            for block, value in zip(open_block, values):
-                block["price_label"], block["price_raw"] = label, value
+            for block in open_block:
+                block["price_label"], block["price_raw"] = label, values[block["column"]]
             continue
         if open_block and _STOCK_LABEL_RE.match(label):
-            if len(values) != len(open_block):
+            if not _aligned(open_block, values):
                 return []
-            for block, value in zip(open_block, values):
-                block["stock_raw"] = value
+            for block in open_block:
+                block["stock_raw"] = values[block["column"]]
             continue
         if not members or not label or not any(values):
             continue
@@ -165,7 +178,9 @@ def _label_table(table, title: str) -> list[_Member]:
         width = max(len(models), max(b["column"] for b in members) + 1)
         if len(values) == 1:
             shared.append((label, values[0]))
-        elif len(values) == width:
+        elif len(values) == width and article_rows == 1:
+            # With several article blocks the specification columns cannot be
+            # tied to a block column, so only shared values are kept.
             per_column.append((label, values))
     result = []
     for block in members:
@@ -273,16 +288,28 @@ def _model_name(h1: str, model: str, prefix: str | None) -> str:
     return model if model.lower() in h1.lower() and len(h1) <= len(model) + 2 else f"{h1.rstrip(' .')} {model}"
 
 
+def _is_accessory_marker(node) -> bool:
+    if node.name == "div":
+        return any(c.startswith("zag_dop") for c in node.get("class", [])) and bool(_ACCESSORY_MARKER_RE.match(text(node)))
+    return node.name == "h3" and bool(_ACCESSORY_MARKER_RE.match(text(node)))
+
+
 def family_members(source: str, source_url: str) -> list[_Member]:
     dom = soup(source)
-    h1s = dom.find_all("h1")
-    if len(h1s) != 1:
-        return []
     body = dom.find(id="div_body") or dom.find(id="div_print") or dom.body or dom
+    # Headings after the accessory marker belong to the accessories, not to the page.
+    h1s = []
+    for node in body.find_all(["h1", "h3", "div"]):
+        if _is_accessory_marker(node):
+            break
+        if node.name == "h1":
+            h1s.append(node)
+    if len(h1s) > 1:
+        return []
     members: list[_Member] = []
-    for node in body.find_all(["div", "table"]):
-        if node.name == "div":
-            if any(c.startswith("zag_dop") for c in node.get("class", [])) and _ACCESSORY_MARKER_RE.match(text(node)):
+    for node in body.find_all(["div", "table", "h3"]):
+        if node.name in ("div", "h3"):
+            if _is_accessory_marker(node):
                 break
             continue
         if node.find("table"):
