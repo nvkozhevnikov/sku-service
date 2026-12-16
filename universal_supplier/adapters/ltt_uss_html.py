@@ -1,6 +1,6 @@
 """Small DOM helpers for source-scoped frozen LTT/USS evidence."""
 from decimal import Decimal
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import re
 from bs4 import BeautifulSoup
 from universal_supplier.commercial import PriceExtraction, PriceSourceKind, PriceState
@@ -31,6 +31,7 @@ def price_value(raw, *, identity, url, path, currency='RUB'):
             state = PriceState.NUMERIC_PUBLIC if value > 0 else PriceState.ZERO_INVALID
             if unit:
                 diagnostics = ('sales_unit_raw:' + unit.group(3),)
+            if unit or re.search(r'руб|₽', lower):
                 currency = 'RUB'  # Explicit currency in the source string.
             if value <= 0:
                 value = None
@@ -47,6 +48,14 @@ def price_value(raw, *, identity, url, path, currency='RUB'):
                 diagnostics = ('unsupported_price_grammar',)
     return PriceExtraction(state, value, None, currency if value is not None else None,
                            raw, PriceSourceKind.PRODUCT_PRICE_DOM, path, diagnostics, identity, url, None)
+
+
+def settle_currency(price):
+    """A public price without a proven currency cannot be stored: name it, do not guess it."""
+    if price.state is PriceState.NUMERIC_PUBLIC and price.currency is None:
+        return replace(price, state=PriceState.PARSE_ERROR, current_price=None, old_price=None,
+                       diagnostics=price.diagnostics + ('currency_unproven',))
+    return price
 
 
 def data_rows(root):

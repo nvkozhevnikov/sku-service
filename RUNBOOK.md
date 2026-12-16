@@ -189,6 +189,19 @@ No DELETE and no DDL are needed.
 5. Prove the backup: restore it into a new empty database
    ([RESTORE_GUIDE.md](docs/unified-rc/RESTORE_GUIDE.md)) and compare counts.
 
+### 6.4a Disk and logs (VM 103, since 15.12.2026)
+
+- Evidence: `sku-prune-evidence.timer` (daily 04:30) runs
+  `/usr/local/sbin/sku-prune-evidence` (copy of `scripts/prune_source_evidence.py`) with
+  `--keep-days 7 --keep-latest 2 --apply`. Dry run: run the script without `--apply`.
+  Policy: [DATA_RETENTION_POLICY.md](DATA_RETENTION_POLICY.md).
+- Web logs: the `web` service uses the `journald` log driver (VM-local `compose.vm.yml`),
+  tag `sku-web`. Logs survive container re-creation. Read them with
+  `sudo journalctl CONTAINER_TAG=sku-web --since "-1d"` or `docker logs`. The journal is capped by
+  `/etc/systemd/journald.conf.d/sku.conf` (1 GB, 30 days).
+- Docker images: keep `:local`, the 3 newest `rollback-*` tags and the build cache
+  (the cache speeds up the next build). Remove older `rollback-*` tags with `docker rmi`.
+
 ### 6.5 Never on a server
 
 - `docker compose -f docker-compose.server.yml up` — second PostgreSQL on
