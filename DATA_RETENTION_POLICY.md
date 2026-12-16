@@ -15,6 +15,19 @@
 - Non-commercial change history: 24 months, then archive; commercial history: retain according to business/legal needs (recommended at least 5 years).
 - Raw adapter JSON on current entities: keep current value; archive superseded large payloads only when a real change is recorded and investigation value justifies it.
 
+## Source-runner evidence on disk
+
+`reports/source-runner-evidence/<source>/job-<id>/` holds raw HTML captures (`captures/`,
+`responses/`) and small JSON files (input, checkpoint, result, manifests, transport errors).
+
+- Raw captures and responses: keep for the 2 newest jobs of each source and for 7 days
+  after a job finishes. Only the newest job of a source can be resumed, and a resume reads
+  the captures of its parent. `scripts/prune_source_evidence.py` deletes the rest.
+- JSON files: keep. A signed resume chain freezes input, checkpoint and result of every ancestor.
+- Unfinished jobs (no `result.json`) and jobs with `STOP_REQUESTED` are never pruned.
+- `supplier_http_captures.evidence_ref` keeps pointing to a pruned file; the SHA-256 stays in
+  the database. Only a resume of that job reads the file, and such a resume is not allowed.
+
 ## Never retain by default
 
 - Full unchanged HTML snapshots for every daily crawl.

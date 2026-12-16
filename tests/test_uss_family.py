@@ -99,3 +99,22 @@ def test_model_page_without_any_offer_is_named_not_an_error():
     status, reasons = _card_gate('uss_stanko', page(body, 'Токарный станок CDS6250B / CDS6250C', '/dmtg/x/cds6250b.htm'),
                                  BASE + '/dmtg/x/cds6250b.htm')
     assert (status.value, reasons) == ('NON_PRODUCT_CATEGORY_PAGE', ('USS_NO_OFFER_PAGE',))
+
+
+def test_ruble_sign_inside_the_price_is_currency_evidence():
+    """Prod jobs 311/314: label «Цена (с НДС)» has no ruble sign, the price «1 320 руб.» has one."""
+    url = BASE + '/compressor/pneumo/skoba.htm'
+    products = by_id(parse_uss_stanko_family(page(TILES, 'Скобозабивные пистолеты', '/compressor/pneumo/skoba.htm'), source_url=url))
+    for article in ('240 5406', '240 2227'):
+        price = products[member_id(url, article)].price
+        assert price.state.value == 'numeric_public' and price.currency == 'RUB'
+
+
+def test_price_without_any_currency_evidence_is_named_not_stored_as_numeric():
+    url = BASE + '/cnc/lathe.htm'
+    body = ('<table><tr><td>Наименование</td><td>Номер арт.</td><td>Цена с НДС</td><td>Наличие</td><td></td></tr>'
+            f'<tr><td>Токарный станок</td><td>101 2001</td><td>6 840</td><td><a name="art1012001"></a>на складе</td><td>{buy(1)}</td></tr></table>')
+    products = parse_uss_stanko_family(page(body, 'Токарный станок', '/cnc/lathe.htm'), source_url=url)
+    price = products[0].price
+    assert price.state.value == 'parse_error' and price.current_price is None and price.currency is None
+    assert 'currency_unproven' in price.diagnostics

@@ -22,7 +22,7 @@ from urllib.parse import urljoin, urlparse
 
 from universal_supplier.commercial import ReadOnlySupplierProduct
 
-from .ltt_uss_html import price_value, soup, source_evidence, source_model, text
+from .ltt_uss_html import price_value, settle_currency, soup, source_evidence, source_model, text
 
 FAMILY_FORMAT = "uss-family/v1"
 _ACCESSORY_MARKER_RE = re.compile(r"^\s*(?:Рекомендуемые\s+)?дополнительные\s+принадлежности\s*:?\s*$", re.I)
@@ -328,8 +328,10 @@ def parse_uss_stanko_family(source: str, *, source_url: str) -> tuple[ReadOnlySu
         name = f"{base} ({member.qualifier})" if member.qualifier and member.qualifier not in base else base
         if not name:
             return ()
-        price = price_value(member.price_raw, identity=identity, url=url, path="uss-family:Цена",
-                            currency="RUB" if "руб" in member.price_label.lower() else None)
+        # The ruble sign may stand in the column label or in the price itself ("1 800 руб.").
+        price = settle_currency(price_value(
+            member.price_raw, identity=identity, url=url, path="uss-family:Цена",
+            currency="RUB" if "руб" in member.price_label.lower() else None))
         model = member.model or source_model(name, member.properties)
         availability = _stock(member.stock_raw)
         diagnostics = ["uss_stanko_static_parser", "identity_is_page_path_plus_article", FAMILY_FORMAT]

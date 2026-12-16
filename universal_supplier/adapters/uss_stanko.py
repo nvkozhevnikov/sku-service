@@ -15,7 +15,7 @@ from html import unescape
 from functools import lru_cache
 import re
 from urllib.parse import urlparse, urljoin
-from .ltt_uss_html import soup, text, price_value, data_rows, source_model, source_evidence
+from .ltt_uss_html import soup, text, price_value, settle_currency, data_rows, source_model, source_evidence
 
 from universal_supplier.commercial import (
     PriceExtraction, PriceSourceKind, PriceState, ReadOnlySupplierProduct,
@@ -373,8 +373,9 @@ def _price(source: str, identity: str, source_url: str | None) -> PriceExtractio
     rows = [row for row in _commercial_rows(source) if row and row[0].lower().startswith('цена')]
     if rows and len(rows) == 1 and len(rows[0]) == 2:
         path = 'table.data:Цена' if soup(source).select('table.data') else 'semantic-commercial-table:Цена'
-        return price_value(rows[0][1], identity=identity, url=source_url, path=path,
-                           currency='RUB' if 'руб' in rows[0][0].lower() else None)
+        return settle_currency(price_value(
+            rows[0][1], identity=identity, url=source_url, path=path,
+            currency='RUB' if 'руб' in rows[0][0].lower() else None))
     if rows:
         return PriceExtraction(PriceState.AMBIGUOUS, None, None, None, repr(rows),
                                PriceSourceKind.PRODUCT_PRICE_DOM, 'table.data:Цена',
@@ -410,12 +411,12 @@ def _price(source: str, identity: str, source_url: str | None) -> PriceExtractio
             source_path="spec-table:Цена", diagnostics=("uss_price_unparseable",),
             product_identity=identity, source_url=source_url, context_path=None)
     state = PriceState.NUMERIC_PUBLIC if value > 0 else PriceState.ZERO_INVALID
-    currency = "RUB" if "руб" in label.lower() else None
-    return PriceExtraction(
+    currency = "RUB" if re.search(r"руб|₽", f"{label} {raw_value}", re.I) else None
+    return settle_currency(PriceExtraction(
         state=state, current_price=value if value > 0 else None, old_price=None,
         currency=currency, raw_text=f"{label}: {raw_value}",
         source_kind=PriceSourceKind.PRODUCT_PRICE_DOM, source_path="spec-table:Цена",
-        diagnostics=(), product_identity=identity, source_url=source_url, context_path=None)
+        diagnostics=(), product_identity=identity, source_url=source_url, context_path=None))
 
 
 def _availability(source: str) -> tuple[str | None, list[str]]:
