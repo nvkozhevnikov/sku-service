@@ -244,3 +244,55 @@ def test_the_wizard_is_hidden_when_the_section_is_off(tmp_path, monkeypatch):
     client = TestClient(app, base_url="https://testserver")
     client.post("/login", data={"username": "operator", "password": PASSWORD})
     assert client.get("/prices/new").status_code == 404
+
+
+def test_profile_and_run_pages_of_a_wizard_profile_render_every_state(tmp_path, monkeypatch):
+    client, service, store, site, _ = make_client(tmp_path, monkeypatch)
+    post(client, "/prices/templates/jet")
+    blocked = client.post("/prices/jet-metall/upload", data={"csrf_token": token(client)},
+                          files={"file": ("ПРАЙС JET по металлу руб 01.09.26..xls", METALL, XLS)}, follow_redirects=False)
+    ok = client.post("/prices/jet-derevo/upload", data={"csrf_token": token(client)},
+                     files={"file": ("ПРАЙС JET дерево 01.11.2026.xls", DEREVO, XLS)}, follow_redirects=False)
+    ok_url, blocked_url = ok.headers["location"], blocked.headers["location"]
+    page = client.get("/prices/jet-derevo")
+    assert page.status_code == 200 and "черновик" in page.text and "На проверку" in page.text and "Скачать XLSX для импорта" in page.text
+    assert "Дублировать профиль" in page.text and "Загрузить новый файл" in page.text
+    for status in ("", "matched", "not_found", "review", "skipped", "not_in_price", "import"):
+        run_page = client.get(f"{ok_url}?status={status}")
+        assert run_page.status_code == 200, status
+    review = client.get(f"{ok_url}?status=review").text
+    assert "50000846T" in review and "на сайте несколько карточек с этим кодом" in review and "product:3003" in review
+    assert "10000910SM" in review and "контрольное поле на сайте другое" in review and "10000910SX" in review
+    blocked_page = client.get(blocked_url)
+    assert "Результат не выдан" in blocked_page.text and "HEADER_REPEATED" in blocked_page.text
+    index = client.get("/prices").text
+    assert "JET" in index and "Яндекс Диск" in index and "2026-11-01" in index and "Заблокирован" in index
+    kami = client.get("/prices/kami-main")
+    assert kami.status_code == 200 and "Получить из Google и обработать" in kami.text           # КАМИ keeps its own page
+    assert client.get("/prices/kami-main/step/2").status_code == 404                            # and is not a wizard profile
+
+
+def test_brand_upload_reports_a_file_that_fits_no_profile(tmp_path, monkeypatch):
+    client, service, store, *_ = make_client(tmp_path, monkeypatch)
+    post(client, "/prices/templates/jet")
+    brand_id = service.profile_row("jet-derevo")["brand_id"]
+    bad = client.post(f"/prices/brands/{brand_id}/upload", data={"csrf_token": token(client)},
+                      files={"file": ("Неизвестный прайс.xls", DEREVO, XLS)}, follow_redirects=False)
+    assert bad.status_code == 400 and "Не все файлы обработаны" in bad.text and "Неизвестный прайс.xls" in bad.text
+    good = client.post(f"/prices/brands/{brand_id}/upload", data={"csrf_token": token(client)},
+                       files={"file": ("ПРАЙС JET дерево 01.11.2026.xls", DEREVO, XLS)}, follow_redirects=False)
+    assert good.status_code == 303 and good.headers["location"] == "/prices?notice=uploaded"
+
+
+def test_kami_cannot_be_tested_through_the_wizard_route(tmp_path, monkeypatch):
+    client, service, store, *_ = make_client(tmp_path, monkeypatch, role="OPERATOR", permissions=["prices.read", "prices.process"])
+    csrf_value = token(client)
+    pid = store.profile("kami-main")["id"]
+    response = client.post("/prices/kami-main/test", data={"csrf_token": csrf_value}, follow_redirects=False)
+    assert response.status_code == 400 and store.runs(pid) == []
+
+
+def test_non_ascii_digits_in_forms_are_a_clean_error_not_a_crash(tmp_path, monkeypatch):
+    client, *_ = make_client(tmp_path, monkeypatch)
+    response = post(client, "/prices/new", brand_id="²", title="x")
+    assert response.status_code == 400

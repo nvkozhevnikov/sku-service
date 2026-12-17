@@ -187,3 +187,16 @@ def test_migration_028_on_a_copy_at_027_keeps_kami_working(tmp_path):
     finally:
         admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
         admin.close()
+
+
+def test_a_snapshot_whose_files_cannot_be_written_leaves_no_row(pg, tmp_path):
+    store, config = pg
+
+    class BrokenStorage(FileStorage):
+        def write_snapshot(self, snapshot_id, part, body):
+            raise OSError("disk full")
+    before = store.latest_snapshot()
+    with pytest.raises(OSError):
+        store.add_snapshot(datetime.now(timezone.utc), [1], {}, b"[]", b"{}", BrokenStorage(tmp_path / "x"))
+    after = store.latest_snapshot()
+    assert (before or {}).get("id") == (after or {}).get("id")

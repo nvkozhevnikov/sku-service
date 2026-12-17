@@ -140,19 +140,23 @@ def _yandex_json(session, url: str, params: dict, timeout: float) -> dict:
     return data
 
 
-def yandex_list_files(public_key: str, *, session=None, timeout: float = 30.0) -> list[dict]:
-    """Files of a public folder (or the single file of a file link): name, path, size, modified."""
+def yandex_list_files(public_key: str, *, session=None, timeout: float = 30.0, page: int = 200, max_pages: int = 10) -> list[dict]:
+    """Files of a public folder (or the single file of a file link): name, path, size, modified.  Pages through the folder."""
     import requests
     session = session or requests.Session()
     key = yandex_public_key(public_key)
-    data = _yandex_json(session, YANDEX_API, {"public_key": key, "limit": 200}, timeout)
-    entries = (data.get("_embedded") or {}).get("items") if data.get("type") == "dir" else [data]
-    files = []
-    for entry in entries or []:
-        if isinstance(entry, dict) and entry.get("type") == "file" and entry.get("name"):
-            files.append({"name": str(entry["name"]), "path": str(entry.get("path") or "/" + str(entry["name"])),
-                          "size": int(entry.get("size") or 0), "modified": str(entry.get("modified") or ""),
-                          "is_root_file": data.get("type") == "file"})
+    files: list[dict] = []
+    for index in range(max_pages):
+        data = _yandex_json(session, YANDEX_API, {"public_key": key, "limit": page, "offset": index * page}, timeout)
+        is_dir = data.get("type") == "dir"
+        entries = (data.get("_embedded") or {}).get("items") if is_dir else [data]
+        for entry in entries or []:
+            if isinstance(entry, dict) and entry.get("type") == "file" and entry.get("name"):
+                files.append({"name": str(entry["name"]), "path": str(entry.get("path") or "/" + str(entry["name"])),
+                              "size": int(entry.get("size") or 0), "modified": str(entry.get("modified") or ""),
+                              "is_root_file": not is_dir})
+        if not is_dir or len(entries or []) < page:
+            break
     return files
 
 

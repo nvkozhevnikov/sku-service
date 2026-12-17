@@ -16,13 +16,23 @@ from openpyxl import Workbook
 from .fx import FxRate
 from .generic import GenericProfile
 from .generic_match import (NOT_FOUND, NOT_IN_PRICE, REASON_LABELS, REVIEW, STATUS_LABELS, UPDATE, WARNING_LABELS, MatchedRow, MatchResult)
-from .output import _labels, _num, _pct, _save, _sheet
+from .output import _labels, _num, _pct, _save as _save_raw, _sheet
 from .recipe import Extracted, PRICE_FIELD
 
 IMPORT_PRODUCT_HEADER = ("ID элемента", "Артикул в прайсе", "Цена BASE", "Валюта BASE")
 IMPORT_OFFER_HEADER = ("ID родителя", "Внешний код ТП", "Название ТП", "Артикул в прайсе", "Цена BASE", "Валюта BASE")
 SKIP_LABELS = {"SECTION_ROW": "строка раздела", "TOTAL_ROW": "итоговая строка", "HEADER_ROW": "строка шапки",
                "DUPLICATE_SAME_DATA": "повтор с теми же данными"}
+
+
+def _save(book: Workbook) -> bytes:
+    """Supplier text is data: a cell that starts with «=» must never become a formula in the XLSX we hand out."""
+    for sheet in book.worksheets:
+        for row in sheet.iter_rows():
+            for cell in row:
+                if cell.data_type == "f":
+                    cell.data_type = "s"
+    return _save_raw(book)
 
 
 def _safe(part: str) -> str:

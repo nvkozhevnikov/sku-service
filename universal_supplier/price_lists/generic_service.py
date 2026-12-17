@@ -22,7 +22,7 @@ from .generic_output import build_import, build_report, file_name, import_digest
 from .site_reader import SiteReadError
 from .sources import read_source, stored_extension
 from .store import TEST_TRIGGERS, BrandExists, ProfileBusy, ProfileExists
-from .workbook import WorkbookError
+from .workbook import WorkbookError, extension_of
 
 LOGGER = logging.getLogger(__name__)
 
@@ -171,6 +171,13 @@ class GenericMixin:
             self.save_recipe_draft(created["code"], user_id, json.dumps(source_recipe["body"], ensure_ascii=False))
         return created
 
+    def _generic_row(self, code: str) -> dict:
+        """Profile row of a wizard profile; the KAMI profile never goes through wizard actions (tests, rules, links)."""
+        row = self.profile_row(code)
+        if (row.get("config") or {}).get("kind") != "generic":
+            raise PriceWizardError("Это не профиль мастера")
+        return row
+
     # ------------------------------------------------------------ recipes
     def recipe_state(self, code: str) -> dict:
         row = self.profile_row(code)
@@ -178,7 +185,7 @@ class GenericMixin:
                 "history": self.store.recipes(row["id"])}
 
     def save_recipe_draft(self, code: str, user_id, text: str) -> dict:
-        row = self.profile_row(code)
+        row = self._generic_row(code)
         try:
             body = R.spec_from_text(text)
         except R.RecipeError as error:
@@ -190,7 +197,7 @@ class GenericMixin:
 
     def test_recipe(self, code: str, user_id, recipe_id: int | None = None) -> dict:
         """«Проверить на файле»: parse the profile's latest stored file with the draft.  No site read, no external action."""
-        row = self.profile_row(code)
+        row = self._generic_row(code)
         draft = self.store.recipe(recipe_id) if recipe_id else self.store.draft_recipe(row["id"])
         if not draft or draft["profile_id"] != row["id"]:
             raise PriceWizardError("Сначала сохраните черновик правил")
@@ -207,13 +214,13 @@ class GenericMixin:
     def apply_recipe(self, code: str, user_id, recipe_id: int) -> dict:
         """Make a tested version the active one (``prices.manage``; audit event).  A version that was not
         tested successfully cannot be applied."""
-        row = self.profile_row(code)
+        row = self._generic_row(code)
         recipe = self.store.recipe(recipe_id)
         if not recipe or recipe["profile_id"] != row["id"]:
             raise PriceWizardError("Версия правил не найдена")
         if recipe["state"] == "ACTIVE":
             raise PriceWizardError("Эта версия уже активна")
-        if recipe["state"] == "DRAFT":
+        if not recipe.get("activated_at"):  # never active before: a rollback needs no test, anything else does
             tested = self.store.run(recipe["tested_run_id"]) if recipe.get("tested_run_id") else None
             if not tested or tested["status"] != "READY":
                 raise PriceWizardError("Версию нельзя применить: сначала нажмите «Проверить на файле» и добейтесь успешной проверки")
@@ -229,7 +236,7 @@ class GenericMixin:
         return active
 
     def disable_recipe(self, code: str, user_id) -> None:
-        row = self.profile_row(code)
+        row = self._generic_row(code)
         previous = self.store.active_recipe(row["id"])
         if not previous:
             raise PriceWizardError("Активных правил нет")
@@ -262,7 +269,7 @@ class GenericMixin:
 
     # ------------------------------------------------------------ links (kept in SKU only)
     def save_link(self, code: str, user_id, key: str, target_kind: str, target_id: int) -> None:
-        row = self.profile_row(code)
+        row = self._generic_row(code)
         profile = load_profile(row["config"])
         if not isinstance(profile, GenericProfile):
             raise PriceWizardError("Связи ведутся только у профилей мастера")
@@ -320,6 +327,8 @@ class GenericMixin:
                     raise FetchError("URL_NOT_CONFIGURED", "получение по ссылке не настроено")
                 body = self.url_fetch(row["source_ref"])
                 name = (urlsplit(row["source_ref"]).path.rsplit("/", 1)[-1] or "file")[:120]
+                if extension_of(name) not in ("xlsx", "xls", "csv", "xml", "yml"):
+                    name = "file"  # the content decides the format; a script name like export.php says nothing
         except FetchError as error:
             self.store.finish_run(start.run_id, "FETCH_FAILED", error_code=error.code, error_detail=str(error)[:500],
                                   summary={"stage": "fetch", **context})
@@ -367,7 +376,7 @@ class GenericMixin:
     # ------------------------------------------------------------ runs: previews
     def test_run(self, code: str, user_id) -> dict:
         """«Проверить на примерах»: the whole pipeline on the profile's latest file with a snapshot up to 60 minutes old."""
-        row = self.profile_row(code)
+        row = self._generic_row(code)
         source_run = self._latest_source_run(row["id"])
         if source_run is None:
             raise PriceWizardError("Сначала загрузите файл или получите его из облака")

@@ -477,3 +477,94 @@ def test_overview_and_index_do_not_load_the_catalog_snapshot(jet):
     assert loads == []
     info = service.snapshot_info(load_profile(service.profile_row("jet-derevo")["config"]))
     assert loads == ["meta"] and info["snapshot"].items_count == len(site.products) and info["covers"]
+
+
+# ----------------------------------------------------------------------------- review findings
+
+def test_an_untested_retired_recipe_cannot_be_applied_but_a_real_rollback_can(jet):
+    service, store, _ = jet
+    pid = service.profile_row("jet-metall")["id"]
+    v1 = store.draft_recipe(pid)
+    service.save_recipe_draft("jet-metall", 1, json.dumps(JET_METAL_RECIPE))            # v1 is retired without ever being tested
+    with pytest.raises(PriceWizardError):
+        service.apply_recipe("jet-metall", 1, v1["id"])
+    service.upload_and_process("jet-metall", METALL_NAME, METALL, 1)
+    v2 = store.draft_recipe(pid)
+    service.test_recipe("jet-metall", 1, v2["id"])
+    service.apply_recipe("jet-metall", 1, v2["id"])
+    service.save_recipe_draft("jet-metall", 1, json.dumps(JET_METAL_RECIPE))
+    with pytest.raises(PriceWizardError):
+        service.apply_recipe("jet-metall", 1, v1["id"])                                   # still never tested
+
+
+def test_wizard_actions_refuse_the_kami_profile(tmp_path):
+    from price_wizard_support import make_service as make
+    service, store, _ = make(tmp_path)
+    service.ensure_default_profiles()
+    before = len(store.runs(store.profile("kami-main")["id"]))
+    for call in (lambda: service.test_run("kami-main", 1), lambda: service.test_recipe("kami-main", 1),
+                 lambda: service.save_recipe_draft("kami-main", 1, "{}"), lambda: service.disable_recipe("kami-main", 1),
+                 lambda: service.apply_recipe("kami-main", 1, 1), lambda: service.save_link("kami-main", 1, "A", "product", 1)):
+        with pytest.raises(PriceWizardError):
+            call()
+    assert len(store.runs(store.profile("kami-main")["id"])) == before
+
+
+def test_zero_after_rounding_is_not_a_price_and_does_not_crash(tmp_path):
+    from universal_supplier.price_lists.generic import jet_profiles
+    service, store, _ = make_service(tmp_path)
+    service.create_from_templates(1)
+    book = io.BytesIO()
+    wb = openpyxl.Workbook()
+    wb.active.append(["Артикул", "Наименование", "руб"])
+    wb.active.append(["JR043", "Станок", 0.3])
+    wb.save(book)
+    run = service.upload_and_process("jet-derevo", "p.xlsx", book.getvalue(), 1)
+    row = store.generic_rows(run["id"])[0]
+    assert run["status"] == "READY" and row["status"] == "NO_PRICE"
+
+
+def test_supplier_text_never_becomes_a_formula_in_our_files(jet):
+    service, store, _ = jet
+    book = io.BytesIO()
+    wb = openpyxl.Workbook()
+    wb.active.append(["Артикул", "Наименование", "руб"])
+    wb.active.append(["JR043", '=HYPERLINK("http://evil","x")', 250000])
+    wb.active.append(["=1+1", "x", 1])
+    wb.save(book)
+    run = service.upload_and_process("jet-derevo", "p.xlsx", book.getvalue(), 1)
+    for kind in ("report", "kda"):
+        sheets = openpyxl.load_workbook(io.BytesIO(service.file(run["id"], kind)[1]))
+        for sheet in sheets.worksheets:
+            assert not [c for row in sheet.iter_rows() for c in row if c.data_type == "f"], (kind, sheet.title)
+
+
+def test_bad_numbers_in_profile_settings_are_operator_errors(jet):
+    service, store, _ = jet
+    for bad in ("abc", "NaN", "Infinity", "-1"):
+        with pytest.raises(PriceWizardError):
+            service.update_generic("jet-derevo", 1, "x", min_change_ratio=bad)
+    with pytest.raises(PriceWizardError):
+        service.update_generic("jet-derevo", 1, "x", price={"currency": "RUB", "catalog_group_id": 1, "rounding_step": "NaN"})
+
+
+def test_a_scope_without_a_matching_condition_is_not_ready(jet):
+    service, store, _ = jet
+    profile = load_profile(service.profile_row("jet-derevo")["config"])
+    assert profile.match_ready
+    assert not profile.with_changes(match={**profile.match, "scope": "offer"}).match_ready          # only an iblock-48 condition
+    offer_cond = {**profile.match["conditions"][0], "iblock": 80}
+    both = profile.with_changes(match={**profile.match, "scope": "both"})
+    assert not both.match_ready and both.with_changes(match={**both.match, "conditions": [*both.match["conditions"], offer_cond]}).match_ready
+    service.update_generic("jet-derevo", 1, "x", match={**profile.match, "scope": "offer"})
+    run = service.upload_and_process("jet-derevo", DEREVO_NAME, DEREVO, 1)
+    assert run["status"] == "BLOCKED" and run["blockers"][0][0] == "MATCH_NOT_CONFIGURED"
+
+
+def test_url_source_with_a_script_name_still_reads_by_content(tmp_path):
+    service, store, _ = make_service(tmp_path)
+    service.url_fetch = lambda url: DEREVO
+    service.create_from_templates(1)
+    service.set_source("jet-derevo", 1, "url", "https://example.com/export.php?id=1")
+    run = service.fetch_and_process("jet-derevo", 1)
+    assert run["status"] == "READY" and run["trigger"] == "url_fetch" and run["source_name"] == "file"

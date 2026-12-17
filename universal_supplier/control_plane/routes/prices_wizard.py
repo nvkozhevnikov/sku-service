@@ -22,6 +22,11 @@ STEPS = ((1, "Бренд"), (2, "Источник"), (3, "Колонки"), (4, 
 MAX_CONDITIONS = 4
 
 
+def _num(value) -> bool:
+    """ASCII digits only («²» passes str.isdigit() and then breaks int())."""
+    return isinstance(value, str) and value.isascii() and value.isdigit()
+
+
 def run_view_for(svc, o, run, selected: str) -> dict:
     """Template values for a run of a wizard profile: counts, rows of the chosen group and files."""
     from universal_supplier.price_lists import generic_match as GM
@@ -91,7 +96,7 @@ def register(app, ctx) -> None:
         svc = service()
         brand_id = request.query_params.get("brand_id", "")
         return render(request, "price_new.html", user, title="Новый прайс", brands=svc.store.brands(),
-                      selected=int(brand_id) if brand_id.isdigit() else None, step=1, profile=None, code="",
+                      selected=int(brand_id) if _num(brand_id) else None, step=1, profile=None, code="",
                       suggestion=request.query_params.get("name", ""))
 
     @app.post("/prices/brands")
@@ -109,7 +114,7 @@ def register(app, ctx) -> None:
         user, values = await form(request)
         PriceWizardError, _, _ = errors()
         brand_id = values.get("brand_id", "")
-        if not brand_id.isdigit():
+        if not _num(brand_id):
             return page_error(request, "Выберите бренд или добавьте новый")
         try:
             row = await run_in_threadpool(lambda: service().create_profile(user.id, int(brand_id), values.get("title", "")))
@@ -169,11 +174,12 @@ def register(app, ctx) -> None:
                 if values.get(name, "").strip():
                     reader[name] = values[name].strip()
             source = {**profile.source, "file_words": words(values.get("file_words", "")), "exclude_words": words(values.get("exclude_words", "")),
-                      "sheet": values.get("sheet", "").strip() or None, "header_row": int(header_row) if header_row.isdigit() else None,
+                      "sheet": values.get("sheet", "").strip() or None, "header_row": int(header_row) if _num(header_row) else None,
                       "reader": reader}
-            await run_in_threadpool(lambda: svc.set_source(code, user.id, kind, values.get("source_ref", "")))
+            svc._check_source(kind, values.get("source_ref", "").strip())     # both parts are validated before anything is saved
             await run_in_threadpool(lambda: svc.update_generic(code, user.id, "мастер: шаг 2, источник", source=source,
                                                                 schedule_enabled=values.get("schedule_enabled") == "on" and kind != "manual"))
+            await run_in_threadpool(lambda: svc.set_source(code, user.id, kind, values.get("source_ref", "")))
         except PriceWizardError as error:
             return page_error(request, str(error))
         return RedirectResponse(step_url(code, 2, notice="saved"), 303)
@@ -203,7 +209,7 @@ def register(app, ctx) -> None:
             columns = None
         else:
             current = [c["key"] for c in profile.report_columns()]
-            order = sorted(current, key=lambda key: (int(values.get(f"pos_{key}", "") or 0) if values.get(f"pos_{key}", "").strip().isdigit()
+            order = sorted(current, key=lambda key: (int(values.get(f"pos_{key}", "") or 0) if _num(values.get(f"pos_{key}", "").strip())
                                                       else current.index(key) + 1, current.index(key)))
             action = values.get("action", "")
             verb, _, key = action.partition(":")
@@ -238,10 +244,10 @@ def register(app, ctx) -> None:
                 run = await run_in_threadpool(svc.test_recipe, code, user.id, None)
                 return RedirectResponse(step_url(code, 3, notice="recipe_tested", tested=run["id"]) + "#rules", 303)
             elif action == "apply":
-                await run_in_threadpool(svc.apply_recipe, code, user.id, int(values.get("recipe_id", "0") or 0))
+                await run_in_threadpool(svc.apply_recipe, code, user.id, (int(values["recipe_id"]) if _num(values.get("recipe_id", "")) else 0))
                 notice = "recipe_applied"
             elif action == "rollback":
-                await run_in_threadpool(svc.apply_recipe, code, user.id, int(values.get("recipe_id", "0") or 0))
+                await run_in_threadpool(svc.apply_recipe, code, user.id, (int(values["recipe_id"]) if _num(values.get("recipe_id", "")) else 0))
                 notice = "recipe_rolled_back"
             elif action == "disable":
                 await run_in_threadpool(svc.disable_recipe, code, user.id)
@@ -280,7 +286,7 @@ def register(app, ctx) -> None:
 
         def prop(spec: str):
             iblock, _, number = spec.partition(":")
-            if not (iblock in ("48", "80") and number.isdigit()):
+            if not (iblock in ("48", "80") and _num(number)):
                 return None
             found = meta.property(int(number), int(iblock)) if meta else None
             return {"iblock": int(iblock), "property_id": int(number), "property_code": found["code"] if found else "",
@@ -290,7 +296,7 @@ def register(app, ctx) -> None:
         for i in range(1, MAX_CONDITIONS + 1):
             spec = values.get(f"cond_prop_{i}", "").strip() or ""
             manual = values.get(f"cond_manual_{i}", "").strip()
-            if not spec and manual.isdigit():
+            if not spec and _num(manual):
                 spec = f"{values.get(f'cond_iblock_{i}', '48')}:{manual}"
             field_key = values.get(f"cond_field_{i}", "")
             found = prop(spec) if spec else None
@@ -304,12 +310,12 @@ def register(app, ctx) -> None:
         brand = None
         brand_value = values.get("brand_value", "").strip()
         brand_prop = values.get("brand_property_id", "").strip()
-        if brand_value and brand_prop.isdigit():
+        if brand_value and _num(brand_prop):
             label = next((b["name"] for b in (meta.brands if meta else []) if str(b["id"]) == brand_value), values.get("brand_label", "").strip())
             found = meta.property(int(brand_prop), 48) if meta else None
             brand = {"property_id": int(brand_prop), "property_code": found["code"] if found else "BRAND", "value": brand_value, "label": label}
         group = values.get("price_group", "1").strip()
-        price = {**profile.price, "catalog_group_id": int(group) if group.isdigit() else 0,
+        price = {**profile.price, "catalog_group_id": int(group) if _num(group) else 0,
                  "currency": values.get("currency", profile.price["currency"])}
         export = {"fields": [f for f in ("price", "currency", "id") if f == "price" or values.get(f"export_{f}") == "on"]}
         changes = {"match": {"scope": values.get("scope", "product"), "brand": brand, "conditions": conditions, "control": control},
@@ -354,7 +360,7 @@ def register(app, ctx) -> None:
         user = guard(request)
         svc, o = generic(code)
         run_id = request.query_params.get("run", "")
-        run = svc.store.run(int(run_id)) if run_id.isdigit() else o["latest"]
+        run = svc.store.run(int(run_id)) if _num(run_id) else o["latest"]
         if run and run["profile_id"] != o["row"]["id"]:
             raise HTTPException(404, "Запуск не найден")
         return render(request, "price_generic_run.html", user, title=o["profile"].title, step=5, code=code, o=o, p=o["profile"], wizard=True,
@@ -369,7 +375,7 @@ def register(app, ctx) -> None:
         user, values = await form(request)
         PriceWizardError, _, _ = errors()
         target_id = values.get("target_id", "").strip()
-        if not target_id.isdigit():
+        if not _num(target_id):
             return page_error(request, "Укажите ID карточки на сайте числом")
         try:
             await run_in_threadpool(lambda: service().save_link(code, user.id, values.get("key", ""), values.get("kind", "product"), int(target_id)))
@@ -384,7 +390,7 @@ def register(app, ctx) -> None:
         changes = {"draft": values.get("draft") == "on", "kda_profiles_confirmed": values.get("kda_profiles_confirmed") == "on"}
         for name in ("kda_product_profile_id", "kda_offer_profile_id"):
             raw = values.get(name, "").strip()
-            changes[name] = int(raw) if raw.isdigit() else None
+            changes[name] = int(raw) if _num(raw) else None
         try:
             await run_in_threadpool(lambda: service().update_generic(code, user.id, values.get("reason", "").strip() or "мастер: шаг 5, подтверждение", **changes))
         except PriceWizardError as error:
@@ -405,8 +411,13 @@ def register(app, ctx) -> None:
     @app.post("/prices/brands/{brand_id}/fetch")
     async def brand_fetch(request: Request, brand_id: int):
         user, _ = await form(request)
-        await run_in_threadpool(service().fetch_brand, brand_id, user.id)
-        return RedirectResponse("/prices?notice=fetched", 303)
+        PriceWizardError, PriceListError, _ = errors()
+        try:
+            runs = await run_in_threadpool(service().fetch_brand, brand_id, user.id)
+        except (PriceWizardError, PriceListError) as error:
+            return page_error(request, str(error))
+        bad = [r for r in runs if r.get("status") in ("FETCH_FAILED", "FAILED", "BUSY")]
+        return RedirectResponse("/prices?notice=" + ("fetch_problem" if bad or not runs else "fetched"), 303)
 
     @app.post("/prices/brands/{brand_id}/upload")
     async def brand_upload(request: Request, brand_id: int):
@@ -416,7 +427,14 @@ def register(app, ctx) -> None:
         from .prices import multipart_files
         values, files = await multipart_files(request)
         check_csrf(request, values)
+        PriceWizardError, PriceListError, _ = errors()
         if not files:
             return page_error(request, "Выберите файл")
-        await run_in_threadpool(service().assign_files, user.id, brand_id, files)
+        try:
+            results = await run_in_threadpool(service().assign_files, user.id, brand_id, files)
+        except (PriceWizardError, PriceListError) as error:
+            return page_error(request, str(error))
+        problems = [f"«{r['filename']}»: {r['error']}" for r in results if r.get("error")]
+        if problems:
+            return page_error(request, "Не все файлы обработаны. " + " ".join(problems))
         return RedirectResponse("/prices?notice=uploaded", 303)

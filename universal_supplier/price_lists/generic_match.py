@@ -270,6 +270,8 @@ def apply_prices(rows: list[MatchedRow], site_prices: dict[int, tuple[Decimal | 
         if site_currency and site_currency.upper() != "RUB":
             blockers.append(("SITE_CURRENCY_NOT_RUB", f"{item.row.article}: {item.target.kind} {item.target.id} {site_currency}"))
         state = price.state if price is not None else PRICE_NONE
+        if item.price_rub is not None and item.price_rub <= 0:
+            item.price_rub = None  # rounds to zero: never an import value, no division below
         if item.price_rub is None:
             item.status = NO_PRICE
             item.reasons.append({ZERO_PRICE: "ZERO_PRICE", AMBIGUOUS: "AMBIGUOUS_PRICE_FORMAT", INVALID: "INVALID_PRICE"}.get(state, "NO_PRICE"))

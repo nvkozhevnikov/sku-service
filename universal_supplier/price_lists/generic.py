@@ -109,9 +109,22 @@ class GenericProfile:
     def conditions(self) -> list[dict]:
         return list(self.match["conditions"])
 
+    @staticmethod
+    def _finite(value, name: str) -> Decimal:
+        try:
+            number = Decimal(str(value))
+        except ArithmeticError:
+            raise ValueError(f"{name}: нужно число") from None
+        if not number.is_finite():
+            raise ValueError(f"{name}: нужно конечное число")
+        return number
+
     @property
     def match_ready(self) -> bool:
-        return bool(self.match["conditions"])
+        """Every searched kind has at least one condition on a property of its own infoblock."""
+        blocks = {c["iblock"] for c in self.match["conditions"]}
+        wanted = {"product": {48}, "offer": {80}, "both": {48, 80}}[self.match["scope"]]
+        return bool(self.match["conditions"]) and bool(blocks & wanted) and (self.match["scope"] != "both" or blocks >= wanted)
 
     def property_ids(self) -> set[int]:
         """Site properties this profile reads from the catalog snapshot."""
@@ -172,13 +185,14 @@ class GenericProfile:
             raise ValueError(f"price.currency: одна из {list(CURRENCIES)}")
         if not isinstance(price.get("catalog_group_id"), int) or price["catalog_group_id"] < 1:
             raise ValueError("price.catalog_group_id: номер типа цены")
-        if Decimal(str(price.get("rounding_step", "1"))) <= 0:
+        if self._finite(price.get("rounding_step", "1"), "price.rounding_step") <= 0:
             raise ValueError("price.rounding_step: положительное число")
         fields = self.export.get("fields", []) if isinstance(self.export, dict) else None
         if fields is None or any(f not in EXPORT_FIELDS for f in fields) or "price" not in fields:
             raise ValueError(f"export.fields: из {list(EXPORT_FIELDS)}, цена обязательна (остатки пока не выгружаются)")
         for name in ("min_change_ratio", "jump_ratio", "row_count_change_ratio"):
-            if Decimal(str(getattr(self, name))) <= 0:
+            value = self._finite(getattr(self, name), name)
+            if value <= 0:
                 raise ValueError(f"{name} must be positive")
         if Decimal(self.jump_ratio) <= 1:
             raise ValueError("jump_ratio must be > 1")

@@ -309,3 +309,26 @@ def test_sheet_by_name_by_index_and_missing_sheet():
         with pytest.raises(R.RecipeBlocked) as error:
             R.extract(sheets, names, R.validate_spec({**WOOD_SPEC, "sheet": pick}))
         assert error.value.code == "SHEET_MISSING"
+
+
+def test_a_fixed_header_row_still_honours_repeated_headers():
+    rows = [["Артикул", "Наименование", "руб"], ["A1", "x", 1], ["Артикул", "Наименование", "руб"], ["A2", "y", 2]]
+    sheets, names, _ = W.read_workbook(xlsx_bytes(rows))
+    out = R.extract(sheets, names, R.validate_spec({**WOOD_SPEC, "header": {"row": 1, "repeat": True}}))
+    assert [r.key for r in out.rows] == ["A1", "A2"] and [b.header_row for b in out.blocks] == [1, 3]
+    # without «repeat» a fixed header row is the only header: the second «Артикул» row is data, not a header (the operator chose the row)
+    plain = R.extract(sheets, names, R.validate_spec({**WOOD_SPEC, "header": {"row": 1}}))
+    assert [b.header_row for b in plain.blocks] == [1]
+
+
+def test_yandex_folder_listing_pages_through_large_folders():
+    key = "https://disk.yandex.ru/d/icwQOJTzzqoeM"
+    seen = []
+
+    def page(params):
+        seen.append(params["offset"])
+        start = params["offset"]
+        items = [{"type": "file", "name": f"f{i}.xls", "path": f"/f{i}.xls", "size": 1, "modified": ""} for i in range(start, min(start + 3, 7))]
+        return Resp(json_body={"type": "dir", "_embedded": {"items": items}})
+    files = F.yandex_list_files(key, session=Session({F.YANDEX_API: page}), page=3)
+    assert [f["name"] for f in files] == [f"f{i}.xls" for i in range(7)] and seen == [0, 3, 6]

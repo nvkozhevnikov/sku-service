@@ -7,6 +7,7 @@
 <p>SKU получает прайс, соединяет его с сайтом по выбранному полю и готовит файлы. На сайт SKU ничего не пишет: импорт делает оператор.</p></div>
 {% if can_manage %}<a class="button" href="/prices/new">Добавить прайс</a>{% endif %}</div>
 {% if notice=='fetched' %}<p class="notice">Получение запущено для всех облачных прайсов бренда. Результат — в колонке «Статус».</p>{% endif %}
+{% if notice=='fetch_problem' %}<p class="notice error">Не все прайсы получены: смотрите статус каждого профиля. Файл можно загрузить вручную.</p>{% endif %}
 {% if notice=='uploaded' %}<p class="notice">Файлы загружены и обработаны. Результат — в колонке «Статус».</p>{% endif %}
 <div class="tablewrap"><table class="wz-table"><thead><tr><th>Бренд</th><th>Профиль</th><th>Источник</th><th>Статус</th><th>Дата прайса</th><th>Последний успешный запуск</th><th>Действия</th></tr></thead><tbody>
 {% for c in cards %}{% set generic = c.profile.kind is defined and c.profile.kind=='generic' %}

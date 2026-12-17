@@ -396,7 +396,10 @@ def _extract_sheet(sheet: SheetData, spec: dict, out: Extracted) -> None:
         pending = []
 
     for row in sheet.rows:
-        is_header_candidate = (row.number == fixed_row) if fixed_row else (current is not None or row.number <= window)
+        if fixed_row:
+            is_header_candidate = row.number == fixed_row or (repeat and current is not None)
+        else:
+            is_header_candidate = current is not None or row.number <= window
         header = _detect_header(row.values, spec) if is_header_candidate else None
         if header is not None:
             if current is not None and not repeat:

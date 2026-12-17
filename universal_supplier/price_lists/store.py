@@ -704,18 +704,15 @@ class PostgresPriceListStore:
             return list(q.fetchall())
 
     def add_snapshot(self, taken_at, property_ids, counts, items_body: bytes, meta_body: bytes, storage) -> int:
-        with self._connect() as c, c.cursor() as q:
+        # One transaction: if a file cannot be written the row is rolled back (rc_runtime has no DELETE right).
+        with self._connect() as c, c.transaction(), c.cursor() as q:
             q.execute("""INSERT INTO price_catalog_snapshots(taken_at,property_ids,counts,items_sha256,items_size,meta_sha256,meta_size)
                          VALUES (%s,%s,%s::jsonb,%s,%s,%s,%s) RETURNING id""",
                       (taken_at, list(property_ids), _json(counts), hashlib.sha256(items_body).hexdigest(), len(items_body),
                        hashlib.sha256(meta_body).hexdigest(), len(meta_body)))
             sid = int(q.fetchone()["id"])
-            try:
-                storage.write_snapshot(sid, "items", items_body)
-                storage.write_snapshot(sid, "meta", meta_body)
-            except OSError:
-                q.execute("DELETE FROM price_catalog_snapshots WHERE id=%s", (sid,))
-                raise
+            storage.write_snapshot(sid, "items", items_body)
+            storage.write_snapshot(sid, "meta", meta_body)
             return sid
 
     def latest_snapshot(self) -> dict | None:
