@@ -44,7 +44,7 @@ ADMIN_ONLY = {
     # Price wizard (ТЗ V2): same rule.  Fetch, upload, test and re-process need prices.process; every other route needs prices.manage.
     "/prices/{code}/test", "/prices/brands/{brand_id}/fetch", "/prices/brands/{brand_id}/upload",
     "/prices/brands", "/prices/new", "/prices/templates/jet", "/prices/templates/maihong", "/prices/catalog/refresh",
-    "/prices/{code}/links/confirm",
+    "/prices/{code}/links/confirm", "/prices/{code}/links/remove",
     "/prices/{code}/step/1", "/prices/{code}/step/2", "/prices/{code}/step/3", "/prices/{code}/step/4",
     "/prices/{code}/recipe/{action}", "/prices/{code}/links", "/prices/{code}/confirm", "/prices/{code}/duplicate",
 }
