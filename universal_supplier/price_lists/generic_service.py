@@ -428,7 +428,7 @@ class GenericMixin:
         counts = {"rows": len(extracted.rows), "skipped": len(extracted.skipped) - len(extracted.blocks), "headers": len(extracted.blocks)}
         summary.update({
             **counts, "recipe": recipe_label, "recipe_version": active["version"] if active else None, "format": read.fmt,
-            "sheets": extracted.used_sheets, "price_date": price_date.isoformat() if price_date else None,
+            "sheets": extracted.used_sheets, "sheet_names": extracted.sheet_names, "price_date": price_date.isoformat() if price_date else None,
             "price_date_text": extracted.price_date_text, "info": read.info,
             "blocks": [{"sheet": b.sheet, "header_row": b.header_row, "columns": b.columns, "by_position": b.by_position, "rows": b.rows}
                        for b in extracted.blocks],
@@ -579,8 +579,14 @@ class GenericMixin:
         age_hours = None
         if last_ready and last_ready.get("finished_at"):
             age_hours = (self.now() - last_ready["finished_at"]).total_seconds() / 3600
-        snapshot = self.snapshots.latest(profile.property_ids()) if isinstance(profile, GenericProfile) else None
         return {"row": row, "profile": profile, "runs": runs, "last_ready": last_ready, "latest": latest, "age_hours": age_hours,
                 "stale": age_hours is not None and age_hours > profile.max_success_age_hours, "recipes": self.recipe_state(code),
-                "snapshot": snapshot, "snapshot_age_minutes": int(snapshot.age(self.now()).total_seconds() // 60) if snapshot else None,
                 "links": self.store.links(row["id"]), "source_run": self._latest_source_run(row["id"])}
+
+    def snapshot_info(self, profile: GenericProfile | None = None) -> dict:
+        """Step 4: the newest snapshot (header and metadata only), its age and whether it has the profile's properties."""
+        info = self.snapshots.latest_info()
+        if info is None:
+            return {"snapshot": None, "age_minutes": None, "covers": False}
+        return {"snapshot": info, "age_minutes": int(info.age(self.now()).total_seconds() // 60),
+                "covers": info.covers(profile.property_ids()) if profile else True}

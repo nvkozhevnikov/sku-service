@@ -7,7 +7,8 @@
 <p>SKU читает каталог сайта только на чтение и ничего в нём не меняет. Совпадение — точное, по тексту. Похожее название — только подсказка, не основание для обновления.</p></div></div>
 {% if notice=='snapshot' %}<p class="notice">Снимок каталога прочитан.</p>{% endif %}
 <section class="panel"><h3>Снимок каталога сайта</h3>
-{% if snapshot %}<p>Снимок №{{snapshot.snapshot_id}} от {{snapshot.taken_at|msk}} · возраст <strong>{{o.snapshot_age_minutes}} мин</strong> · карточек: {{snapshot.items|length}} (товары {{snapshot.counts.products}}, ТП {{snapshot.counts.offers}}).
+{% if snapshot %}<p>Снимок №{{snapshot.snapshot_id}} от {{snapshot.taken_at|msk}} · возраст <strong>{{snapshot_age}} мин</strong> · карточек: {{snapshot.items_count}} (товары {{snapshot.counts.products}}, ТП {{snapshot.counts.offers}}).
+{% if not snapshot_covers %}<br><span class="wz-error">В снимке нет некоторых выбранных свойств профиля: следующий запуск прочитает сайт заново (≈3 минуты). Можно сделать это сейчас кнопкой ниже.</span>{% endif %}
 Проверка на примерах берёт снимок не старше 60 минут, запуск для файла — не старше 15 минут, иначе читает сайт заново (около 3 минут).</p>
 {% else %}<p class="notice warning">Снимка каталога пока нет, поэтому список полей Битрикса недоступен. Можно сохранить черновик с номерами свойств вручную, но результат нельзя считать проверенным. Нажмите «Прочитать каталог сайта» (около 3 минут).</p>{% endif %}
 <form method="post" action="/prices/catalog/refresh"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="code" value="{{code}}"><button class="secondary"{% if not can_manage %} disabled{% endif %}>Прочитать каталог сайта заново</button></form></section>

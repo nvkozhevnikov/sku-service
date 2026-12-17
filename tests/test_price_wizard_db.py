@@ -47,6 +47,9 @@ def pg():
 def test_wizard_store_constraints_and_methods(pg, tmp_path):
     store, config = pg
     token = uuid.uuid4().hex[:8]
+    with psycopg.connect(**config.kwargs(), autocommit=True) as c:
+        matching_brands = c.execute("SELECT count(*) FROM brands").fetchone()[0]
+    assert store.approved_brand_aliases() is not None
     brand_id = store.create_brand(f"Бренд {token}", f"бренд {token}", None)
     with pytest.raises(BrandExists):
         store.create_brand(f"БРЕНД {token}", f"бренд {token}", None)
@@ -111,6 +114,8 @@ def test_wizard_store_constraints_and_methods(pg, tmp_path):
     latest = store.latest_snapshot()
     assert latest["id"] >= sid and latest["property_ids"] == [1090, 1342] or latest["id"] > sid
     assert storage.read_snapshot(sid, "items", __import__("hashlib").sha256(b"[]").hexdigest()) == b"[]"
+    with psycopg.connect(**config.kwargs(), autocommit=True) as c:                       # a price brand never touches the matching `brands`
+        assert c.execute("SELECT count(*) FROM brands").fetchone()[0] == matching_brands
 
 
 def test_full_wizard_run_on_postgres(pg, tmp_path):

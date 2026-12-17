@@ -260,13 +260,14 @@ def register(app, ctx) -> None:
         user = guard(request)
         svc, o = generic(code)
         profile = o["profile"]
-        snapshot = o["snapshot"]
+        info = svc.snapshot_info(profile)
+        snapshot = info["snapshot"]
         meta = snapshot.meta if snapshot else None
         product_props = sorted((p for p in (meta.properties if meta else []) if p["iblock"] == 48 and p["active"]), key=lambda p: p["name"].lower())
         offer_props = sorted((p for p in (meta.properties if meta else []) if p["iblock"] == 80 and p["active"]), key=lambda p: p["name"].lower())
         return render(request, "price_step4.html", user, title=profile.title, step=4, code=code, o=o, p=profile, meta=meta,
                       product_props=product_props, offer_props=offer_props, fields=profile.parse["fields"], max_conditions=MAX_CONDITIONS,
-                      brands=(meta.brands if meta else []), snapshot=snapshot)
+                      brands=(meta.brands if meta else []), snapshot=snapshot, snapshot_age=info["age_minutes"], snapshot_covers=info["covers"])
 
     @app.post("/prices/{code}/step/4")
     async def step4_save(request: Request, code: str):
@@ -274,7 +275,7 @@ def register(app, ctx) -> None:
         PriceWizardError, _, _ = errors()
         svc, o = generic(code)
         profile = o["profile"]
-        snapshot = o["snapshot"]
+        snapshot = svc.snapshot_info(profile)["snapshot"]
         meta = snapshot.meta if snapshot else None
 
         def prop(spec: str):

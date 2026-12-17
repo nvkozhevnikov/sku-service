@@ -15,7 +15,8 @@
 <select id="brand_id" name="brand_id" required><option value="">— выберите —</option>{% for b in brands %}<option value="{{b.id}}"{% if selected==b.id %} selected{% endif %}>{{b.display_name}}</option>{% endfor %}</select>
 {% if not brands %}<small>Брендов пока нет: добавьте первый справа.</small>{% endif %}</div>
 <div class="wz-field"><label for="title">Название профиля</label><input id="title" name="title" value="{{suggestion}}" maxlength="120" placeholder="Например: JET · Металл"><small>Если оставить пустым, возьмём название бренда. Код профиля создаём латиницей сами.</small></div>
-<div class="wz-actions"><span class="left"><a href="/prices">Отмена</a></span><button{% if not can_manage %} disabled{% endif %}>Создать черновик и перейти к шагу 2</button></div></form></section>
+<div class="wz-actions"><span class="left"><a href="/prices">Отмена</a></span><button{% if not can_manage %} disabled{% endif %}>Создать черновик и перейти к шагу 2</button></div></form>
+<script nonce="{{csp_nonce}}">(function(){var b=document.getElementById('brand_id'),t=document.getElementById('title');if(!b||!t)return;b.addEventListener('change',function(){var o=b.options[b.selectedIndex];if(o&&o.value&&(!t.value||/ · $/.test(t.value)||t.dataset.auto)){t.value=o.text+' · ';t.dataset.auto='1'}});t.addEventListener('input',function(){delete t.dataset.auto})})();</script></section>
 <section class="panel"><h3>Нет бренда? Добавьте</h3>
 <form method="post" action="/prices/brands"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
 <div class="wz-field"><label for="name">Название бренда</label><input id="name" name="name" maxlength="100" required><small>Если такой бренд уже есть, SKU предложит его (сравнение после нормализации, «JET» = «jet» = «JЕТ»).</small></div>

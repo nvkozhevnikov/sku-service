@@ -443,3 +443,37 @@ def test_a_composite_key_of_two_fields_joins_with_and(tmp_path):
     finally:
         for item in site_props:
             PROPERTIES.remove(item)
+
+
+def test_brand_aliases_from_matching_are_used_for_duplicates(tmp_path):
+    service, store, _ = make_service(tmp_path)
+    store.brand_alias_map = {"джет": "jet"}                      # an approved alias in brand_aliases
+    brand, created = service.create_brand(1, "JET")
+    assert created
+    same, again = service.create_brand(1, "Джет")
+    assert not again and same["id"] == brand["id"]
+
+
+def test_scheduler_gets_cloud_profiles_once_per_day_but_only_when_switched_on(jet):
+    from universal_supplier.price_lists.runtime import PriceListScheduler
+    service, store, _ = jet
+    service.clock["now"] = NOW.replace(hour=7)                    # 10:00 MSK, after 08:00
+    scheduler = PriceListScheduler(service, now=lambda: service.clock["now"])
+    assert scheduler.tick() == []                                 # new profiles have the schedule off by default
+    service.update_generic("jet-derevo", 1, "включить расписание", schedule_enabled=True)
+    started = scheduler.tick()
+    assert len(started) == 1 and store.run(started[0])["trigger"] == "schedule" and store.run(started[0])["status"] == "READY"
+    assert scheduler.tick() == []                                 # once per Moscow day
+
+
+def test_overview_and_index_do_not_load_the_catalog_snapshot(jet):
+    service, store, site = jet
+    service.upload_and_process("jet-derevo", DEREVO_NAME, DEREVO, 1)
+    service.snapshots._loaded = None
+    loads = []
+    original = service.storage.read_snapshot
+    service.storage.read_snapshot = lambda *a, **k: (loads.append(a[1]), original(*a, **k))[1]
+    service.overview("jet-derevo")
+    assert loads == []
+    info = service.snapshot_info(load_profile(service.profile_row("jet-derevo")["config"]))
+    assert loads == ["meta"] and info["snapshot"].items_count == len(site.products) and info["covers"]

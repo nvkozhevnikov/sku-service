@@ -156,6 +156,7 @@ class InMemoryPriceListStore:
         self.links_list: list[dict] = []
         self.generic_rows_by_run: dict[int, list[dict]] = {}
         self.snapshots: dict[int, dict] = {}
+        self.brand_alias_map: dict[str, str] = {}  # approved alias (normalized) -> brand (normalized), as brand_aliases + brands
 
     def _next(self, name):
         self._ids[name] += 1
@@ -255,6 +256,9 @@ class InMemoryPriceListStore:
         return list(self._supplier_items.get(supplier_code, []))
 
     # ---- price wizard: brands, profiles, recipes, links, generic rows, snapshots
+    def approved_brand_aliases(self) -> dict[str, str]:
+        return dict(self.brand_alias_map)
+
     def brands(self) -> list[dict]:
         return sorted((dict(b) for b in self.brands_by_id.values()), key=lambda b: b["display_name"].lower())
 
@@ -567,6 +571,12 @@ class PostgresPriceListStore:
             return items
 
     # ---- price wizard: brands, profiles, recipes, links, generic rows, snapshots (migration 028)
+    def approved_brand_aliases(self) -> dict[str, str]:
+        """Approved synonyms of matching brands (brand_aliases -> brands.normalized_name), read only."""
+        with self._connect() as c, c.cursor() as q:
+            q.execute("""SELECT a.normalized_alias, b.normalized_name FROM brand_aliases a JOIN brands b ON b.id=a.brand_id WHERE a.approved""")
+            return {row["normalized_alias"]: row["normalized_name"] for row in q.fetchall()}
+
     def brands(self) -> list[dict]:
         with self._connect() as c, c.cursor() as q:
             q.execute("SELECT * FROM price_brands ORDER BY lower(display_name)")

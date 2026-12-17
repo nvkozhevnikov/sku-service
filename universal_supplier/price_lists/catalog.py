@@ -79,6 +79,26 @@ class CatalogSnapshot:
         return parent.values(brand_property_id) if parent else ()
 
 
+@dataclass
+class SnapshotInfo:
+    """Snapshot header and metadata without the 60k items: what step 4 needs to list properties and brands."""
+    snapshot_id: int
+    taken_at: datetime
+    property_ids: tuple[int, ...]
+    counts: dict
+    meta: SnapshotMeta
+
+    @property
+    def items_count(self) -> int:
+        return int(self.counts.get("products", 0)) + int(self.counts.get("offers", 0))
+
+    def age(self, now: datetime) -> timedelta:
+        return now - self.taken_at
+
+    def covers(self, property_ids) -> bool:
+        return {int(p) for p in property_ids} <= set(self.property_ids)
+
+
 def _values(raw) -> tuple[str, ...]:
     """All non-empty values of a Bitrix property cell as stripped strings."""
     if raw is None:
@@ -238,6 +258,17 @@ class SnapshotProvider:
     def latest(self, property_ids: set[int] | None = None) -> CatalogSnapshot | None:
         """Newest stored snapshot (any age) for showing meta and age; None if there is none."""
         return self._cached({int(p) for p in property_ids or ()})
+
+    def latest_info(self) -> SnapshotInfo | None:
+        """Newest snapshot's header and metadata (any property set); reads only the small meta file."""
+        record = self.store.latest_snapshot()
+        if record is None:
+            return None
+        try:
+            meta = meta_from_json(self.storage.read_snapshot(record["id"], "meta", record["meta_sha256"]))
+        except (OSError, ValueError, KeyError):
+            return None
+        return SnapshotInfo(record["id"], record["taken_at"], tuple(record["property_ids"]), record["counts"], meta)
 
     def _known_properties(self) -> set[int]:
         record = self.store.latest_snapshot()
