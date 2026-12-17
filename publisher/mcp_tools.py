@@ -245,10 +245,16 @@ def coverage_report(ctx: ToolContext, args: dict) -> dict:
     group = args.get("group_by") or "supplier"
     if group not in COVERAGE_GROUPS:
         raise ToolError("BAD_ARGUMENT", f"group_by: {', '.join(COVERAGE_GROUPS)}")
-    rows = ctx.sku.coverage(group, int(args.get("limit") or 50))
+    limit = int(args.get("limit") or MAX_PAGE)
+    if not 1 <= limit <= MAX_PAGE:
+        raise ToolError("BAD_ARGUMENT", f"limit от 1 до {MAX_PAGE}")
+    rows = ctx.sku.coverage(group, limit)
+    truncated = len(rows) > limit
     result = cov.with_shares({"key": r["key"], "total": r["total"], "linked": r["linked"], "matched": r["matched"],
-                              **external(label=r["label"])} for r in rows)
-    return {"group_by": group, **result, "turnover": None if not ctx.dwh_enabled else "not_built",
+                              **external(label=r["label"])} for r in rows[:limit])
+    return {"group_by": group, **result, "truncated": truncated,
+            "totals_cover": "only the returned rows: raise limit (up to 100) or narrow the group" if truncated else "all groups",
+            "turnover": None if not ctx.dwh_enabled else "not_built",
             "note": ("supplier: активные карточки поставщика и сколько из них связано с товаром сайта; brand и section: "
                      "товары сайта и сколько из них есть у поставщиков. Оборот появится с витриной DWH (Э7).")}
 

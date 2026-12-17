@@ -12,7 +12,8 @@
     "publisher_worker has no member yet: the executor comes with E2. When the channel loop moves out of the web process, a login role replaces the membership.",
     "apply_log has no UPDATE or DELETE for anyone; a trigger refuses both and TRUNCATE even for the owner.",
     "Secret values are never granted or stored: targets.secret_file is a file name inside runtime-secrets.",
-    "E1: the MCP server connects as the login role publisher_mcp, a member of publisher_app. Its password is set by the database owner and stored as runtime-secrets/publisher-mcp-db.password (0400, uid 10001). Never write it here."
+    "E1: the MCP server connects as the login role publisher_mcp, a member of publisher_app. Its password is set by the database owner and stored as runtime-secrets/publisher-mcp-db.password (0400, uid 10001). Never write it here.",
+    "E1 deploy on VM 103 (2026-12-17) found two more steps: GRANT CONNECT ON DATABASE <database> TO publisher_mcp (the database has no public CONNECT), and a pg_hba.conf line for publisher_mcp (the file lists the allowed roles)."
   ],
   "roles": {
     "publisher_app": {
@@ -69,6 +70,7 @@
     "GRANT publisher_app TO rc_runtime",
     "GRANT channels_worker TO rc_runtime",
     "CREATE ROLE publisher_mcp LOGIN",
-    "GRANT publisher_app TO publisher_mcp"
+    "GRANT publisher_app TO publisher_mcp",
+    "GRANT CONNECT ON DATABASE <database> TO publisher_mcp"
   ]
 }
