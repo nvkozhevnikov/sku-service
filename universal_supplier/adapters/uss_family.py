@@ -116,12 +116,17 @@ def _foreign_link(cell, page_url: str) -> bool:
     return False
 
 
+def _blank(value: str) -> bool:
+    """An empty cell or a dash: the column has no product in this block."""
+    return value.strip() in {"", "-", "\u2013", "\u2014"}
+
+
 def _aligned(open_block: list[dict], values: list[str]) -> bool:
     """Every article column has its own cell and no cell stands without an article."""
     columns = {block["column"] for block in open_block}
-    if any(index >= len(values) or not values[index] for index in columns):
+    if any(index >= len(values) or _blank(values[index]) for index in columns):
         return False
-    return all(not value for index, value in enumerate(values) if index not in columns)
+    return all(_blank(value) for index, value in enumerate(values) if index not in columns)
 
 
 def _label_table(table, title: str) -> list[_Member]:
@@ -146,8 +151,8 @@ def _label_table(table, title: str) -> list[_Member]:
             open_block = []
             article_rows += 1
             for index, value in enumerate(values):
-                if not value:
-                    # A narrower block under a wider header: an empty cell sells nothing.
+                if _blank(value):
+                    # A narrower block under a wider header, or a dash: nothing is sold here.
                     continue
                 split = _split_article(value)
                 if split is None:
