@@ -1,17 +1,22 @@
 {
   "format": "runtime-grants-addendum/v1",
   "extends": "RUNTIME_GRANTS_REFERENCE.json (the server package; the file is not in this repository)",
-  "migrations": ["028_publisher.sql", "029_supply_channels.sql"],
+  "migrations": [
+    "028_publisher.sql",
+    "029_supply_channels.sql",
+    "030_publisher_price_settings.sql"
+  ],
   "notes": [
     "The migrations grant only when the role exists. The database owner creates the roles first (RUNBOOK.md 6.3).",
     "Roles are NOLOGIN groups in E0. The web process connects as rc_runtime, so rc_runtime becomes a member of publisher_app and channels_worker.",
     "publisher_worker has no member yet: the executor comes with E2. When the channel loop moves out of the web process, a login role replaces the membership.",
     "apply_log has no UPDATE or DELETE for anyone; a trigger refuses both and TRUNCATE even for the owner.",
-    "Secret values are never granted or stored: targets.secret_file is a file name inside runtime-secrets."
+    "Secret values are never granted or stored: targets.secret_file is a file name inside runtime-secrets.",
+    "E1: the MCP server connects as the login role publisher_mcp, a member of publisher_app. Its password is set by the database owner and stored as runtime-secrets/publisher-mcp-db.password (0400, uid 10001). Never write it here."
   ],
   "roles": {
     "publisher_app": {
-      "purpose": "Panel and MCP: read SKU, write plans, rules and channel passports",
+      "purpose": "Panel and MCP: read SKU, write plans, rules, channel passports and MCP clients",
       "statements": [
         "GRANT USAGE ON SCHEMA publisher TO publisher_app",
         "GRANT SELECT ON ALL TABLES IN SCHEMA publisher TO publisher_app",
@@ -26,7 +31,8 @@
         "GRANT INSERT, UPDATE ON supply_channels.source_files TO publisher_app",
         "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA supply_channels TO publisher_app",
         "GRANT SELECT ON public.suppliers TO publisher_app",
-        "GRANT UPDATE (channel_kind, updated_at) ON public.suppliers TO publisher_app"
+        "GRANT UPDATE (channel_kind, updated_at) ON public.suppliers TO publisher_app",
+        "GRANT SELECT ON public.catalog_products, public.brands, public.catalog_product_identifiers, public.sterbrust_products, public.source_products, public.offers, public.product_media, public.product_properties, public.product_matches, public.review_cases TO publisher_app"
       ]
     },
     "publisher_worker": {
@@ -61,6 +67,8 @@
     "CREATE ROLE publisher_worker NOLOGIN",
     "CREATE ROLE channels_worker NOLOGIN",
     "GRANT publisher_app TO rc_runtime",
-    "GRANT channels_worker TO rc_runtime"
+    "GRANT channels_worker TO rc_runtime",
+    "CREATE ROLE publisher_mcp LOGIN",
+    "GRANT publisher_app TO publisher_mcp"
   ]
 }

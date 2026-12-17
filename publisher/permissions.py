@@ -1,9 +1,8 @@
 """Permission names of the publisher (ТЗ 11).
 
-Release E0 serves ``/publisher`` to the ADMIN role only: ``access_policy.request_permission`` returns
-``accounts.admin`` for a path it does not know, and ADR-025 keeps that file out of this release (a change would reset the
-engine fingerprint a second time).  The names are fixed here so the later release that teaches ``access_policy``
-about them (one engine change, listed in its ADR) has one source.
+Release E1 teaches ``universal_supplier/control_plane/access_policy.py`` these names and the path rules for
+``/publisher`` (one engine change, listed in ADR-028).  This module stays the source of the names; a test compares it with
+the engine table.  The prefixes are «explicit only»: a user with no permission list gets none of them, only ADMIN does.
 """
 from __future__ import annotations
 

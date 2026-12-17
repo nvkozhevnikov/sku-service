@@ -31,6 +31,15 @@ def build_channel_service(ctx, switches: config.Switches):
     return build_service(db_config, getattr(ctx.store, "connection_factory", None))
 
 
+def build_client_store(ctx):
+    """MCP clients on the panel database, or None when this panel has no PostgreSQL."""
+    db_config = getattr(getattr(ctx, "store", None), "config", None)
+    if db_config is None:
+        return None
+    from ..clients import ClientStore
+    return ClientStore(db_config, connection_factory=getattr(ctx.store, "connection_factory", None))
+
+
 def mount(app, ctx) -> None:
     switches = config.load()
     app.state.publisher_switches = switches
@@ -40,6 +49,7 @@ def mount(app, ctx) -> None:
     app.state.channel_service = service
     if switches.enabled:
         from .router import register
+        app.state.client_store = build_client_store(ctx)
         register(app, ctx, switches)
     if switches.supply_channels_enabled and service is not None:
         from supply_channels.runtime import start_worker_thread

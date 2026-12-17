@@ -13,7 +13,7 @@ from typing import Mapping, Sequence
 from . import types as t
 
 ALLOWED_CURRENCIES = ("RUB", "USD", "EUR", "CNY")
-VAT_RATE = Decimal("0.20")
+DEFAULT_VAT_RATE = Decimal("0.20")        # only the starting value of a rule; the owner changes the rate in the rule (15.13)
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,8 @@ class PriceRule:
     selection: str = "source_priority"           # source_priority | max | min
     markup: Decimal = Decimal("1")
     vat_mode: str = "as_is"                       # as_is | add_vat | strip_vat
+    vat_rate: Decimal = DEFAULT_VAT_RATE          # set in the rule, not in code (owner 17.12.2026)
+    dealer_markup: Decimal | None = None          # own markup when the rule wants RRP and a supplier has only a Dealer price
     rounding: Decimal = Decimal("1")
     min_change_pct: Decimal = Decimal("1")
     max_fx_age_days: int = 3
@@ -34,6 +36,7 @@ class SourcePrice:
     value: Decimal | None
     currency: str | None
     vat_included: bool | None
+    price_type: str | None = None                 # RRP | dealer | ...; None = the supplier gives one price of the rule's type
 
 
 @dataclass(frozen=True)
@@ -55,7 +58,7 @@ def _round(amount: Decimal, step: Decimal) -> Decimal:
 
 
 def to_site_rub(source: SourcePrice, rule: PriceRule, *, site_wants_vat: bool, fx: Mapping[str, Fx],
-                today: date) -> tuple[Decimal | None, str, dict]:
+                today: date, extra_markup: Decimal = Decimal("1")) -> tuple[Decimal | None, str, dict]:
     """One supplier price -> rubles for the site, or ``(None, reason, evidence)``."""
     if source.state == "price_on_request":
         return None, t.PRICE_ON_REQUEST, {"supplier": source.supplier}
@@ -72,24 +75,55 @@ def to_site_rub(source: SourcePrice, rule: PriceRule, *, site_wants_vat: bool, f
         amount = amount * rate.rate_per_unit
         evidence.update(fx_rate=str(rate.rate_per_unit), fx_date=rate.rate_date.isoformat())
     if source.vat_included is not None and site_wants_vat != source.vat_included:
-        amount = amount * (1 + VAT_RATE) if site_wants_vat else amount / (1 + VAT_RATE)
+        amount = amount * (1 + rule.vat_rate) if site_wants_vat else amount / (1 + rule.vat_rate)
         evidence["vat_adjusted"] = "added" if site_wants_vat else "stripped"
-    amount = amount * rule.markup
+        evidence["vat_rate"] = str(rule.vat_rate)
+    amount = amount * rule.markup * extra_markup
     evidence["markup"] = str(rule.markup)
+    if extra_markup != 1:                   # own markup on a dealer price (owner 17.12.2026)
+        evidence.update(dealer_markup=str(extra_markup), price_type_used="dealer")
     return _round(amount, rule.rounding), "", evidence
+
+
+def pick_typed(sources: Sequence[SourcePrice], rule: PriceRule) -> tuple[list[tuple[SourcePrice, Decimal]], list[tuple[str, dict]]]:
+    """One price per supplier by the price type of the rule (owner 17.12.2026).
+
+    The operator chooses the type (RRP or dealer).  A supplier with only a dealer price for a rule that wants another
+    type gets the operator's own markup (``dealer_markup``); with no markup set, no price is built for that supplier.
+    A source without a type is taken as it is.  Returns ``(source, extra markup)`` pairs and the problems.
+    """
+    chosen: list[tuple[SourcePrice, Decimal]] = [(s, Decimal("1")) for s in sources if s.price_type is None]
+    problems: list[tuple[str, dict]] = []
+    by_supplier: dict[str, list[SourcePrice]] = {}
+    for source in sources:
+        if source.price_type is not None:
+            by_supplier.setdefault(source.supplier, []).append(source)
+    for supplier, items in by_supplier.items():
+        exact = [i for i in items if i.price_type == rule.price_type]
+        if exact:
+            chosen.append((exact[0], Decimal("1")))
+            continue
+        dealer = [i for i in items if i.price_type == "dealer"]
+        if dealer and rule.dealer_markup is not None:
+            chosen.append((dealer[0], rule.dealer_markup))
+        else:
+            problems.append(("PRICE_TYPE_MISSING", {"supplier": supplier, "wanted": rule.price_type,
+                                                    "have": sorted({str(i.price_type) for i in items})}))
+    return chosen, problems
 
 
 def build_price(sources: Sequence[SourcePrice], rule: PriceRule, *, priority: Sequence[str], current: Decimal | None,
                 site_wants_vat: bool, fx: Mapping[str, Fx], today: date) -> PriceResult:
     """The price for one product from every supplier that has it (ТЗ 8.3.1-8.3.5)."""
     converted: list[tuple[str, Decimal, dict]] = []
-    problems: list[tuple[str, dict]] = []
-    for source in sources:
-        value, reason, evidence = to_site_rub(source, rule, site_wants_vat=site_wants_vat, fx=fx, today=today)
+    typed, problems = pick_typed(sources, rule)
+    for source, extra in typed:
+        value, reason, evidence = to_site_rub(source, rule, site_wants_vat=site_wants_vat, fx=fx, today=today,
+                                              extra_markup=extra)
         if value is None:
             problems.append((reason, evidence))
-        else:
-            converted.append((source.supplier, value, evidence))
+            continue
+        converted.append((source.supplier, value, evidence))
     if not converted:
         reason, evidence = problems[0] if problems else ("NO_PRICE", {})
         flags = frozenset({t.PRICE_ON_REQUEST}) if reason == t.PRICE_ON_REQUEST else frozenset()
