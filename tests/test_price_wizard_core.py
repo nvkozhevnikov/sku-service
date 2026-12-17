@@ -198,7 +198,8 @@ def test_recipe_schema_rejects_unknown_operations_and_bad_values():
     for bad, text in [
         ({**WOOD_SPEC, "script": "print(1)"}, "неизвестные ключи"),
         ({**WOOD_SPEC, "schema": "price-recipe/2"}, "schema"),
-        ({**WOOD_SPEC, "header": {"levels": 2}}, "этап 3"),
+        ({**WOOD_SPEC, "header": {"levels": 3}}, "1 или 2"),
+        ({**WOOD_SPEC, "fields": {**WOOD_SPEC["fields"], "price": {"headers": ["руб"], "group": ["Склад"]}}}, "двухуровневой"),
         ({**WOOD_SPEC, "header": {"eval": "x"}}, "неизвестные ключи"),
         ({"schema": "price-recipe/1", "fields": {"article": {"headers": ["a"]}}}, "price"),
         ({"schema": "price-recipe/1", "fields": {"price": {"headers": ["a"]}}}, "article"),

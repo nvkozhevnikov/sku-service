@@ -22,7 +22,9 @@
 <div class="wz-field"><label for="name">Название бренда</label><input id="name" name="name" maxlength="100" required><small>Если такой бренд уже есть, SKU предложит его (сравнение после нормализации, «JET» = «jet» = «JЕТ»).</small></div>
 <button class="secondary"{% if not can_manage %} disabled{% endif %}>Добавить бренд</button></form>
 <h3 style="margin-top:22px">Готовые профили</h3><p class="wz-hint">JET · Дерево и JET · Металл создаются как черновики. Правила для «Металла» сохраняются черновиком: проверьте их на файле и примените на шаге 3.</p>
-<form method="post" action="/prices/templates/jet"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="secondary"{% if not can_manage %} disabled{% endif %}>Создать JET · Дерево и JET · Металл</button></form></section>
+<form method="post" action="/prices/templates/jet"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="secondary"{% if not can_manage %} disabled{% endif %}>Создать JET · Дерево и JET · Металл</button></form>
+<p class="wz-hint" style="margin-top:14px">Майхонг · Прайс и остатки: двухуровневая шапка, цены в RUB и CNY, остатки склада, пути и производства отдельно. На сайте нет поля с кодом Майхонг, поэтому код связывается с карточкой в SKU (шаг 5).</p>
+<form method="post" action="/prices/templates/maihong"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="secondary"{% if not can_manage %} disabled{% endif %}>Создать Майхонг · Прайс и остатки</button></form></section>
 </div>
 {% else %}
 <section class="panel"><form method="post" action="/prices/{{code}}/step/1"><input type="hidden" name="csrf_token" value="{{csrf_token}}">

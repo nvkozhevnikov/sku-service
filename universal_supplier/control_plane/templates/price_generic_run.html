@@ -10,7 +10,7 @@
 {% else %}
 <p>{{trigger_labels.get(run.trigger, run.trigger)}} · {{run.started_at|msk}} · файл «{{run.source_name or '—'}}»{% if sm.recipe %} · {{sm.recipe}}{% endif %}
 {% if sm.snapshot %} · снимок сайта №{{sm.snapshot.id}}, возраст {{(sm.snapshot.age_seconds // 60)}} мин{% endif %}
-{% if run.fx %} · курс {{run.fx.currency}} {{run.fx.value}} за {{run.fx.nominal}}{% endif %}</p>
+{% if run.fx and run.fx.rates %}{% for r in run.fx.rates %} · курс {{r.currency}} {{r.value}} за {{r.nominal}}{% endfor %}{% elif run.fx %} · курс {{run.fx.currency}} {{run.fx.value}} за {{run.fx.nominal}}{% endif %}</p>
 {% if run.status!='READY' %}<p class="notice error">Результат не выдан.{% for b in run.blockers %} <strong>{{b[0]}}</strong>: {{b[1]}}.{% endfor %}{% if run.error_code %} {{run.error_code}} {{run.error_detail}}.{% endif %}
 {% if o.last_ready and o.last_ready.id!=run.id %} Последний готовый результат: <a href="/prices/{{code}}/runs/{{o.last_ready.id}}">запуск №{{o.last_ready.id}} от {{o.last_ready.finished_at|msk}}</a> — он сохранён и не выдаётся за новый.{% endif %}</p>{% endif %}
 {% for w in run.warnings %}<p class="notice warning">{{w[0]}}: {{w[1]}}</p>{% endfor %}
@@ -21,17 +21,21 @@
 {% for key, label in g.items() if key %}<a role="listitem" class="{{'current' if selected==key}}" href="?status={{key}}"><strong>{{sts.get('group_' ~ key, 0)}}</strong>{{label}}</a>{% endfor %}
 <a role="listitem" class="{{'current' if selected=='import'}}" href="?status=import"><strong>{{sts.import_products|default(0)}} / {{sts.import_offers|default(0)}}</strong>В файле импорта: товары / ТП</a></div>
 <p>Фильтр: {% for key, label in g.items() %}<a class="wz-badge {{'ok' if selected==key}}" href="?status={{key}}">{{label}}</a> {% endfor %}<a class="wz-badge {{'ok' if selected=='import'}}" href="?status=import">Готовые к импорту</a></p>
+{% set flag_names = {'LINK_REQUIRED':'Нужна связь','DUPLICATE_KEY_DIFFERENT':'Дубликат кода','KEY_EMPTY':'Пустой код','IN_REPAIR':'Ремонт','ZERO_STOCK':'Нулевой остаток','PROMO':'Акция'} %}
+{% if p.link_mode or sts.flag_IN_REPAIR or sts.flag_ZERO_STOCK or sts.flag_PROMO %}<p class="wz-hint">Отдельные счётчики (строка может входить в несколько): {% for key, label in flag_names.items() %}{{label}} — <strong>{{sts.get('flag_' ~ key, 0)}}</strong>{% if not loop.last %} · {% endif %}{% endfor %}.
+{% if p.link_mode %} <a href="/prices/{{code}}/links?run={{run.id}}">Нужна связь: открыть список с подсказками по модели (точных подсказок {{sts.get('hint_single', 0)}}, приблизительных {{sts.get('hint_close', 0)}})</a>.{% endif %}</p>{% endif %}
 {% if sm.sibling_note %}<p class="wz-hint">«Нет в прайсе» считается по последним успешным запускам всех профилей бренда с той же областью: {{sm.sibling_note}}. Это только информация: отсутствие позиции не обнуляет цену и не снимает товар с продажи.</p>{% endif %}
 
-<div class="tablewrap"><table class="wz-table"><thead><tr><th>Код в файле</th><th>Название</th><th>ID и тип в Битриксе</th><th>Было</th><th>Станет</th><th>Статус</th><th>Источник / причина</th></tr></thead><tbody>
+<div class="tablewrap"><table class="wz-table"><thead><tr><th>Код в файле</th><th>Название</th><th>ID и тип в Битриксе</th><th>Было</th><th>Станет</th>{% if p.currency_field %}<th>В прайсе</th>{% endif %}{% if 'wh_free' in p.parse.fields %}<th>Остаток: склад всего / резерв / доступно · в пути · произв.</th>{% endif %}<th>Статус</th><th>Источник / причина</th></tr></thead><tbody>
 {% for r in rows %}{% set v = r['values'] or {} %}<tr>
 <td>{{v._article or r.row_key or '—'}}</td>
 <td>{{(r.source_values or {}).name or v._target_name or ''}}</td>
 <td>{% if r.target_id %}{{'ТП' if r.target_kind=='offer' else 'товар'}} {{r.target_id}}{% if r.parent_id %} (родитель {{r.parent_id}}){% endif %}{% elif v._candidates %}кандидаты: {{v._candidates|join(', ')}}{% else %}—{% endif %}</td>
 <td>{{v._site_price if v._site_price else '—'}}</td><td>{{v._price_rub if v._price_rub else ('0' if v._price_state=='ZERO_PRICE' else '—')}}</td>
+{% if p.currency_field %}<td>{% if (r.source_values or {}).price %}{{r.source_values.price}} {{v._currency}}{% else %}—{% endif %}</td>{% endif %}{% if 'wh_free' in p.parse.fields %}{% set sv = r.source_values or {} %}<td>{{sv.wh_total or '0'}} / {{sv.wh_reserved or '0'}} / <strong>{{sv.wh_free or '0'}}</strong> · {{sv.transit_free or '0'}} · {{sv.prod_free or '0'}}</td>{% endif %}
 <td>{{row_labels.get(r.status, r.status)}}</td>
 <td>{% if r.source_row %}лист «{{r.sheet}}», строка {{r.source_row}}{% endif %}{% for c in r.reasons %}<br>{{reason_labels.get(c, c)}}{% endfor %}{% for c in r.warnings %}<br><em>{{warning_labels.get(c, c)}}</em>{% endfor %}{% if v._dups %}<br>повтор в строках: {{v._dups|join(', ')}}{% endif %}{% if v._control %}<br>на сайте: {{v._control}}{% endif %}</td></tr>
-{% else %}<tr><td colspan="7">В этой группе строк нет.</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<tr><td colspan="9">В этой группе строк нет.</td></tr>{% endfor %}</tbody></table></div>
 {% if rows_total > rows|length %}<p class="wz-hint">Показано {{rows|length}} из {{rows_total}}. Полный список — в отчёте.</p>{% endif %}
 <div class="wz-actions">{% if files.kda and run.status=='READY' %}<a class="button" href="/prices/{{code}}/runs/{{run.id}}/files/kda">Скачать XLSX для импорта{% if not sm.kda_profiles_confirmed %} (На проверку){% endif %}</a>{% endif %}
 {% if files.report %}<a class="button secondary" href="/prices/{{code}}/runs/{{run.id}}/files/report">Скачать отчёт</a>{% endif %}

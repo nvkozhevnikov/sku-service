@@ -158,11 +158,12 @@ def test_duplicate_profile_and_links_through_the_browser(tmp_path, monkeypatch):
 # ----------------------------------------------------------------------------- permissions of every route
 
 MANAGE_POSTS = [
-    "/prices/brands", "/prices/new", "/prices/templates/jet", "/prices/catalog/refresh",
+    "/prices/brands", "/prices/new", "/prices/templates/jet", "/prices/templates/maihong", "/prices/catalog/refresh",
     "/prices/jet-derevo/step/1", "/prices/jet-derevo/step/2", "/prices/jet-derevo/step/3", "/prices/jet-derevo/step/4",
     "/prices/jet-derevo/recipe/save", "/prices/jet-derevo/recipe/test", "/prices/jet-derevo/recipe/apply",
     "/prices/jet-derevo/recipe/rollback", "/prices/jet-derevo/recipe/disable",
-    "/prices/jet-derevo/links", "/prices/jet-derevo/confirm", "/prices/jet-derevo/duplicate", "/prices/kami-main/settings",
+    "/prices/jet-derevo/links", "/prices/jet-derevo/links/confirm", "/prices/jet-derevo/confirm", "/prices/jet-derevo/duplicate",
+    "/prices/kami-main/settings",
     "/prices/jet-derevo/anything-new",  # an unlisted POST route fails closed
 ]
 PROCESS_POSTS = ["/prices/jet-derevo/fetch", "/prices/jet-derevo/upload", "/prices/jet-derevo/test", "/prices/jet-derevo/runs/1/reprocess",
@@ -189,7 +190,8 @@ def test_the_policy_covers_every_post_route_registered_under_prices(tmp_path, mo
     assert set(by_permission) == {"prices.process", "prices.manage"}
     assert by_permission["prices.process"] == set(PROCESS_POSTS) - {"/prices/jet-derevo/runs/1/reprocess"} | {"/prices/jet-derevo/runs/1/reprocess"}
     assert by_permission["prices.process"] <= set(PROCESS_POSTS)
-    assert {"/prices/brands", "/prices/new", "/prices/templates/jet", "/prices/catalog/refresh", "/prices/jet-derevo/links",
+    assert {"/prices/brands", "/prices/new", "/prices/templates/jet", "/prices/templates/maihong", "/prices/jet-derevo/links/confirm",
+            "/prices/catalog/refresh", "/prices/jet-derevo/links",
             "/prices/jet-derevo/duplicate", "/prices/jet-derevo/confirm", "/prices/jet-derevo/recipe/save"} <= by_permission["prices.manage"]
 
 

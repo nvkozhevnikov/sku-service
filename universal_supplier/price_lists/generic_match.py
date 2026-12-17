@@ -7,14 +7,16 @@ never replaced by its parent.  Nothing here reads the network or writes to the s
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 
 from .catalog import OFFER_IBLOCK, PRODUCT_IBLOCK, CatalogItem, CatalogSnapshot, index_by_value
 from .fx import FxRate, convert, round_price
-from .generic import GenericProfile
+from .generic import CURRENCIES, GenericProfile
 from .merge import CONFLICT, PARENT_WITH_OFFERS, SiteItem, resolve_target
 from .parse import AMBIGUOUS, INVALID, NO_PRICE as PRICE_NONE, VALID, ZERO_PRICE
+from .profile import normalize_header
 from .recipe import GRow, KEY_FIELD, NAME_FIELD, PRICE_FIELD, normalize_key
 
 UPDATE = "UPDATE"
@@ -44,6 +46,10 @@ REASON_LABELS = {
     "NO_PRICE": "в прайсе нет цены", "ZERO_PRICE": "в прайсе цена 0",
     "AMBIGUOUS_PRICE_FORMAT": "неоднозначный формат цены", "INVALID_PRICE": "неверная цена",
     "NO_SNAPSHOT": "снимок сайта недоступен",
+    "LINK_REQUIRED": "нужна связь: код ещё не связан с карточкой на сайте",
+    "IN_REPAIR": "позиция в ремонте или для ремонта",
+    "TARGET_SHARED": "несколько кодов прайса с разными ценами указывают на одну карточку сайта: записать нельзя",
+    "CURRENCY_MISSING": "у цены нет валюты", "CURRENCY_UNKNOWN": "валюта цены не поддерживается",
 }
 WARNING_LABELS = {
     "ARTICLE_WAS_NUMBER": "артикул был числом в ячейке (ведущие нули могли потеряться)",
@@ -54,7 +60,14 @@ WARNING_LABELS = {
     "ZERO_PRICE": "цена 0 в прайсе",
     "DUPLICATE_SAME_DATA": "код повторяется с теми же данными; взята первая строка",
     "LINKED_IN_SKU": "карточка выбрана по связи, сохранённой в SKU",
+    "PROMO": "акция", "ZERO_STOCK": "свободного остатка на складе нет",
+    "SHARED_TARGET_SAME_PRICE": "эту карточку уже обновляет другая строка прайса с той же ценой",
 }
+# Flags shown as separate counters next to the statuses (ТЗ V2 §5.4): reason or warning -> label.
+FLAG_LABELS = {"LINK_REQUIRED": "Нужна связь", "DUPLICATE_KEY_DIFFERENT": "Дубликат кода", "KEY_EMPTY": "Пустой код",
+               "IN_REPAIR": "Ремонт", "ZERO_STOCK": "Нулевой остаток", "PROMO": "Акция",
+               "TARGET_SHARED": "Одна карточка на несколько кодов"}
+CURRENCY_ALIASES = {"РУБ": "RUB", "РУБ.": "RUB", "₽": "RUB", "RUR": "RUB", "ЮАНЬ": "CNY", "ЮАНИ": "CNY", "CNH": "CNY"}
 
 
 @dataclass
@@ -75,6 +88,8 @@ class MatchedRow:
     site_currency: str | None = None
     change_ratio: Decimal | None = None
     linked: bool = False
+    currency: str = ""  # currency of the price in the price list (one per profile, or per row when the profile has a currency field)
+    hint_kind: str = ""  # link mode: "single" (one card, exact model) | "close" (one card, model + power variant) | "many" | "" (none)
 
     @property
     def key(self) -> str:
@@ -156,6 +171,60 @@ class Matcher:
             found.extend(sets[0][k] for k in sorted(common) if self.in_scope(sets[0][k]))
         return found
 
+    def hints(self, row: GRow) -> tuple[list[CatalogItem], str]:
+        """Link mode: cards of the brand whose model equals a model-like word of the row (exact match only).
+        A hint is a suggestion: it becomes a link only after a person confirms it."""
+        config = self.match.get("hint")
+        if not config:
+            return [], ""
+        words: set[str] = set()
+        for name in config["fields"]:
+            value = row.values.get(name)
+            text = value if isinstance(value, str) else row.source.get(name, "")
+            for raw in re.split(r"[\s,;()（）\[\]{}\"«»]+", text or ""):
+                key = normalize_key(raw.strip(".,:;"))
+                if len(key) >= 3 and any(c.isalpha() for c in key) and any(c.isdigit() for c in key):
+                    words.add(key)
+        found: dict[tuple[str, int], CatalogItem] = {}
+        close: dict[tuple[str, int], tuple[CatalogItem, str]] = {}
+        for prop in config["properties"]:
+            index = self.index(int(prop["property_id"]))
+            kind = "product" if prop["iblock"] == PRODUCT_IBLOCK else "offer"
+            for word in words:
+                for item in index.get(word, ()):
+                    if item.kind == kind and self.in_scope(item):
+                        found[(item.kind, item.id)] = item
+            if found:
+                continue
+            for key, items in index.items():  # a model that continues the word or is continued by it: ML6015XF -> ML6015XF-6KW
+                if any(key != w and (key.startswith(w + sep) or w.startswith(key + sep)) for w in words for sep in ("-", "/")):
+                    for item in items:
+                        if item.kind == kind and self.in_scope(item):
+                            close[(item.kind, item.id)] = (item, key)
+        if found:
+            cards = [found[k] for k in sorted(found)]
+            return cards, ("single" if len(cards) == 1 else "many")
+        if len(close) > 1:  # «6000W» in the row picks «-6KW» among the variants of one model
+            power = _kilowatts(" ".join(row.source.get(name, "") or "" for name in config["fields"]))
+            narrowed = {k: v for k, v in close.items() if any(f"-{kw}KW" in v[1].replace(",", ".").upper() for kw in power)}
+            if narrowed:
+                close = narrowed
+        cards = [close[k][0] for k in sorted(close)]
+        return cards, ("close" if len(cards) == 1 else "many" if cards else "")
+
+
+_POWER = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:W|Вт)\b", re.IGNORECASE)
+
+
+def _kilowatts(text: str) -> set[str]:
+    """«6000W» -> {"6"}, «1500 Вт» -> {"1.5"}: the way site models write the power of a machine."""
+    found = set()
+    for number in _POWER.findall(text):
+        value = Decimal(number.replace(",", ".")) / 1000
+        if value > 0:
+            found.add(format(value.normalize(), "f"))
+    return found
+
 
 def _price_signature(row: GRow) -> tuple:
     price = row.values.get(PRICE_FIELD)
@@ -194,11 +263,15 @@ def identify(rows: list[GRow], snapshot: CatalogSnapshot, profile: GenericProfil
     control = profile.match.get("control")
     for item in matched:
         row = item.row
+        apply_row_rules(item, profile)
         if not row.key:
             item.status = REVIEW
             item.reasons.append("KEY_EMPTY")
             continue
         link = links.get(row.key)
+        if not link and profile.link_mode:
+            _without_link(item, matcher)
+            continue
         if link:
             target = snapshot.by_id(link["target_kind"], int(link["target_id"]))
             if target is None or not target.active:
@@ -242,27 +315,105 @@ def identify(rows: list[GRow], snapshot: CatalogSnapshot, profile: GenericProfil
     return matched, dropped, matcher
 
 
+def apply_row_rules(item: MatchedRow, profile: GenericProfile) -> None:
+    """Flags of the profile (``row_rules``): «В ремонте», «Акция» in a text field, no free stock in a number field."""
+    rules = profile.row_rules or {}
+    row = item.row
+    for flag in rules.get("flags", []):
+        value = normalize_header(row.source.get(flag["field"], ""))
+        if value and value in {normalize_header(w) for w in flag["equals"]}:
+            if flag["action"] == "review":
+                item.status = REVIEW
+                item.reasons.append(flag["reason"])
+            else:
+                item.warnings.append(flag["reason"])
+    stock = rules.get("zero_stock_field")
+    if stock and stock in row.values and not row.values[stock]:  # empty and 0 are both «нет остатка»
+        item.warnings.append("ZERO_STOCK")
+
+
+def _price_reason(item: MatchedRow) -> tuple[str, str | None]:
+    """(reason, warning) of a row whose price cannot be used; ("", None) when the price is usable."""
+    price = item.row.values.get(PRICE_FIELD)
+    state = price.state if price is not None else PRICE_NONE
+    if state == VALID:
+        return "", None
+    reason = {ZERO_PRICE: "ZERO_PRICE", AMBIGUOUS: "AMBIGUOUS_PRICE_FORMAT", INVALID: "INVALID_PRICE"}.get(state, "NO_PRICE")
+    return reason, ("ZERO_PRICE" if state == ZERO_PRICE else None)
+
+
+def _without_link(item: MatchedRow, matcher: Matcher) -> None:
+    """Link mode, no link saved for the code.  A row without a usable price needs no link (nothing to write);
+    a row with a price asks for one and carries a hint by model.  A row that is already «На проверку»
+    (repeated code, repair) keeps its reason and is not offered for a batch confirmation."""
+    reason, warning = _price_reason(item)
+    if reason:
+        if item.status != REVIEW:
+            item.status = NO_PRICE
+            item.reasons.append(reason)
+            if warning:
+                item.warnings.append(warning)
+        return
+    item.candidates, item.hint_kind = matcher.hints(item.row)
+    if item.status != REVIEW:
+        item.status = REVIEW
+        item.reasons.append("LINK_REQUIRED")
+
+
+def row_currency(item: MatchedRow, profile: GenericProfile) -> tuple[str, str | None]:
+    """(currency, problem): the profile's currency, or the one written in the row when the profile has a currency field."""
+    if not profile.currency_field:
+        return profile.currency, None
+    text = (item.row.source.get(profile.currency_field) or "").strip().upper()
+    text = CURRENCY_ALIASES.get(text, text)
+    if not text:
+        return "", "CURRENCY_MISSING"
+    if text not in CURRENCIES:
+        return text, "CURRENCY_UNKNOWN"
+    return text, None
+
+
+def currencies_needed(rows: list[MatchedRow], profile: GenericProfile) -> set[str]:
+    """Foreign currencies of rows that have a usable price (their CBR rate is read once per run)."""
+    found = set()
+    for item in rows:
+        price = item.row.values.get(PRICE_FIELD)
+        if price is None or price.state != VALID:
+            continue
+        currency, problem = row_currency(item, profile)
+        if not problem and currency != "RUB":
+            found.add(currency)
+    return found
+
+
 def target_ids(rows: list[MatchedRow]) -> list[int]:
     return sorted({m.target.id for m in rows if m.target is not None and m.status != REVIEW})
 
 
-def apply_prices(rows: list[MatchedRow], site_prices: dict[int, tuple[Decimal | None, str | None]], rate: FxRate | None,
+def apply_prices(rows: list[MatchedRow], site_prices: dict[int, tuple[Decimal | None, str | None]], rate: "FxRate | dict | None",
                  profile: GenericProfile) -> list[tuple[str, str]]:
-    """Statuses by price for rows that have a single target.  Returns run-level blockers."""
+    """Statuses by price for rows that have a single target.  Returns run-level blockers.
+    ``rate`` is one rate (profile with one currency) or a dict currency -> rate (a currency per row)."""
     step = Decimal(str(profile.price.get("rounding_step", "1")))
     min_change, jump = profile.decimal("min_change_ratio"), profile.decimal("jump_ratio")
     blockers: list[tuple[str, str]] = []
-    currency = profile.currency
+    rates = rate if isinstance(rate, dict) else ({rate.currency: rate} if rate is not None else {})
     for item in rows:
         price = item.row.values.get(PRICE_FIELD)
+        currency, problem = row_currency(item, profile)
+        item.currency = currency
         if price is not None and price.state == VALID:
             item.price_source = price.value
-            if currency == "RUB":
-                item.price_exact = price.value
-            elif rate is not None:
-                item.price_exact = convert(price.value, rate)
+            if problem is None:
+                if currency == "RUB":
+                    item.price_exact = price.value
+                elif currency in rates:
+                    item.price_exact = convert(price.value, rates[currency])
             if item.price_exact is not None:
                 item.price_rub = round_price(item.price_exact, step)
+            if problem and item.target is not None and item.status != REVIEW:
+                item.status = REVIEW
+                item.reasons.append(problem)
         if item.status in (REVIEW, NOT_FOUND) or item.target is None:
             continue
         site_price, site_currency = site_prices.get(item.target.id, (None, None))
@@ -286,7 +437,30 @@ def apply_prices(rows: list[MatchedRow], site_prices: dict[int, tuple[Decimal | 
         item.status = UPDATE if abs(item.change_ratio) >= min_change else NO_CHANGE
         if item.price_rub / site_price > jump or site_price / item.price_rub > jump:
             item.warnings.append("PRICE_JUMP")
+    if profile.link_mode:
+        resolve_shared_targets(rows)
     return blockers
+
+
+def resolve_shared_targets(rows: list[MatchedRow]) -> None:
+    """Link mode: several codes (variants of one machine) can be linked to one site card.  The import file must not carry
+    two prices for one card.  Same price: the first row writes it, the others are «Без изменений».  Different prices:
+    every such row goes «На проверку» — which price is right for the card is a decision of a person."""
+    groups: dict[tuple[str, int], list[MatchedRow]] = {}
+    for item in rows:
+        if item.target is not None and item.price_rub is not None and item.status in (UPDATE, NO_CHANGE):
+            groups.setdefault((item.target.kind, item.target.id), []).append(item)
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        if len({item.price_rub for item in group}) == 1:
+            for item in group[1:]:
+                item.status = NO_CHANGE
+                item.warnings.append("SHARED_TARGET_SAME_PRICE")
+        else:
+            for item in group:
+                item.status = REVIEW
+                item.reasons.append("TARGET_SHARED")
 
 
 def not_in_price(matcher: Matcher, covered: set[tuple[str, int]], limit: int = 5000) -> list[CatalogItem]:
@@ -313,4 +487,8 @@ def counters(rows: list[MatchedRow], not_in: list[CatalogItem]) -> dict:
     count["import_offers"] = sum(1 for r in rows if r.in_import_file and r.target.kind == "offer")
     for name, statuses in STATUS_GROUPS.items():
         count["group_" + name] = sum(count.get(s, 0) for s in statuses)
+    for code in FLAG_LABELS:
+        count["flag_" + code] = sum(1 for r in rows if code in r.reasons or code in r.warnings)
+    count["hint_single"] = sum(1 for r in rows if "LINK_REQUIRED" in r.reasons and r.hint_kind == "single")
+    count["hint_close"] = sum(1 for r in rows if "LINK_REQUIRED" in r.reasons and r.hint_kind == "close")
     return count

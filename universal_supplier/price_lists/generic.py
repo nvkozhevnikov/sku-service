@@ -23,6 +23,10 @@ SCOPES = ("product", "offer", "both")
 CURRENCIES = ("RUB", "CNY", "USD", "EUR")
 EXPORT_FIELDS = ("price", "currency", "id")
 READERS = ("table", "csv", "xml")
+MATCH_MODES = ("key", "link")  # key: conditions on site properties; link: «код → ID товара» kept in SKU (ТЗ V2 §3, Maihong)
+FLAG_REASONS = ("IN_REPAIR", "PROMO")
+FLAG_ACTIONS = ("review", "warn")  # review: the row goes «На проверку»; warn: only a warning
+MAX_FLAGS = 10
 
 
 def _default_source() -> dict:
@@ -61,10 +65,14 @@ class GenericProfile:
     kda_product_profile_id: int | None = None
     kda_offer_profile_id: int | None = None
     draft: bool = True
+    # Optional (None = absent from the stored config, so the digest of older profiles does not change):
+    # {"flags": [{"field", "equals": [...], "reason": IN_REPAIR|PROMO, "action": review|warn}], "zero_stock_field": "<field>"}
+    row_rules: dict | None = None
 
     # ------------------------------------------------------------ data
     def as_dict(self) -> dict:
-        return json.loads(json.dumps({f: getattr(self, f) for f in self.__dataclass_fields__}, ensure_ascii=False))
+        return json.loads(json.dumps({f: getattr(self, f) for f in self.__dataclass_fields__
+                                      if not (f == "row_rules" and self.row_rules is None)}, ensure_ascii=False))
 
     @classmethod
     def from_dict(cls, data: dict) -> "GenericProfile":
@@ -98,6 +106,15 @@ class GenericProfile:
         return self.price["currency"]
 
     @property
+    def currency_field(self) -> str | None:
+        """Field of the price list that holds the currency of each row (Maihong: RUB and CNY in one file)."""
+        return self.price.get("currency_field")
+
+    @property
+    def link_mode(self) -> bool:
+        return self.match.get("mode", "key") == "link"
+
+    @property
     def price_group(self) -> int:
         return int(self.price["catalog_group_id"])
 
@@ -121,7 +138,10 @@ class GenericProfile:
 
     @property
     def match_ready(self) -> bool:
-        """Every searched kind has at least one condition on a property of its own infoblock."""
+        """Every searched kind has at least one condition on a property of its own infoblock.
+        A profile that works by links needs only its brand: the links themselves are kept in SKU."""
+        if self.link_mode:
+            return self.match.get("brand") is not None
         blocks = {c["iblock"] for c in self.match["conditions"]}
         wanted = {"product": {48}, "offer": {80}, "both": {48, 80}}[self.match["scope"]]
         return bool(self.match["conditions"]) and bool(blocks & wanted) and (self.match["scope"] != "both" or blocks >= wanted)
@@ -133,6 +153,8 @@ class GenericProfile:
             ids.add(int(self.match["control"]["property_id"]))
         if self.match.get("brand"):
             ids.add(int(self.match["brand"]["property_id"]))
+        for item in (self.match.get("hint") or {}).get("properties", []):
+            ids.add(int(item["property_id"]))
         return ids
 
     def spec(self, recipe_body: dict | None = None) -> dict:
@@ -179,8 +201,10 @@ class GenericProfile:
         R.validate_spec(self.parse)
         self._validate_match()
         price = self.price
-        if set(price) - {"currency", "catalog_group_id", "rounding_step"}:
+        if set(price) - {"currency", "catalog_group_id", "rounding_step", "currency_field"}:
             raise ValueError("price: неизвестные ключи")
+        if price.get("currency_field") is not None and price["currency_field"] not in self.parse["fields"]:
+            raise ValueError("price.currency_field: такого поля нет в прайсе")
         if price.get("currency") not in CURRENCIES:
             raise ValueError(f"price.currency: одна из {list(CURRENCIES)}")
         if not isinstance(price.get("catalog_group_id"), int) or price["catalog_group_id"] < 1:
@@ -202,11 +226,55 @@ class GenericProfile:
             raise ValueError("confirmed KDA profiles need both profile ids")
         if self.columns is not None:
             self._validate_columns()
+        self._validate_row_rules()
+
+    def _validate_row_rules(self) -> None:
+        rules = self.row_rules
+        if rules is None:
+            return
+        fields = self.parse["fields"]
+        if not isinstance(rules, dict) or set(rules) - {"flags", "zero_stock_field"}:
+            raise ValueError("row_rules: ключи flags и zero_stock_field")
+        flags = rules.get("flags", [])
+        if not isinstance(flags, list) or len(flags) > MAX_FLAGS:
+            raise ValueError(f"row_rules.flags: список до {MAX_FLAGS} правил")
+        for item in flags:
+            if not isinstance(item, dict) or set(item) != {"field", "equals", "reason", "action"}:
+                raise ValueError("row_rules.flags: field, equals, reason, action")
+            if item["field"] not in fields:
+                raise ValueError(f"row_rules.flags: поля «{item['field']}» нет в прайсе")
+            words = item["equals"]
+            if not isinstance(words, list) or not words or not all(isinstance(w, str) and w.strip() for w in words):
+                raise ValueError("row_rules.flags.equals: непустой список слов")
+            if item["reason"] not in FLAG_REASONS or item["action"] not in FLAG_ACTIONS:
+                raise ValueError(f"row_rules.flags: reason из {list(FLAG_REASONS)}, action из {list(FLAG_ACTIONS)}")
+        stock = rules.get("zero_stock_field")
+        if stock is not None and (stock not in fields or fields[stock].get("type") != "number"):
+            raise ValueError("row_rules.zero_stock_field: числовое поле прайса")
 
     def _validate_match(self) -> None:
         match = self.match
-        if not isinstance(match, dict) or set(match) - {"scope", "brand", "conditions", "control"}:
+        if not isinstance(match, dict) or set(match) - {"scope", "brand", "conditions", "control", "mode", "hint"}:
             raise ValueError("match: неизвестные ключи")
+        if match.get("mode", "key") not in MATCH_MODES:
+            raise ValueError(f"match.mode: одно из {list(MATCH_MODES)}")
+        if match.get("mode") == "link" and match.get("brand") is None:
+            raise ValueError("match.mode=link: подсказки и поиск идут только внутри бренда, нужен match.brand")
+        hint = match.get("hint")
+        if hint is not None:
+            if not isinstance(hint, dict) or set(hint) - {"fields", "properties"}:
+                raise ValueError("match.hint: ключи fields и properties")
+            names = hint.get("fields", [])
+            if not isinstance(names, list) or not names or len(names) > 4 or any(n not in self.parse["fields"] for n in names):
+                raise ValueError("match.hint.fields: до 4 полей прайса")
+            props = hint.get("properties", [])
+            if not isinstance(props, list) or not props or len(props) > 4:
+                raise ValueError("match.hint.properties: до 4 свойств Битрикса")
+            for item in props:
+                if not isinstance(item, dict) or set(item) - {"property_id", "property_code", "iblock"}:
+                    raise ValueError("match.hint.properties: property_id, property_code, iblock")
+                if not isinstance(item.get("property_id"), int) or item["property_id"] < 1 or item.get("iblock") not in (48, 80):
+                    raise ValueError("match.hint.properties: номер свойства и инфоблок 48 или 80")
         if match.get("scope") not in SCOPES:
             raise ValueError(f"match.scope: один из {list(SCOPES)}")
         fields = self.parse["fields"]
@@ -324,3 +392,53 @@ def jet_profiles() -> list[tuple[GenericProfile, dict | None]]:
                            source={"file_words": ["металл", "металлообработка"], "exclude_words": ["дерево"], "sheet": None,
                                    "header_row": None, "reader": {"type": "table"}}, **common)
     return [(wood, None), (metal, JET_METAL_RECIPE)]
+
+
+# --------------------------------------------------------------------------- ready-made Maihong profile (V2 §3, stage 3)
+
+MAIHONG_BRAND_PROPERTY = {"property_id": 1140, "property_code": "BRAND", "value": "115757", "label": "Майхонг"}
+# The site has no field with Maihong's code (УТ…, ЦБ-…): the code is linked to a card in SKU.  The hint looks for a model-like word
+# of the row in ARTNUMBER (1090) and MODEL (1156) of the brand's cards.  Checked on the live site 17.12.2026.
+MAIHONG_HINT = {"fields": ["name", "mfr"], "properties": [
+    {"property_id": 1090, "property_code": "ARTNUMBER", "iblock": 48}, {"property_id": 1156, "property_code": "MODEL", "iblock": 48}]}
+
+MAIHONG_RECIPE = {
+    "schema": R.SCHEMA_ID, "sheet": {}, "header": {"levels": 2, "search_rows": 10, "required": ["article", "name"]},
+    "fields": {
+        "article": {"headers": ["Код"], "label": "Код"},
+        "name": {"headers": ["Номенклатура"], "label": "Номенклатура"},
+        "mfr": {"headers": ["Артикул"], "label": "Артикул", "optional": True},
+        "purchase": {"headers": ["Статус закупа"], "label": "Статус закупа", "optional": True},
+        "price": {"headers": ["Цена продажи"], "label": "Цена"},
+        "currency": {"headers": ["Валюта цены"], "label": "Валюта"},
+        # «Склад → Доступно» is the only free stock; «В пути» and «Производство» are shown apart and never added to it.
+        "wh_total": {"headers": ["Всего"], "group": ["Склад"], "type": "number", "label": "Склад: всего"},
+        "wh_reserved": {"headers": ["В резерве"], "group": ["Склад"], "type": "number", "label": "Склад: в резерве"},
+        "wh_free": {"headers": ["Доступно"], "group": ["Склад"], "type": "number", "label": "Склад: доступно"},
+        "transit_free": {"headers": ["Доступно"], "group": ["В пути"], "type": "number", "label": "В пути: доступно"},
+        "prod_free": {"headers": ["Доступно"], "group": ["Производство"], "type": "number", "label": "Производство: доступно"},
+    },
+    "rows": {"skip_sections": True, "skip_empty": True},
+}
+
+MAIHONG_ROW_RULES = {
+    "flags": [
+        {"field": "mfr", "equals": ["В ремонте"], "reason": "IN_REPAIR", "action": "review"},
+        {"field": "purchase", "equals": ["Для ремонта"], "reason": "IN_REPAIR", "action": "review"},
+        {"field": "mfr", "equals": ["Акция"], "reason": "PROMO", "action": "warn"},
+    ],
+    "zero_stock_field": "wh_free",
+}
+
+
+def maihong_profiles() -> list[tuple[GenericProfile, dict | None]]:
+    """«Майхонг · Прайс и остатки»: two-level header, RUB and CNY in one file, links «код → карточка» kept in SKU."""
+    profile = GenericProfile(
+        code="maihong", title="Майхонг · Прайс и остатки", brand_name="Майхонг", file_label="Прайс_и_остатки",
+        parse=R.validate_spec(MAIHONG_RECIPE),
+        source={"file_words": ["дилеры", "остатки"], "exclude_words": [], "sheet": None, "header_row": None, "reader": {"type": "table"}},
+        match={"scope": "product", "brand": dict(MAIHONG_BRAND_PROPERTY), "conditions": [], "control": None, "mode": "link",
+               "hint": json.loads(json.dumps(MAIHONG_HINT))},
+        price={"currency": "RUB", "catalog_group_id": 1, "rounding_step": "1", "currency_field": "currency"},
+        row_rules=json.loads(json.dumps(MAIHONG_ROW_RULES)), draft=True)
+    return [(profile, None)]

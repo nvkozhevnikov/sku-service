@@ -16,7 +16,7 @@ from price_wizard_support import FIX, FakeSite, make_service
 from test_kami_lifecycle_db import DB, ScratchConfig, scratch_config
 from test_price_lists_service import make_service as make_kami_service
 from test_price_wizard_kami_regression import BASELINE_KDA_DIGEST
-from universal_supplier.price_lists.generic import jet_profiles
+from universal_supplier.price_lists.generic import jet_profiles, maihong_profiles
 from universal_supplier.price_lists.profile import KAMI_PROFILE
 from universal_supplier.price_lists.store import BrandExists, FileStorage, PostgresPriceListStore, ProfileExists
 
@@ -137,6 +137,32 @@ def test_full_wizard_run_on_postgres(pg, tmp_path):
     name, body = service.file(run["id"], "kda")
     assert name.startswith("PROVERKA_") and len(body) > 100
     assert service.store.latest_snapshot()["counts"]["products"] == len(site.products)
+
+
+def test_maihong_links_currency_and_stock_on_postgres(pg, tmp_path):
+    """Stage 3 needs no migration: links, per-row currency, flags and numbers in the report go through the same tables."""
+    from price_wizard_support import product
+    from test_price_maihong import CARDS, NAME, PRICE, PRICES, A, B, Cbr
+    store, config = pg
+    token = uuid.uuid4().hex[:8]
+    service, _, site = make_service(tmp_path, FakeSite(CARDS, prices=PRICES), cbr=Cbr())
+    service.store = store
+    service.snapshots.store = store
+    brand, _ = service.create_brand(None, f"Майхонг {token}")
+    mh = maihong_profiles()[0][0].with_changes(code=f"mh-{token}", title=f"Майхонг {token} · Прайс", brand_name=f"Майхонг {token}")
+    row = service.create_profile(None, brand["id"], mh.title, source_kind="manual", source_ref="", profile=mh)
+    first = service.upload_and_process(row["code"], NAME, PRICE, None)
+    assert first["status"] == "READY" and first["summary"]["statuses"]["flag_LINK_REQUIRED"] == 7
+    assert service.confirm_hints(row["code"], None, first["id"], [A, B])["saved"] == 2
+    links = store.links(row["id"])
+    assert {k: v["target_id"] for k, v in links.items()} == {A: 7001, B: 7002}
+    second = service.upload_and_process(row["code"], NAME, PRICE, None)
+    assert second["status"] == "READY" and second["fx"]["rates"][0]["currency"] == "CNY"       # jsonb round trip
+    rows = {r["row_key"]: r for r in store.generic_rows(second["id"], limit=1000) if r["row_key"]}
+    assert rows[A]["status"] == "UPDATE" and rows[A]["values"]["_price_rub"] == "3938750" and rows[A]["values"]["_currency"] == "CNY"
+    assert rows[B]["source_values"]["wh_free"] == "5" and rows[B]["values"]["wh_free"] == "5"
+    store.deactivate_link(row["id"], A)
+    assert A not in store.links(row["id"]) and B in store.links(row["id"])
 
 
 def test_migration_030_on_a_copy_at_027_keeps_kami_working(tmp_path):

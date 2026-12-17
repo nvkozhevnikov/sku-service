@@ -15,7 +15,7 @@ from openpyxl import Workbook
 
 from .fx import FxRate
 from .generic import GenericProfile
-from .generic_match import (NOT_FOUND, NOT_IN_PRICE, REASON_LABELS, REVIEW, STATUS_LABELS, UPDATE, WARNING_LABELS, MatchedRow, MatchResult)
+from .generic_match import (FLAG_LABELS, NOT_FOUND, NOT_IN_PRICE, REASON_LABELS, REVIEW, STATUS_LABELS, UPDATE, WARNING_LABELS, MatchedRow, MatchResult)
 from .output import _labels, _num, _pct, _save as _save_raw, _sheet
 from .recipe import Extracted, PRICE_FIELD
 
@@ -87,24 +87,32 @@ def _place(row: MatchedRow) -> str:
     return f"{row.row.sheet}:{row.row.row}"
 
 
-def build_report(*, profile: GenericProfile, extracted: Extracted, result: MatchResult, dropped, rate: FxRate | None, run_id: int,
+def build_report(*, profile: GenericProfile, extracted: Extracted, result: MatchResult, dropped, rate: "FxRate | list | None", run_id: int,
                  run_status: str, created_at: datetime, source_label: str, snapshot_label: str, recipe_label: str,
                  blockers: list[tuple[str, str]], warnings: list[tuple[str, str]], confirmed: bool,
                  sibling_note: str = "") -> bytes:
     book = Workbook()
     book.remove(book.active)
     counters = result.counters
+    rates = rate if isinstance(rate, list) else ([rate] if rate else [])
     lines = [
         ("Запуск", str(run_id)), ("Статус", run_status), ("Профиль", f"{profile.title} · версия {profile.digest()[:12]}"),
         ("Файл для импорта", "подтверждён" if confirmed else "На проверку: профили KDA не подтверждены (префикс PROVERKA_)"),
         ("Источник", source_label), ("Правила обработки", recipe_label), ("Снимок сайта", snapshot_label),
         ("Создан (МСК)", created_at.strftime("%d.%m.%Y %H:%M")),
-        ("Курс ЦБ", f"{rate.currency} {rate.value} за {rate.nominal}, установлен {rate.rate_date:%d.%m.%Y}" if rate else "—"),
+        ("Курс ЦБ", "; ".join(f"{r.currency} {r.value} за {r.nominal}, установлен {r.rate_date:%d.%m.%Y}" for r in rates) or "—"),
         ("Прочитано строк с кодом", len(result.rows) + len(dropped)),
     ]
     for status in (UPDATE, "NO_CHANGE", REVIEW, NOT_FOUND, "NO_PRICE", NOT_IN_PRICE):
         lines.append((STATUS_LABELS[status], counters.get(status, 0)))
     lines.append(("В файле для импорта: товары / ТП", f"{counters.get('import_products', 0)} / {counters.get('import_offers', 0)}"))
+    # Separate counters (ТЗ V2 §5.4): they overlap the statuses, a row can carry several.
+    for code, label in FLAG_LABELS.items():
+        if counters.get("flag_" + code) or code in ("LINK_REQUIRED",) and profile.link_mode:
+            lines.append((label, counters.get("flag_" + code, 0)))
+    if profile.link_mode:
+        lines.append(("Нужна связь: точная подсказка по модели", counters.get("hint_single", 0)))
+        lines.append(("Нужна связь: приблизительная подсказка (модель и мощность)", counters.get("hint_close", 0)))
     for block in extracted.blocks:
         place = ", ".join(f"{k}={v}" for k, v in block.columns.items())
         lines.append((f"Шапка в строке {block.header_row}", f"{place}" + (f" (по позиции: {', '.join(block.by_position)})" if block.by_position else "")))
@@ -126,6 +134,8 @@ def build_report(*, profile: GenericProfile, extracted: Extracted, result: Match
     if show_currency:
         header += ["Валюта прайса"]
     header += ["Цена на сайте, ₽", "Изменение, %", "Другие строки с этим кодом", "Контрольное поле на сайте"]
+    if profile.link_mode:
+        header += ["Подсказка по модели (ID на сайте)"]
 
     def values(row: MatchedRow) -> list:
         out = [_place(row)]
@@ -135,7 +145,10 @@ def build_report(*, profile: GenericProfile, extracted: Extracted, result: Match
                 out.append(row.row.article)
             else:
                 value = row.row.values.get(key)
-                out.append(row.row.source.get(key, "") if key == PRICE_FIELD or not isinstance(value, str) else value)
+                if isinstance(value, Decimal):
+                    out.append(_num(value))  # a number field (stock): a number cell, so it can be filtered and summed
+                else:
+                    out.append(row.row.source.get(key, "") if key == PRICE_FIELD or not isinstance(value, str) else value)
         target = row.target
         out += [STATUS_LABELS.get(row.status, row.status), _labels(row.reasons, REASON_LABELS), _labels(row.warnings, WARNING_LABELS)]
         if show_id:
@@ -144,11 +157,13 @@ def build_report(*, profile: GenericProfile, extracted: Extracted, result: Match
                     target.parent_id if target else None]
         out += [_num(row.price_source), _num(row.price_rub)]
         if show_currency:
-            out += [profile.currency]
+            out += [row.currency or profile.currency]
         out += [_num(row.site_price), _pct(row.change_ratio), "; ".join(p for p in row.duplicate_rows if p != _place(row)), row.control_value]
+        if profile.link_mode:
+            out += [", ".join(str(c.id) for c in row.candidates) if "LINK_REQUIRED" in row.reasons else ""]
         return out
 
-    widths = [12] + [18] * len(columns) + [22, 40, 36] + ([10, 14, 12] if show_id else []) + [14, 14] + ([10] if show_currency else []) + [14, 10, 22, 20]
+    widths = [12] + [18] * len(columns) + [22, 40, 36] + ([10, 14, 12] if show_id else []) + [14, 14] + ([10] if show_currency else []) + [14, 10, 22, 20] + ([24] if profile.link_mode else [])
     text_cols = ("B",)
     _sheet(book, "Результат", header, [values(r) for r in result.rows], text_columns=text_cols, widths=widths)
     _sheet(book, "На проверку", header, [values(r) for r in result.rows if r.status == REVIEW], text_columns=text_cols, widths=widths)

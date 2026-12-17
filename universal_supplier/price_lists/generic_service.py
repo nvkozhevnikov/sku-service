@@ -17,7 +17,7 @@ from . import recipe as R
 from .catalog import PREVIEW_MAX_AGE, RUN_MAX_AGE
 from .fetch import FetchError, choose_file, date_in_text
 from .fx import CbrRateProvider, FxError, MOSCOW, moscow_today
-from .generic import GenericProfile, jet_profiles, load_profile, profile_code_from_title
+from .generic import GenericProfile, jet_profiles, load_profile, maihong_profiles, profile_code_from_title
 from .generic_output import build_import, build_report, file_name, import_digest
 from .site_reader import SiteReadError
 from .sources import read_source, stored_extension
@@ -103,18 +103,23 @@ class GenericMixin:
                                                                           "title": profile.title}, entity_type="price_profile")
         return row
 
+    TEMPLATES = {"jet": ("JET", "yandex_disk", "https://disk.yandex.ru/d/icwQOJTzzqoeM", jet_profiles),
+                 "maihong": ("Майхонг", "manual", "", maihong_profiles)}
+
     def create_from_templates(self, user_id, template: str = "jet") -> list[dict]:
-        """Ready-made drafts: «JET · Дерево» and «JET · Металл» (the Metal recipe is saved as a DRAFT, not applied)."""
-        if template != "jet":
+        """Ready-made drafts.  JET: «JET · Дерево» and «JET · Металл» (the Metal recipe is saved as a DRAFT, not applied).
+        Майхонг: «Майхонг · Прайс и остатки» (manual upload; codes are linked to site cards in SKU)."""
+        if template not in self.TEMPLATES:
             raise PriceWizardError("Неизвестный шаблон")
-        brand, _ = self.create_brand(user_id, "JET")
+        brand_name, source_kind, source_ref, factory = self.TEMPLATES[template]
+        brand, _ = self.create_brand(user_id, brand_name)
         created = []
-        for profile, recipe_body in jet_profiles():
+        for profile, recipe_body in factory():
             if self.store.profile(profile.code):
                 created.append(self.store.profile(profile.code))
                 continue
-            row = self.create_profile(user_id, brand["id"], profile.title, source_kind="yandex_disk",
-                                      source_ref="https://disk.yandex.ru/d/icwQOJTzzqoeM", profile=profile)
+            row = self.create_profile(user_id, brand["id"], profile.title, source_kind=source_kind,
+                                      source_ref=source_ref, profile=profile)
             if recipe_body is not None:
                 self.save_recipe_draft(row["code"], user_id, json.dumps(recipe_body, ensure_ascii=False))
             created.append(row)
@@ -282,9 +287,94 @@ class GenericMixin:
             raise PriceWizardError("Такой карточки нет в снимке сайта: проверьте ID и тип (товар или ТП)")
         if not item.active:
             raise PriceWizardError("Карточка на сайте неактивна: связь не сохранена")
+        if profile.link_mode and not GM.Matcher(snapshot, profile).in_scope(item):
+            raise PriceWizardError("Карточка относится к другому бренду: связь не сохранена")
         self.store.save_link(row["id"], key, target_kind, int(target_id), _uid(user_id))
         self.store.audit(_uid(user_id), "PRICE_LINK_SAVED", row["id"], {"profile": code, "code": key, "target": f"{target_kind}:{target_id}"},
                          entity_type="price_profile")
+
+    MAX_BATCH_LINKS = 1000
+
+    def link_requests(self, code: str, run_id: int | None = None) -> dict:
+        """Rows of a run that wait for a link, with the hint by model (step 5 «Нужна связь»).  The run is the
+        latest finished run of the profile unless ``run_id`` names one."""
+        row = self._generic_row(code)
+        run = self.store.run(run_id) if run_id else next((r for r in self.store.runs(row["id"], 50)
+                                                          if r["status"] in ("READY", "BLOCKED") and (r.get("summary") or {}).get("stage") in ("full", "test")), None)
+        if run is None or run["profile_id"] != row["id"]:
+            return {"run": None, "rows": [], "links": self.store.links(row["id"])}
+        snapshot = self.snapshots.latest(load_profile(row["config"]).property_ids())
+        wanted = []
+        asking = [rec for rec in self.store.generic_rows(run["id"], limit=100000)
+                  if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or [])]
+        shared = self._shared_cards(row["id"], asking)
+        for rec in asking:
+            cards = []
+            for ref in (rec.get("values") or {}).get("_candidates", []):
+                kind, _, number = ref.partition(":")
+                item = snapshot.by_id(kind, int(number)) if snapshot and number.isdigit() else None
+                if item is not None:
+                    cards.append({"kind": kind, "id": item.id, "name": item.name, "active": item.active})
+            wanted.append({"key": rec["row_key"], "sheet": rec["sheet"], "row": rec["source_row"], "name": (rec.get("source_values") or {}).get("name", ""),
+                           "price": (rec.get("source_values") or {}).get("price", ""), "currency": (rec.get("source_values") or {}).get("currency", ""),
+                           "cards": cards, "hint": (rec.get("values") or {}).get("_hint", ""),
+                           "shared": any(f"{c['kind']}:{c['id']}" in shared for c in cards),
+                           "single": len(cards) == 1 and cards[0]["active"] and f"{cards[0]['kind']}:{cards[0]['id']}" not in shared})
+        return {"run": run, "rows": wanted, "links": self.store.links(row["id"])}
+
+    def _shared_cards(self, profile_id: int, asking: list[dict]) -> set[str]:
+        """Cards that more than one code asks for (or that already have a link of another code): the variants of one machine
+        share a card on the site, so such a hint is never confirmed in a batch."""
+        counts: dict[str, int] = {}
+        for rec in asking:
+            cards = (rec.get("values") or {}).get("_candidates", [])
+            if len(cards) == 1:
+                counts[cards[0]] = counts.get(cards[0], 0) + 1
+        for link in self.store.links(profile_id).values():
+            ref = f"{link['target_kind']}:{link['target_id']}"
+            counts[ref] = counts.get(ref, 0) + 1
+        return {ref for ref, number in counts.items() if number > 1}
+
+    def confirm_hints(self, code: str, user_id, run_id: int, keys: list[str]) -> dict:
+        """Save links for the chosen codes from the hint of the run (one card by model).  The browser sends only codes:
+        the card is taken from the stored run and checked against the newest site snapshot, so a form cannot name a target."""
+        row = self._generic_row(code)
+        profile = load_profile(row["config"])
+        if not isinstance(profile, GenericProfile) or not profile.link_mode:
+            raise PriceWizardError("Подтверждение подсказок есть только у профилей со связями")
+        run = self.store.run(run_id)
+        if run is None or run["profile_id"] != row["id"]:
+            raise PriceWizardError("Запуск не найден")
+        keys = list(dict.fromkeys(R.normalize_key(k) for k in keys if R.normalize_key(k)))
+        if not keys:
+            raise PriceWizardError("Не выбрано ни одной строки")
+        if len(keys) > self.MAX_BATCH_LINKS:
+            raise PriceWizardError(f"За один раз не больше {self.MAX_BATCH_LINKS} строк")
+        snapshot = self.snapshots.latest(profile.property_ids())
+        if snapshot is None:
+            raise PriceWizardError("Снимок сайта недоступен: обновите его на шаге 4")
+        matcher = GM.Matcher(snapshot, profile)
+        asking = {rec["row_key"]: rec for rec in self.store.generic_rows(run_id, limit=100000)
+                  if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or [])}
+        saved, skipped = [], []
+        shared = self._shared_cards(row["id"], list(asking.values()))
+        for key in keys:
+            rec = asking.get(key)
+            cards = (rec.get("values") or {}).get("_candidates", []) if rec else []
+            if len(cards) != 1 or cards[0] in shared:
+                skipped.append(key)
+                continue
+            kind, _, number = cards[0].partition(":")
+            item = snapshot.by_id(kind, int(number)) if number.isdigit() else None
+            if item is None or not item.active or not matcher.in_scope(item):
+                skipped.append(key)
+                continue
+            self.store.save_link(row["id"], key, kind, item.id, _uid(user_id))
+            saved.append(key)
+        self.store.audit(_uid(user_id), "PRICE_LINKS_CONFIRMED", row["id"],
+                         {"profile": code, "run_id": run_id, "saved": len(saved), "skipped": len(skipped), "codes": saved[:200]},
+                         entity_type="price_profile")
+        return {"saved": len(saved), "skipped": skipped}
 
     # ------------------------------------------------------------ catalog snapshot
     def catalog_snapshot(self, profile: GenericProfile | None, *, force: bool = False, max_age: timedelta = PREVIEW_MAX_AGE):
@@ -480,13 +570,17 @@ class GenericMixin:
                 prices = reader.read_prices(ids, profile.price_group)
             except SiteReadError as error:
                 return self._blocked(run_id, [("SITE_UNAVAILABLE", error.code)], summary, warnings)
-        rate = None
-        if profile.currency != "RUB":
-            try:
-                rate = CbrRateProvider(self.cbr_transport, self.store.run(run_id)["run_date"]).rate(profile.currency)
-            except FxError as error:
-                blockers.append(("FX_RATE_MISSING", str(error)))
-        blockers += GM.apply_prices(matched, prices, rate, profile)
+        rates: dict = {}
+        wanted = GM.currencies_needed(matched, profile) if profile.currency_field else ({profile.currency} - {"RUB"})
+        if wanted:
+            provider = CbrRateProvider(self.cbr_transport, self.store.run(run_id)["run_date"])
+            for currency in sorted(wanted):  # one request per currency; a missing rate blocks the run
+                try:
+                    rates[currency] = provider.rate(currency)
+                except FxError as error:
+                    blockers.append(("FX_RATE_MISSING", str(error)))
+        rate = next(iter(rates.values())) if len(rates) == 1 and not profile.currency_field else None
+        blockers += GM.apply_prices(matched, prices, rates, profile)
         covered = {(m.target.kind, m.target.id) for m in matched if m.target}
         covered |= {(c.kind, c.id) for m in matched for c in m.candidates}
         sibling_note = ""
@@ -500,7 +594,7 @@ class GenericMixin:
         run = self.store.run(run_id)
         created = now.astimezone(MOSCOW)
         confirmed = bool(profile.kda_profiles_confirmed) and not profile.draft
-        report = build_report(profile=profile, extracted=extracted, result=result, dropped=dropped, rate=rate, run_id=run_id,
+        report = build_report(profile=profile, extracted=extracted, result=result, dropped=dropped, rate=list(rates.values()), run_id=run_id,
                               run_status={"READY": "Готов", "BLOCKED": "Заблокирован"}[status], created_at=created,
                               source_label=f"{source_name} · SHA-256 {sha[:12]}", recipe_label=recipe_label,
                               snapshot_label=f"снимок №{snapshot.snapshot_id} от {snapshot.taken_at.astimezone(MOSCOW):%d.%m.%Y %H:%M} МСК, "
@@ -516,7 +610,8 @@ class GenericMixin:
         self.store.add_generic_rows(run_id, self._row_records(matched, not_in))
         summary.update({"statuses": result.counters, "records": len(matched), "dropped_duplicates": len(dropped),
                         "kda_profiles_confirmed": confirmed, "sibling_note": sibling_note})
-        self.store.finish_run(run_id, status, fx=rate.as_dict() if rate else None, summary=summary,
+        fx = (rate.as_dict() if rate else None) if not profile.currency_field else ({"rates": [r.as_dict() for r in rates.values()]} if rates else None)
+        self.store.finish_run(run_id, status, fx=fx, summary=summary,
                               blockers=[list(b) for b in blockers], warnings=[list(w) for w in warnings], kda_content_sha256=digest)
         self.store.audit(_uid(user_id), "PRICE_RUN_FINISHED", run_id,
                          {"status": status, "version_id": version_id, "source_sha256": sha, "mode": mode, "trigger": run["trigger"],
@@ -562,8 +657,8 @@ class GenericMixin:
             return str(value)
         records = []
         for m in matched:
-            values = {k: (text(v.value) if hasattr(v, "state") else v) for k, v in m.row.values.items()}
-            values.update({"_article": m.row.article, "_price_state": getattr(m.row.values.get("price"), "state", None),
+            values = {k: (text(v.value) if hasattr(v, "state") else text(v) if isinstance(v, Decimal) else v) for k, v in m.row.values.items()}
+            values.update({"_currency": m.currency, "_hint": m.hint_kind, "_article": m.row.article, "_price_state": getattr(m.row.values.get("price"), "state", None),
                            "_price_rub": text(m.price_rub), "_site_price": text(m.site_price), "_change": text(m.change_ratio),
                            "_candidates": [f"{c.kind}:{c.id}" for c in m.candidates], "_dups": m.duplicate_rows,
                            "_control": m.control_value, "_block": m.row.block, "_target_name": m.target.name if m.target else ""})
