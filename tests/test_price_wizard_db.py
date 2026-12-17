@@ -1,4 +1,4 @@
-"""Price wizard on a real scratch PostgreSQL: migration 028 on a copy at 027, constraints, store, full run.
+"""Price wizard on a real scratch PostgreSQL: migration 030 on a copy at 027, constraints, store, full run.
 
 Same opt-in as the other scratch-DB suites (never RC): KAMI_LIFECYCLE_TEST_DB + loopback container.
 """
@@ -139,7 +139,7 @@ def test_full_wizard_run_on_postgres(pg, tmp_path):
     assert service.store.latest_snapshot()["counts"]["products"] == len(site.products)
 
 
-def test_migration_028_on_a_copy_at_027_keeps_kami_working(tmp_path):
+def test_migration_030_on_a_copy_at_027_keeps_kami_working(tmp_path):
     base = need_scratch()
     name = f"price_wizard_mig_{uuid.uuid4().hex[:10]}"
     admin = psycopg.connect(**base.kwargs(), autocommit=True)
@@ -159,7 +159,7 @@ def test_migration_028_on_a_copy_at_027_keeps_kami_working(tmp_path):
             c.execute("UPDATE price_profiles SET current_version_id=%s WHERE id=%s", (version, profile))
             run = c.execute("INSERT INTO price_runs(profile_id,profile_version_id,trigger,status,run_date,finished_at) VALUES(%s,%s,'fetch','READY',now(),now()) RETURNING id", (profile, version)).fetchone()[0]
             c.execute("INSERT INTO price_run_rows(run_id,article_key,article,status,reserve,kimry) VALUES(%s,'МК437505','МК 437505','UPDATE',1,2)", (run,))
-            c.execute((ROOT / "migrations" / "028_price_wizard.sql").read_text(encoding="utf-8"))
+            c.execute((ROOT / "migrations" / "030_price_wizard.sql").read_text(encoding="utf-8"))
             # old rows are untouched and still readable; the new constraints allow what 027 forbade
             assert c.execute("SELECT count(*) FROM price_run_rows WHERE run_id=%s", (run,)).fetchone()[0] == 1
             assert c.execute("SELECT brand_id, supplier_id FROM price_profiles WHERE code='kami-main'").fetchone() == (None, supplier)
@@ -167,7 +167,7 @@ def test_migration_028_on_a_copy_at_027_keeps_kami_working(tmp_path):
             with pytest.raises(psycopg.errors.CheckViolation):
                 c.execute("INSERT INTO price_runs(profile_id,profile_version_id,trigger,status,run_date,finished_at) VALUES(%s,%s,'bogus','FAILED',now(),now())", (profile, version))
             migrated = price_columns(c)
-        # schema.sql applied to an empty database gives the same price tables as 001..028 applied one by one
+        # schema.sql applied to an empty database gives the same price tables as 001..030 applied one by one
         fresh = f"{name}_schema"
         admin.execute(f'CREATE DATABASE "{fresh}"')
         try:

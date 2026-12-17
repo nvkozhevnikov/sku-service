@@ -1,0 +1,56 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="pagehead"><div><span class="eyebrow">ПУБЛИКАЦИИ</span><h2>Каналы поставщиков</h2>
+<p>Паспорт канала говорит, откуда SKU берёт данные поставщика: парсинг сайта, фид по ссылке, файл на диске или ручная загрузка. На сайт этот раздел ничего не пишет.</p></div></div>
+{% if not loading_enabled %}<p class="notice warning">Загрузка файлов и фидов выключена (SUPPLY_CHANNELS_ENABLED=NO). Паспорта можно заполнять, получить файл нельзя.</p>{% endif %}
+{% if notice %}<p class="notice">{{ {'created':'Паспорт создан.','saved':'Паспорт сохранён.','fetched':'Новая версия получена и ждёт разбора.','unchanged':'Файл не изменился: новая версия не создана.','not_modified':'Источник не изменился.','uploaded':'Файл принят и ждёт разбора.'}.get(notice, notice) }}</p>{% endif %}
+
+<section class="panel"><h3>Паспорта</h3>
+<div class="tablewrap"><table><thead><tr><th>Поставщик</th><th>Канал</th><th>Режим писателя</th><th>Частота</th><th>Профиль</th><th>Последняя версия</th><th>Свежесть</th><th>Действия</th></tr></thead><tbody>
+{% for c in channels %}<tr>
+<td>{{c.supplier_code}}<br><small>{{c.supplier_name}}</small></td>
+<td>{{labels.KIND.get(c.channel_kind, c.channel_kind)}}{% if c.connector %}<br><small>{{labels.CONNECTOR.get(c.connector, c.connector)}}</small>{% endif %}{% if not c.enabled %}<br><small>выключен</small>{% endif %}</td>
+<td>{{c.writer_mode}}</td>
+<td>{{labels.FREQUENCY.get(c.frequency_hours, c.frequency_hours)}}</td>
+<td>{% if c.approved_version %}версия {{c.approved_version}}{% else %}<strong>не утверждён</strong>{% endif %}</td>
+<td>{% if c.latest_file %}№{{c.latest_file.id}}: {{labels.FILE_STATUS.get(c.latest_file.status, c.latest_file.status)}}
+{% if c.latest_file.rows_total %}<br><small>строк {{c.latest_file.rows_total}}, отклонено {{c.latest_file.rows_rejected}}</small>{% endif %}
+{% if c.latest_file.error_code %}<br><small>{{labels.REASON.get(c.latest_file.error_code, c.latest_file.error_code)}}</small>{% endif %}
+{% else %}—{% endif %}</td>
+<td>{% if c.stale %}<strong>источник устарел</strong>{% elif c.newest_ingested_at %}{{c.newest_ingested_at|msk}}{% else %}—{% endif %}
+{% if c.last_check_status %}<br><small>проверка: {{c.last_check_status}}</small>{% endif %}</td>
+<td><a href="/publisher/channels/{{c.id}}/profile">Профиль файла</a>
+{% if loading_enabled and c.connector in ['http_feed','yandex_disk','google_sheet'] %}
+<form method="post" action="/publisher/channels/{{c.id}}/fetch"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="secondary">Получить сейчас</button></form>
+{% elif loading_enabled and c.connector == 'manual_upload' %}
+<form method="post" action="/publisher/channels/{{c.id}}/upload" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<input type="file" name="file" required><label>Дата файла <input name="file_date" placeholder="ГГГГ-ММ-ДД"></label><button class="secondary">Загрузить (до 20 МБ)</button></form>
+{% endif %}</td></tr>
+{% else %}<tr><td colspan="8">Паспортов ещё нет.</td></tr>{% endfor %}
+</tbody></table></div></section>
+
+<details><summary>Новый паспорт</summary><article class="panel">
+<p>Поставщик должен уже быть в SKU. Если у него есть карточки из парсинга сайта, файловый канал не создаётся: карточки задвоятся.</p>
+<form method="post" action="/publisher/channels"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<label>Код поставщика <input name="supplier_code" required pattern="[a-z][a-z0-9_]*"></label>
+<label>Канал <select name="channel_kind">{% for k in kinds %}<option value="{{k}}">{{labels.KIND.get(k,k)}}</option>{% endfor %}</select></label>
+<label>Коннектор <select name="connector"><option value="">—</option>{% for k, items in connectors.items() %}{% for i in items %}<option value="{{i}}">{{labels.CONNECTOR.get(i,i)}}</option>{% endfor %}{% endfor %}</select></label>
+<label>Источник (ссылка, публичная ссылка Диска или ID Google-таблицы) <input name="source_ref" size="60"></label>
+<label>Маска имени файла в папке Диска <input name="file_mask" placeholder="price*.xlsx"></label>
+<label>Хосты для скачивания (через запятую) <input name="allowed_hosts" size="60"></label>
+<label>Формат <select name="file_format"><option value="">определить по содержимому</option>{% for f in formats %}<option>{{f}}</option>{% endfor %}</select></label>
+<label>Частота <select name="frequency">{% for f in ['manual','hourly','daily','weekly','biweekly'] %}<option>{{f}}</option>{% endfor %}</select></label>
+<label>Тип цены <select name="price_type">{% for p in price_types %}<option value="{{p}}">{{labels.PRICE_TYPE.get(p,p)}}</option>{% endfor %}</select></label>
+<label>Валюта <select name="currency"><option value="">из файла</option>{% for c in currencies %}<option>{{c}}</option>{% endfor %}</select></label>
+<label>НДС в цене <select name="vat_included"><option value="">неизвестно</option><option value="yes">да</option><option value="no">нет</option></select></label>
+<label><input type="checkbox" name="has_stock"> В файле есть остатки</label>
+<label><input type="checkbox" name="has_new_items"> В файле есть новые позиции</label>
+<label>Склады (через запятую) <input name="warehouses"></label>
+<label>Срок поставки, дней <input name="ship_days" size="4"></label>
+<label>Кто пишет на сайт сейчас <input name="site_writer" placeholder="KDA 98"></label>
+<label>Режим писателя <select name="writer_mode">{% for m in writer_modes %}<option value="{{m}}">{{labels.WRITER_MODE.get(m,m)}}</option>{% endfor %}</select></label>
+<label>Контакт <input name="owner_contact"></label>
+<label>«Нет в предложении» после N полных версий без позиции <input name="missing_after_versions" value="3" size="3"></label>
+<label><input type="checkbox" name="enabled"> Канал включён</label>
+<button>Создать паспорт</button></form></article></details>
+{% endblock %}

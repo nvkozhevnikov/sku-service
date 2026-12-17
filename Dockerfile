@@ -12,6 +12,8 @@ COPY stage6e_migration_baseline_sha256.json ./
 RUN pip install --no-cache-dir -r requirements.txt pytest
 COPY universal_supplier ./universal_supplier
 COPY sterbrust_matching ./sterbrust_matching
+COPY publisher ./publisher
+COPY supply_channels ./supply_channels
 COPY competitor_intel ./competitor_intel
 COPY content_studio ./content_studio
 COPY scripts ./scripts

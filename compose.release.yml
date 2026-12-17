@@ -29,6 +29,14 @@ services:
       CONTENT_STUDIO_KEY_FILE: /run/secrets/content-studio.key
       CONTENT_STUDIO_EXTERNAL_CALLS: "NO"
       STERBRUST_LOG_LEVEL: ${STERBRUST_LOG_LEVEL:-INFO}
+      # Publisher (ADR-028) and supply channels (ADR-029): off until the owner switches them on.
+      # PUBLISHER_WRITE_ENABLE stays NO here: E0 has no code that writes to a site.
+      PUBLISHER_ENABLED: ${PUBLISHER_ENABLED:-NO}
+      PUBLISHER_WRITE_ENABLE: "NO"
+      PUBLISHER_STANDING_RULES_ENABLED: "NO"
+      PUBLISHER_DWH_ENABLED: "NO"
+      SUPPLY_CHANNELS_ENABLED: ${SUPPLY_CHANNELS_ENABLED:-NO}
+      SUPPLY_CHANNELS_STORAGE_DIR: /app/supply-channels
     command: ["python", "scripts/rc_runtime.py"]
     volumes:
       - ./runtime-secrets:/run/secrets:ro
@@ -36,6 +44,7 @@ services:
       - ./runtime-data/reports:/app/reports
       - ./runtime-data/competitor-data:/app/competitor-data
       - ./runtime-data/content-studio:/app/content-data
+      - ./runtime-data/supply-channels:/app/supply-channels
       - ./runtime-secrets/content-studio:/app/content-secrets
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:58161/ready',timeout=5).read()"]

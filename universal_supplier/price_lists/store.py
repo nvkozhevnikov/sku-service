@@ -570,7 +570,7 @@ class PostgresPriceListStore:
                                           prices[0] if len(prices) == 1 else None, site_ids))
             return items
 
-    # ---- price wizard: brands, profiles, recipes, links, generic rows, snapshots (migration 028)
+    # ---- price wizard: brands, profiles, recipes, links, generic rows, snapshots (migration 030)
     def approved_brand_aliases(self) -> dict[str, str]:
         """Approved synonyms of matching brands (brand_aliases -> brands.normalized_name), read only."""
         with self._connect() as c, c.cursor() as q:
