@@ -453,6 +453,7 @@ def test_compose_runs_the_mcp_server_only_on_request_and_without_a_secret_value(
     assert "PUBLISHER_MCP_DB_PASSWORD_FILE: /run/secrets/publisher-mcp-db.password" in block
     assert not re.search(r"(?i)(password|token|webhook)\w*:\s*[\"']?[A-Za-z0-9]{12,}", block.replace("/run/secrets/publisher-mcp-db.password", ""))
     assert "PUBLISHER_ENABLED: ${PUBLISHER_ENABLED:-NO}" in block
+    assert "./deployment-contract.json:/run/config/deployment-contract.json:ro" in block      # found on VM 103: the import needs it
     assert "publisher.mcp_server" not in compose[:compose.index("  publisher-mcp:")]        # no other service starts it
     assert ".github" and "test_publisher_e1_db.py" in (root / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
 
