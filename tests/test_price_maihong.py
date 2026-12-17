@@ -301,6 +301,15 @@ def test_exact_model_wins_over_a_close_one(tmp_path):
     assert row(store, run["id"], "УТ000000030")["values"]["_hint"] == "single"
 
 
+def test_codes_linked_after_the_run_are_not_listed_again_and_not_shared_with_themselves(maihong):
+    service, store, _, _ = maihong
+    first = service.upload_and_process("maihong", NAME, PRICE, 1)
+    assert service.confirm_hints("maihong", 1, first["id"], [A, B])["saved"] == 2
+    again = {r["key"]: r for r in service.link_requests("maihong", first["id"])["rows"]}              # the old run, opened after the confirmation
+    assert A not in again and B not in again and C in again and not any(r["shared"] for r in again.values())
+    assert service.confirm_hints("maihong", 1, first["id"], [A, B]) == {"saved": 0, "skipped": [A, B]}  # nothing is saved twice
+
+
 def test_two_codes_asking_for_one_card_are_never_confirmed_in_a_batch(tmp_path):
     service, store, body = laser_service(tmp_path, [("УТ000000040", "Обрабатывающий центр VMC855 DF", 1100000, "RUB", None, None, (1, None, 1))])
     run = service.upload_and_process("maihong", NAME, body, 1)                                              # B and the new row both hint card 7002

@@ -325,8 +325,10 @@ class GenericMixin:
         if run is None or run["profile_id"] != row["id"]:
             return {"run": None, "rows": [], "links": self.store.links(row["id"]), "saved": self.saved_links(row, snapshot)}
         wanted = []
+        linked = self.store.links(row["id"])
+        # A run that was made before a link was saved still lists the code: it is not waiting any more.
         asking = [rec for rec in self.store.generic_rows(run["id"], limit=100000)
-                  if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or [])]
+                  if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or []) and rec["row_key"] not in linked]
         shared = self._shared_cards(row["id"], asking)
         for rec in asking:
             cards = []
@@ -374,8 +376,9 @@ class GenericMixin:
         if snapshot is None:
             raise PriceWizardError("Снимок сайта недоступен: обновите его на шаге 4")
         matcher = GM.Matcher(snapshot, profile)
+        linked = self.store.links(row["id"])
         asking = {rec["row_key"]: rec for rec in self.store.generic_rows(run_id, limit=100000)
-                  if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or [])}
+                  if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or []) and rec["row_key"] not in linked}
         saved, skipped = [], []
         shared = self._shared_cards(row["id"], list(asking.values()))
         for key in keys:
