@@ -15,7 +15,10 @@ Operations (V2 §2, step 3):
   7. choose, rename and type the fields                       ``fields[*].label``, ``type``
   8. the key rule (trim, drop NBSP, upper-case Latin only) is fixed in ``normalize_key``
 
-Two-level headers (V2 §2 op. 5) are stage 3 and are refused for now with a clear error.
+  5. two-level header (``header.levels = 2``): the header row is the lower one, the row right above holds
+     the group titles («Склад», «В пути»); a field may name its group (``fields[*].group``), so the three
+     «Всего / В резерве / Доступно» of the three groups are told apart.  A group title spans the columns to
+     its right until the next title (merged cells keep their text in the first cell only).
 """
 from __future__ import annotations
 
@@ -51,13 +54,14 @@ RECIPE_JSON_SCHEMA = {
             "search_rows": {"type": "integer", "minimum": 1, "maximum": MAX_HEADER_SEARCH},
             "repeat": {"type": "boolean"},
             "required": {"type": "array", "items": {"type": "string"}},
-            "levels": {"const": 1}}},
+            "levels": {"enum": [1, 2]}}},
         "fields": {"type": "object", "minProperties": 1, "propertyNames": {"pattern": FIELD_KEY_RE.pattern},
                    "additionalProperties": {"type": "object", "additionalProperties": False, "required": ["headers"], "properties": {
                        "headers": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                        "label": {"type": "string"},
                        "type": {"enum": list(FIELD_TYPES)},
                        "optional": {"type": "boolean"},
+                       "group": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                        "position_fallback": {"type": "object", "additionalProperties": False, "required": ["column", "check"],
                                              "properties": {"column": {"type": "string", "pattern": "^[A-Z]{1,3}$"},
                                                             "check": {"enum": list(CHECKS)}}}}}},
@@ -136,8 +140,9 @@ def validate_spec(body) -> dict:
     if not isinstance(header, dict):
         _fail("$.header", "объект")
     _only(header, {"row", "search_rows", "repeat", "required", "levels"}, "$.header")
-    if header.get("levels", 1) != 1:
-        _fail("$.header.levels", "двухуровневая шапка пока не поддерживается (этап 3)")
+    levels = header.get("levels", 1)
+    if levels not in (1, 2) or isinstance(levels, bool):
+        _fail("$.header.levels", "1 или 2")
     row = header.get("row")
     if row is not None and (not isinstance(row, int) or isinstance(row, bool) or row < 1):
         _fail("$.header.row", "целое число от 1")
@@ -158,7 +163,7 @@ def validate_spec(body) -> dict:
             _fail(path, "ключ поля: латиница, цифры и _, начинается с буквы")
         if not isinstance(item, dict):
             _fail(path, "объект")
-        _only(item, {"headers", "label", "type", "optional", "position_fallback"}, path)
+        _only(item, {"headers", "label", "type", "optional", "position_fallback", "group"}, path)
         headers = item.get("headers")
         if not isinstance(headers, list) or not headers or not all(isinstance(h, str) and normalize_header(h) for h in headers):
             _fail(path + ".headers", "непустой список заголовков")
@@ -172,6 +177,13 @@ def validate_spec(body) -> dict:
         if not isinstance(label, str) or not label.strip() or len(label) > 100:
             _fail(path + ".label", "строка до 100 символов")
         entry = {"headers": [normalize_header(h) for h in headers], "label": label.strip(), "type": kind, "optional": optional}
+        group = item.get("group")
+        if group is not None:
+            if levels != 2:
+                _fail(path + ".group", "группа задаётся только при двухуровневой шапке (header.levels = 2)")
+            if not isinstance(group, list) or not group or not all(isinstance(g, str) and normalize_header(g) for g in group):
+                _fail(path + ".group", "непустой список названий группы")
+            entry["group"] = [normalize_header(g) for g in group]
         fallback = item.get("position_fallback")
         if fallback is not None:
             if not isinstance(fallback, dict):
@@ -195,7 +207,7 @@ def validate_spec(body) -> dict:
     if (not isinstance(required, list) or not required or any(r not in normalized_fields for r in required)
             or KEY_FIELD not in required):
         _fail("$.header.required", f"список полей из $.fields, обязательно «{KEY_FIELD}»")
-    spec["header"] = {"search_rows": search, "repeat": repeat, "required": list(dict.fromkeys(required)), "levels": 1}
+    spec["header"] = {"search_rows": search, "repeat": repeat, "required": list(dict.fromkeys(required)), "levels": levels}
     if row is not None:
         spec["header"]["row"] = row
 
@@ -340,12 +352,26 @@ def _select_sheets(sheets: list[SheetData], all_names: list[str], spec: dict) ->
     return list(sheets[:1])
 
 
-def _detect_header(values: tuple, spec: dict) -> dict | None:
-    """field -> [column indexes] if the row holds every required field's header, else None."""
+def _group_cells(values: tuple) -> list[str]:
+    """Group title of every column of the row above the header: the nearest title at or to the left."""
+    out, current = [], ""
+    for value in values:
+        text = normalize_header(value) if isinstance(value, str) else ""
+        if text:
+            current = text
+        out.append(current)
+    return out
+
+
+def _detect_header(values: tuple, spec: dict, groups: list[str] | None = None) -> dict | None:
+    """field -> [column indexes] if the row holds every required field's header, else None.
+    A field with ``group`` matches only under that group title (``groups`` = titles of the row above)."""
     cells = [normalize_header(v) if isinstance(v, str) else "" for v in values]
     found: dict[str, list[int]] = {}
     for key, item in spec["fields"].items():
-        hits = [i for i, text in enumerate(cells) if text and text in item["headers"]]
+        wanted = item.get("group")
+        hits = [i for i, text in enumerate(cells) if text and text in item["headers"]
+                and (wanted is None or (groups is not None and i < len(groups) and groups[i] in wanted))]
         if hits:
             found[key] = hits
     if all(key in found for key in spec["header"]["required"]):
@@ -395,12 +421,16 @@ def _extract_sheet(sheet: SheetData, spec: dict, out: Extracted) -> None:
                                     f"{_letter(index)} не прошла проверку «{check}» в строке {row} (значение {str(raw)[:30]!r})")
         pending = []
 
+    two_level = spec["header"].get("levels", 1) == 2
+    above = None
     for row in sheet.rows:
+        prior, above = above, row
         if fixed_row:
             is_header_candidate = row.number == fixed_row or (repeat and current is not None)
         else:
             is_header_candidate = current is not None or row.number <= window
-        header = _detect_header(row.values, spec) if is_header_candidate else None
+        groups = _group_cells(prior.values) if two_level and prior is not None and prior.number == row.number - 1 else None
+        header = _detect_header(row.values, spec, groups) if is_header_candidate else None
         if header is not None:
             if current is not None and not repeat:
                 raise RecipeBlocked("HEADER_REPEATED", f"{sheet.name}, строка {row.number}: повторная шапка; "
@@ -458,7 +488,9 @@ def _data_row(sheet, row, block: Block, columns: dict, fallbacks: dict, spec: di
     # number (JET rows 146 and 157 repeat the unit labels, «руб» included, without «Артикул»).
     price_state = parse_price(others.get(PRICE_FIELD), NO_PRICE_PHRASES).state if PRICE_FIELD in others else NO_PRICE
     numeric_price = price_state in (VALID, ZERO_PRICE)
-    other_cells_empty = all(_empty(v) for k, v in others.items() if k not in (PRICE_FIELD, NAME_FIELD))
+    # Numbers next to a title are sums of a group (stock per group in Maihong), not a product.
+    other_cells_empty = all(_empty(v) for k, v in others.items()
+                            if k not in (PRICE_FIELD, NAME_FIELD) and fields[k]["type"] != "number")
     if rules["skip_sections"] and ((not key_empty and price_empty and name_empty and other_cells_empty)
                                    or (key_empty and not numeric_price)):
         out.skipped.append(Skipped(sheet.name, row.number, "SECTION_ROW", shown or _display(others.get(NAME_FIELD))))
