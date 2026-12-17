@@ -295,18 +295,40 @@ class GenericMixin:
 
     MAX_BATCH_LINKS = 1000
 
+    def remove_link(self, code: str, user_id, key: str) -> None:
+        """Switch a saved link off (the row stays in the table as history).  The next run treats the code as unlinked again."""
+        row = self._generic_row(code)
+        key = R.normalize_key(key)
+        link = self.store.links(row["id"]).get(key)
+        if link is None:
+            raise PriceWizardError("Такой связи нет: возможно, её уже сняли")
+        self.store.deactivate_link(row["id"], key)
+        self.store.audit(_uid(user_id), "PRICE_LINK_REMOVED", row["id"],
+                         {"profile": code, "code": key, "target": f"{link['target_kind']}:{link['target_id']}"}, entity_type="price_profile")
+
+    def saved_links(self, row: dict, snapshot) -> list[dict]:
+        """Active links of the profile with the card name from the newest snapshot (empty name = the card is gone from it)."""
+        out = []
+        for key, link in sorted(self.store.links(row["id"]).items()):
+            item = snapshot.by_id(link["target_kind"], int(link["target_id"])) if snapshot else None
+            out.append({"key": key, "kind": link["target_kind"], "id": int(link["target_id"]), "name": item.name if item else "",
+                        "active": bool(item and item.active), "known": item is not None, "confirmed_at": link.get("confirmed_at")})
+        return out
+
     def link_requests(self, code: str, run_id: int | None = None) -> dict:
         """Rows of a run that wait for a link, with the hint by model (step 5 «Нужна связь»).  The run is the
         latest finished run of the profile unless ``run_id`` names one."""
         row = self._generic_row(code)
         run = self.store.run(run_id) if run_id else next((r for r in self.store.runs(row["id"], 50)
                                                           if r["status"] in ("READY", "BLOCKED") and (r.get("summary") or {}).get("stage") in ("full", "test")), None)
-        if run is None or run["profile_id"] != row["id"]:
-            return {"run": None, "rows": [], "links": self.store.links(row["id"])}
         snapshot = self.snapshots.latest(load_profile(row["config"]).property_ids())
+        if run is None or run["profile_id"] != row["id"]:
+            return {"run": None, "rows": [], "links": self.store.links(row["id"]), "saved": self.saved_links(row, snapshot)}
         wanted = []
+        linked = self.store.links(row["id"])
+        # A run that was made before a link was saved still lists the code: it is not waiting any more.
         asking = [rec for rec in self.store.generic_rows(run["id"], limit=100000)
-                  if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or [])]
+                  if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or []) and rec["row_key"] not in linked]
         shared = self._shared_cards(row["id"], asking)
         for rec in asking:
             cards = []
@@ -320,7 +342,7 @@ class GenericMixin:
                            "cards": cards, "hint": (rec.get("values") or {}).get("_hint", ""),
                            "shared": any(f"{c['kind']}:{c['id']}" in shared for c in cards),
                            "single": len(cards) == 1 and cards[0]["active"] and f"{cards[0]['kind']}:{cards[0]['id']}" not in shared})
-        return {"run": run, "rows": wanted, "links": self.store.links(row["id"])}
+        return {"run": run, "rows": wanted, "links": self.store.links(row["id"]), "saved": self.saved_links(row, snapshot)}
 
     def _shared_cards(self, profile_id: int, asking: list[dict]) -> set[str]:
         """Cards that more than one code asks for (or that already have a link of another code): the variants of one machine
@@ -354,8 +376,9 @@ class GenericMixin:
         if snapshot is None:
             raise PriceWizardError("Снимок сайта недоступен: обновите его на шаге 4")
         matcher = GM.Matcher(snapshot, profile)
+        linked = self.store.links(row["id"])
         asking = {rec["row_key"]: rec for rec in self.store.generic_rows(run_id, limit=100000)
-                  if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or [])}
+                  if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or []) and rec["row_key"] not in linked}
         saved, skipped = [], []
         shared = self._shared_cards(row["id"], list(asking.values()))
         for key in keys:

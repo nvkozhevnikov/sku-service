@@ -403,7 +403,8 @@ def register(app, ctx) -> None:
         run_id = request.query_params.get("run", "")
         data = svc.link_requests(code, int(run_id) if _num(run_id) else None)
         return render(request, "price_links.html", user, title=o["profile"].title, step=5, code=code, o=o, p=o["profile"], wizard=True,
-                      saved=request.query_params.get("saved", ""), skipped=request.query_params.get("skipped", ""), **data)
+                      saved_count=request.query_params.get("saved", ""), skipped=request.query_params.get("skipped", ""),
+                      removed=request.query_params.get("removed", ""), **data)
 
     @app.post("/prices/{code}/links/confirm")
     async def links_confirm(request: Request, code: str):
@@ -418,6 +419,16 @@ def register(app, ctx) -> None:
         except PriceWizardError as error:
             return page_error(request, str(error))
         return RedirectResponse(f"/prices/{quote(code)}/links?run={int(run_id)}&saved={result['saved']}&skipped={len(result['skipped'])}", 303)
+
+    @app.post("/prices/{code}/links/remove")
+    async def links_remove(request: Request, code: str):
+        user, values = await form(request)
+        PriceWizardError, _, _ = errors()
+        try:
+            await run_in_threadpool(lambda: service().remove_link(code, user.id, values.get("key", "")))
+        except PriceWizardError as error:
+            return page_error(request, str(error))
+        return RedirectResponse(f"/prices/{quote(code)}/links?removed=1", 303)
 
     @app.post("/prices/{code}/confirm")
     async def confirm_profile(request: Request, code: str):

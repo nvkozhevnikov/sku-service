@@ -162,7 +162,7 @@ MANAGE_POSTS = [
     "/prices/jet-derevo/step/1", "/prices/jet-derevo/step/2", "/prices/jet-derevo/step/3", "/prices/jet-derevo/step/4",
     "/prices/jet-derevo/recipe/save", "/prices/jet-derevo/recipe/test", "/prices/jet-derevo/recipe/apply",
     "/prices/jet-derevo/recipe/rollback", "/prices/jet-derevo/recipe/disable",
-    "/prices/jet-derevo/links", "/prices/jet-derevo/links/confirm", "/prices/jet-derevo/confirm", "/prices/jet-derevo/duplicate",
+    "/prices/jet-derevo/links", "/prices/jet-derevo/links/confirm", "/prices/jet-derevo/links/remove", "/prices/jet-derevo/confirm", "/prices/jet-derevo/duplicate",
     "/prices/kami-main/settings",
     "/prices/jet-derevo/anything-new",  # an unlisted POST route fails closed
 ]

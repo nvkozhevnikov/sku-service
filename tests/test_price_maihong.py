@@ -301,6 +301,15 @@ def test_exact_model_wins_over_a_close_one(tmp_path):
     assert row(store, run["id"], "УТ000000030")["values"]["_hint"] == "single"
 
 
+def test_codes_linked_after_the_run_are_not_listed_again_and_not_shared_with_themselves(maihong):
+    service, store, _, _ = maihong
+    first = service.upload_and_process("maihong", NAME, PRICE, 1)
+    assert service.confirm_hints("maihong", 1, first["id"], [A, B])["saved"] == 2
+    again = {r["key"]: r for r in service.link_requests("maihong", first["id"])["rows"]}              # the old run, opened after the confirmation
+    assert A not in again and B not in again and C in again and not any(r["shared"] for r in again.values())
+    assert service.confirm_hints("maihong", 1, first["id"], [A, B]) == {"saved": 0, "skipped": [A, B]}  # nothing is saved twice
+
+
 def test_two_codes_asking_for_one_card_are_never_confirmed_in_a_batch(tmp_path):
     service, store, body = laser_service(tmp_path, [("УТ000000040", "Обрабатывающий центр VMC855 DF", 1100000, "RUB", None, None, (1, None, 1))])
     run = service.upload_and_process("maihong", NAME, body, 1)                                              # B and the new row both hint card 7002
@@ -327,6 +336,53 @@ def test_variants_with_different_prices_on_one_card_go_to_review_and_equal_price
     kda = service.store.run_files(run["id"])["kda"]
     lines = sheet(service.storage.read(kda["storage_name"], kda["sha256"]), "Товары")[1:]
     assert [r[0] for r in lines].count(7006) == 0 and [r[0] for r in lines].count(7007) == 1                # never two prices for one card
+
+
+# ----------------------------------------------------------------------------- removing a link
+
+def test_removing_a_link_frees_a_shared_card_and_keeps_the_history(tmp_path):
+    extra = [("УТ000000050", "Вариант 1", 1000, "RUB", None, None, (1, None, 1)), ("УТ000000051", "Вариант 2", 2000, "RUB", None, None, (1, None, 1))]
+    service, store, body = laser_service(tmp_path, extra)
+    service.upload_and_process("maihong", NAME, body, 1)
+    for code in ("УТ000000050", "УТ000000051"):
+        service.save_link("maihong", 1, code, "product", 7006)
+    shared = service.upload_and_process("maihong", NAME, body, 1)
+    assert row(store, shared["id"], "УТ000000050")["reasons"] == ["TARGET_SHARED"]
+    saved = {l["key"]: l for l in service.link_requests("maihong")["saved"]}
+    assert saved["УТ000000050"]["id"] == 7006 and saved["УТ000000050"]["known"] and saved["УТ000000050"]["active"]
+    service.remove_link("maihong", 1, "УТ000000050")
+    assert "УТ000000050" not in store.links(service.profile_row("maihong")["id"])
+    assert [l["active"] for l in store.links_list if l["code"] == "УТ000000050"] == [False]          # the row stays as history
+    assert any(e for e in store.audit_events if "PRICE_LINK_REMOVED" in repr(e))
+    after = service.upload_and_process("maihong", NAME, body, 1)
+    assert row(store, after["id"], "УТ000000051")["status"] == "UPDATE"                                # the other code writes its price
+    assert row(store, after["id"], "УТ000000050")["reasons"] == ["LINK_REQUIRED"]                      # the removed one asks for a link again
+    with pytest.raises(PriceWizardError, match="связи нет"):
+        service.remove_link("maihong", 1, "УТ000000050")
+    with pytest.raises(PriceWizardError, match="связи нет"):
+        service.remove_link("maihong", 1, "")
+
+
+def test_a_link_can_be_removed_in_the_browser_but_not_by_an_operator(tmp_path, monkeypatch):
+    client, service, store = make_client(tmp_path, monkeypatch)
+    service.create_from_templates(1, "maihong")
+    first = service.upload_and_process("maihong", NAME, PRICE, 1)
+    service.confirm_hints("maihong", 1, first["id"], [A, B])
+    page = client.get(f"/prices/maihong/links?run={first['id']}")
+    assert "Сохранённые связи: 2" in page.text and "Снять связь" in page.text
+    assert post(client, "/prices/maihong/links/remove", key="НЕТ-ТАКОЙ").status_code == 400
+    done = post(client, "/prices/maihong/links/remove", key=A)
+    assert done.status_code == 303 and done.headers["location"].endswith("removed=1")
+    assert set(store.links(service.profile_row("maihong")["id"])) == {B}
+    assert "Связь снята" in client.get("/prices/maihong/links?removed=1").text
+    op, op_service, op_store = make_client(tmp_path / "op", monkeypatch, role="OPERATOR", permissions=["prices.read", "prices.process"])
+    op_service.create_from_templates(1, "maihong")
+    run = op_service.upload_and_process("maihong", NAME, PRICE, 1)
+    op_service.confirm_hints("maihong", 1, run["id"], [A])
+    assert "Снять связь" not in op.get(f"/prices/maihong/links?run={run['id']}").text
+    assert op.post("/prices/maihong/links/remove", data={"csrf_token": token(op), "key": A}, follow_redirects=False).status_code == 403
+    assert A in op_store.links(op_service.profile_row("maihong")["id"])
+    assert request_permission("/prices/maihong/links/remove", "POST") == "prices.manage"
 
 
 # ----------------------------------------------------------------------------- profile data
