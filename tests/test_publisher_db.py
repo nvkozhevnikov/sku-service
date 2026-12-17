@@ -218,3 +218,15 @@ def test_only_the_approval_stamp_of_a_profile_is_writable_by_the_panel_role(role
     column = lambda c: roles.execute("SELECT has_column_privilege('publisher_app', 'supply_channels.file_profiles', %s, 'UPDATE') AS ok", (c,)).fetchone()["ok"]
     assert column("approved_by") and column("approved_at") and not column("mapping") and not column("structure_fingerprint")
     assert has(roles, "publisher_app", "INSERT", "supply_channels.file_profiles") and not has(roles, "publisher_app", "DELETE", "supply_channels.file_profiles")
+
+
+def test_the_mcp_role_reads_sku_tables_and_writes_none_of_them(roles):
+    """E1: the MCP server runs as publisher_app.  It must read every table a tool reads, and change none of them."""
+    tables = ("catalog_products", "brands", "catalog_product_identifiers", "sterbrust_products", "source_products", "offers",
+              "product_media", "product_properties", "product_matches", "review_cases", "suppliers")
+    for table in tables:
+        assert has(roles, "publisher_app", "SELECT", f"public.{table}"), table
+        for privilege in ("INSERT", "DELETE", "TRUNCATE") + (() if table == "suppliers" else ("UPDATE",)):
+            assert not has(roles, "publisher_app", privilege, f"public.{table}"), (table, privilege)
+    assert has(roles, "publisher_app", "SELECT", "supply_channels.supplier_channels") and has(roles, "publisher_app", "UPDATE", "publisher.mcp_clients")
+    assert not has(roles, "publisher_app", "SELECT", "public.app_users")        # the token issue runs in the panel, not in the MCP server

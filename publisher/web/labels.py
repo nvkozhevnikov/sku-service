@@ -11,7 +11,7 @@ CONNECTOR = {"http_feed": "HTTP-фид", "yandex_disk": "Яндекс.Диск (
 WRITER_MODE = {"external": "external: пишет KDA или esol, SKU только сверяет",
                "file_target": "file_target: SKU готовит файл KDA",
                "publisher": "publisher: публикатор по REST"}
-PRICE_TYPE = {"RRP": "РРЦ", "retail": "розница", "wholesale": "опт", "dealer": "закупка (dealer)", "promo": "акция",
+PRICE_TYPE = {"RRP": "РРЦ", "retail": "розница", "wholesale": "опт", "dealer": "Dealer (цена дилера)", "promo": "акция",
               "unknown": "не указан"}
 FREQUENCY = {1: "каждый час", 24: "раз в сутки", 168: "раз в неделю", 336: "раз в 2 недели", None: "по требованию"}
 REASON = {

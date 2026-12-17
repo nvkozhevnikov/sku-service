@@ -72,6 +72,21 @@ class FakeService:
     def approve_profile(self, profile_id, user_id): self.approved.append((profile_id, user_id)); return 1
 
 
+class FakeClients:
+    def __init__(self):
+        self.rows = [{"id": 1, "name": "claude", "scopes": ["read"], "enabled": True, "last_used_at": None, "created_at": NOW}]
+        self.issued, self.switched = [], []
+
+    def list(self): return [dict(r) for r in self.rows]
+    def issue(self, name, scopes):
+        from publisher.clients import check_scopes, ClientError
+        if name == "taken":
+            raise ClientError("клиент с таким именем уже есть")
+        self.issued.append((name, check_scopes(scopes)))
+        return 2, "stbmcp_SHOWN-ONCE-FAKE"
+    def set_enabled(self, client_id, enabled): self.switched.append((client_id, enabled))
+
+
 def make_client(monkeypatch, tmp_path, *, role="ADMIN", env=None, service="fake", permissions=None):
     for name in ("PUBLISHER_ENABLED", "PUBLISHER_WRITE_ENABLE", "SUPPLY_CHANNELS_ENABLED", "PUBLISHER_TARGETS_ENABLED"):
         monkeypatch.delenv(name, raising=False)
@@ -80,6 +95,7 @@ def make_client(monkeypatch, tmp_path, *, role="ADMIN", env=None, service="fake"
     monkeypatch.setenv("CONTROL_PLANE_EXPORT_ROOT", str(tmp_path / "exports"))
     fake = FakeService() if service == "fake" else service
     monkeypatch.setattr("publisher.web.build_channel_service", lambda ctx, switches: fake)
+    monkeypatch.setattr("publisher.web.build_client_store", lambda ctx: CLIENTS[0])
     user = {"id": 1, "username": "operator", "display_name": "QA", "role": role, "is_active": True, "password_hash": hash_password(PASSWORD)}
     if permissions is not None:
         user["permissions"] = permissions
@@ -95,6 +111,13 @@ def csrf(client, path="/publisher/channels"):
 
 
 ON = {"PUBLISHER_ENABLED": "YES"}
+CLIENTS = [None]
+
+
+@pytest.fixture(autouse=True)
+def fresh_clients():
+    CLIENTS[0] = FakeClients()
+    yield CLIENTS[0]
 
 
 # ------------------------------------------------------------------ off by default
@@ -139,18 +162,54 @@ def test_the_hook_is_registered_last_and_is_small():
     assert len(hook.splitlines()) <= 20 and "from publisher.web import mount" in hook
 
 
-def test_e0_pages_are_admin_only_by_the_fail_closed_policy():
-    assert request_permission("/publisher/channels", "GET") == "accounts.admin"
-    assert request_permission("/publisher/channels/7/fetch", "POST") == "accounts.admin"
-    operator = AuthUser(3, "o", "O", "OPERATOR", permissions=frozenset({"publisher.read", "channels.manage"}))
+def test_e1_path_rules_follow_the_publisher_permissions():
+    rules = [("/publisher", "GET", "publisher.read"), ("/publisher/channels", "GET", "publisher.read"),
+             ("/publisher/channels/7/profile", "GET", "publisher.read"),
+             ("/publisher/channels", "POST", "channels.manage"), ("/publisher/channels/7/fetch", "POST", "channels.manage"),
+             ("/publisher/channels/7/profile/save", "POST", "channels.manage"), ("/publisher/files/9/requeue", "POST", "channels.manage"),
+             ("/publisher/channels/7/upload", "POST", "channels.upload"),
+             ("/publisher/clients", "GET", "publisher.mcp.manage"), ("/publisher/clients", "POST", "publisher.mcp.manage"),
+             ("/publisher/clients/3/disable", "POST", "publisher.mcp.manage"),
+             ("/publisher/plans/1/approve", "POST", "accounts.admin")]       # a page that does not exist yet fails closed
+    for path, method, permission in rules:
+        assert request_permission(path, method) == permission, (path, method)
+
+
+def test_a_user_without_a_permission_list_gets_no_publisher_page():
+    from universal_supplier.control_plane.access_policy import LEGACY_READ, PERMISSIONS
+    from publisher.permissions import PERMISSIONS as PUBLISHER_PERMISSIONS
+    assert {k: PERMISSIONS[k] for k in PUBLISHER_PERMISSIONS} == PUBLISHER_PERMISSIONS     # one list of names
+    assert not [k for k in LEGACY_READ if k.startswith(("publisher.", "channels."))]
+    operator = AuthUser(3, "o", "O", "OPERATOR")                                          # no explicit profile
     assert not allowed(operator, request_permission("/publisher/channels", "GET"))
+    assert not allowed(operator, request_permission("/publisher/clients", "GET"))
+    reader = AuthUser(4, "r", "R", "VIEWER", permissions=frozenset({"publisher.read"}))
+    assert allowed(reader, request_permission("/publisher/channels", "GET"))
+    assert not allowed(reader, request_permission("/publisher/channels/7/fetch", "POST"))
+    assert not allowed(reader, request_permission("/publisher/clients", "GET"))
 
 
 @pytest.mark.parametrize("role", ["OPERATOR", "VIEWER"])
-def test_other_roles_are_refused(monkeypatch, tmp_path, role):
+def test_other_roles_without_a_profile_are_refused(monkeypatch, tmp_path, role):
     client, _, _ = make_client(monkeypatch, tmp_path, role=role, env=ON)
     assert client.get("/publisher/channels").status_code == 403
     assert client.get("/publisher/channels/7/profile").status_code == 403
+
+
+def test_a_reader_profile_sees_the_pages_but_cannot_change_anything(monkeypatch, tmp_path):
+    client, fake, _ = make_client(monkeypatch, tmp_path, role="VIEWER", env=ON, permissions=frozenset({"publisher.read"}))
+    assert client.get("/publisher/channels").status_code == 200
+    assert client.post("/publisher/channels/7/fetch", data={}, follow_redirects=False).status_code == 403
+    assert fake.polls == []
+
+
+def test_a_manager_profile_may_change_a_channel(monkeypatch, tmp_path):
+    client, fake, _ = make_client(monkeypatch, tmp_path, role="OPERATOR", env=ON,
+                                  permissions=frozenset({"publisher.read", "channels.manage"}))
+    token = csrf(client)
+    # 409 = the permission passed and the page refused because loading is switched off; a refusal by permission is 403
+    assert client.post("/publisher/channels/7/fetch", data={"csrf_token": token}, follow_redirects=False).status_code == 409
+    assert client.get("/publisher/clients").status_code in (403, 404)       # no MCP-client permission
 
 
 def test_a_panel_without_postgresql_answers_503(monkeypatch, tmp_path):
@@ -251,3 +310,45 @@ def test_saving_and_approving_a_profile_version(monkeypatch, tmp_path):
     approved = client.post(path + "/5/approve", data={"csrf_token": token}, follow_redirects=False)
     assert approved.status_code == 303 and fake.approved == [(5, 1)]
     assert client.post(path + "/save", data={"csrf_token": token, "mapping": "{}"}, follow_redirects=False).status_code == 400
+
+
+# ------------------------------------------------------------------ MCP clients (E1)
+
+def test_the_token_is_shown_once_and_never_cached(monkeypatch, tmp_path):
+    client, _, _ = make_client(monkeypatch, tmp_path, env=ON)
+    page = client.get("/publisher/clients")
+    assert page.status_code == 200 and "claude" in page.text and "stbmcp_" not in page.text and page.headers["cache-control"] == "no-store"
+    token = csrf(client, "/publisher/clients")
+    issued = client.post("/publisher/clients", data={"csrf_token": token, "name": "agent1", "scope_read": "1", "scope_review_note": "1"})
+    assert issued.status_code == 200 and "stbmcp_SHOWN-ONCE-FAKE" in issued.text and issued.headers["cache-control"] == "no-store"
+    assert CLIENTS[0].issued == [("agent1", ["read", "review_note"])]
+    assert "stbmcp_" not in client.get("/publisher/clients").text                 # a second visit never shows it
+
+
+def test_a_client_needs_csrf_and_only_known_scopes(monkeypatch, tmp_path):
+    client, _, _ = make_client(monkeypatch, tmp_path, env=ON)
+    assert client.post("/publisher/clients", data={"name": "agent1"}).status_code == 403 and CLIENTS[0].issued == []
+    token = csrf(client, "/publisher/clients")
+    refused = client.post("/publisher/clients", data={"csrf_token": token, "name": "taken"})
+    assert "уже есть" in refused.text and "stbmcp_" not in refused.text
+    # the form has no checkbox for approve or apply, and a forged field changes nothing: only the three agent scopes are read
+    client.post("/publisher/clients", data={"csrf_token": token, "name": "agent2", "scope_approve": "1", "scope_apply": "1"})
+    assert CLIENTS[0].issued == [("agent2", ["read"])]
+    assert 'name="scope_approve"' not in client.get("/publisher/clients").text
+
+
+def test_a_client_can_be_switched_off_and_on(monkeypatch, tmp_path):
+    client, _, _ = make_client(monkeypatch, tmp_path, env=ON)
+    token = csrf(client, "/publisher/clients")
+    assert client.post("/publisher/clients/1/disable", data={"csrf_token": token}, follow_redirects=False).status_code == 303
+    assert client.post("/publisher/clients/1/enable", data={"csrf_token": token}, follow_redirects=False).status_code == 303
+    assert client.post("/publisher/clients/1/delete", data={"csrf_token": token}, follow_redirects=False).status_code == 404
+    assert CLIENTS[0].switched == [(1, False), (1, True)]
+
+
+def test_the_client_page_needs_its_own_permission(monkeypatch, tmp_path):
+    reader, _, _ = make_client(monkeypatch, tmp_path, role="OPERATOR", env=ON, permissions=frozenset({"publisher.read", "channels.manage"}))
+    assert reader.get("/publisher/clients").status_code == 403
+    manager, _, _ = make_client(monkeypatch, tmp_path, role="OPERATOR", env=ON, permissions=frozenset({"publisher.mcp.manage"}))
+    assert manager.get("/publisher/clients").status_code == 200
+    assert manager.get("/publisher/channels").status_code == 403            # that permission does not open the channel pages

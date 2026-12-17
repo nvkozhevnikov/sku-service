@@ -1,6 +1,6 @@
 """Pages of the channel layer: /publisher, /publisher/channels, /publisher/channels/{id}/profile (ТЗ 11).
 
-Release E0 serves them to the ADMIN role only (see publisher/permissions.py).  Nothing here writes to a site.
+From E1 the pages follow the permissions ``publisher.*`` / ``channels.*`` (engine ``access_policy``); a user with no explicit profile sees nothing.  Nothing here writes to a site.
 Text that came from a supplier file is shown escaped by the template engine and in a «внешний текст» cell.
 """
 from __future__ import annotations
@@ -14,6 +14,9 @@ from jinja2 import ChoiceLoader, FileSystemLoader
 from starlette.concurrency import run_in_threadpool
 
 from supply_channels.errors import ChannelError
+
+from ..clients import ClientError
+from ..permissions import AGENT_SCOPES
 from supply_channels.passport import (CONNECTORS, CURRENCIES, FORMATS, FREQUENCY_HOURS, KINDS, PRICE_TYPES,
                                       WRITER_MODES, build_passport)
 from supply_channels.profiles.model import FIELDS
@@ -25,7 +28,9 @@ STARTER_MAPPING = {
     "columns": {"article": "Артикул", "brand": "Бренд", "name": "Наименование", "price": "Цена", "stock": "Остаток"},
     "constants": {"currency": "RUB"},
 }
-ADMIN = {"ADMIN"}
+# Who may open a page is decided by ``access_policy.request_permission`` in the engine middleware; the roles here only
+# keep out an unknown role.  ADMIN passes every permission, the others only with an explicit profile.
+ADMIN = {"ADMIN", "OPERATOR", "VIEWER"}
 
 
 def register(app, ctx, switches) -> None:
@@ -191,6 +196,46 @@ def register(app, ctx, switches) -> None:
         except ChannelError as error:
             return page_error(request, f"Версия не утверждена: {error}")
         return back(f"/publisher/channels/{channel_id}/profile", f"approved{queued}")
+
+    # ------------------------------------------------------------------ MCP clients (ТЗ 10.1: the administrator issues tokens in the panel)
+
+    def client_store():
+        value = getattr(app.state, "client_store", None)
+        if value is None:
+            raise HTTPException(503, "Клиенты MCP недоступны: нет подключения к PostgreSQL")
+        return value
+
+    def clients_view(request, issued=None):
+        response = view(request, "publisher_clients.html", title="Клиенты MCP", clients=client_store().list(),
+                        scopes=AGENT_SCOPES, issued=issued, notice=request.query_params.get("notice", ""))
+        response.headers["Cache-Control"] = "no-store"          # a page that shows a token once is never cached
+        return response
+
+    @app.get("/publisher/clients", response_class=HTMLResponse)
+    async def clients_page(request: Request):
+        guard(request, ADMIN)
+        return await run_in_threadpool(clients_view, request)
+
+    @app.post("/publisher/clients", response_class=HTMLResponse)
+    async def client_issue(request: Request):
+        guard(request, ADMIN); require_trusted_origin(request); values = await form_values(request); check_csrf(request, values)
+        picked = [name for name in AGENT_SCOPES if values.get(f"scope_{name}") == "1"]
+        name = values.get("name", "").strip()
+        try:
+            client_id, token = await run_in_threadpool(client_store().issue, name, picked or ["read"])
+        except ClientError as error:
+            return page_error(request, f"Клиент не создан: {error}")
+        except Exception as error:  # noqa: BLE001 - a database refusal must not echo its text
+            return page_error(request, f"Клиент не создан: {type(error).__name__}")
+        return await run_in_threadpool(clients_view, request, {"id": client_id, "name": name, "token": token})
+
+    @app.post("/publisher/clients/{client_id}/{action}")
+    async def client_switch(request: Request, client_id: int, action: str):
+        guard(request, ADMIN); require_trusted_origin(request); values = await form_values(request); check_csrf(request, values)
+        if action not in ("disable", "enable"):
+            raise HTTPException(404)
+        await run_in_threadpool(client_store().set_enabled, client_id, action == "enable")
+        return back("/publisher/clients", action + "d")
 
     @app.post("/publisher/files/{file_id}/requeue")
     async def file_requeue(request: Request, file_id: int):
