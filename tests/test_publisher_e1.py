@@ -455,3 +455,18 @@ def test_compose_runs_the_mcp_server_only_on_request_and_without_a_secret_value(
     assert "PUBLISHER_ENABLED: ${PUBLISHER_ENABLED:-NO}" in block
     assert "publisher.mcp_server" not in compose[:compose.index("  publisher-mcp:")]        # no other service starts it
     assert ".github" and "test_publisher_e1_db.py" in (root / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+
+
+def test_the_mcp_database_settings_come_from_its_own_variables_and_a_password_file(tmp_path):
+    secret = tmp_path / "pw"
+    secret.write_text("not-a-real-password\n", encoding="utf-8")
+    env = {"PUBLISHER_MCP_DB_USER": "publisher_mcp", "PUBLISHER_MCP_DB_PASSWORD_FILE": str(secret), "PUBLISHER_MCP_DB_NAME": "somedb",
+           "PUBLISHER_MCP_DB_PORT": "55461"}
+    config = mcp_server.database_config(env)
+    assert (config.host, config.port, config.dbname, config.user, config.password, config.sslmode) == (
+        "127.0.0.1", 55461, "somedb", "publisher_mcp", "not-a-real-password", "disable")
+    for broken in ({**env, "PUBLISHER_MCP_DB_NAME": ""}, {**env, "PUBLISHER_MCP_DB_PASSWORD_FILE": str(tmp_path / "missing")}):
+        with pytest.raises(SystemExit):
+            mcp_server.database_config(broken)
+    with pytest.raises(RuntimeError):                                          # no own login: the standard DB_* variables, and they are absent
+        mcp_server.database_config({})
