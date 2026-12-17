@@ -51,13 +51,25 @@ def uss_page_role(source: str, source_url: str | None) -> str | None:
 _UNPRICED_INDEX_NAMES = ("index.htm", "catalog.htm")
 
 
+_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+
+
+def _visible(source: str) -> str:
+    """The page without HTML comments: offers the site commented out are not public."""
+    return _COMMENT_RE.sub("", source)
+
+
+def _offers_in_comments(source: str) -> bool:
+    return any('name="art' in c or "itemprice" in c for c in _COMMENT_RE.findall(source))
+
+
 def uss_offerless_page(source: str) -> bool:
     """A model page that sells nothing: no article anchor, price or purchase control."""
     from .ltt_uss_html import soup
     dom = soup(source)
     return (not dom.select('a[name^="art"]') and not _purchase_controls(dom)
-            and "itemprice" not in source and not _has_numeric_price_row(dom)
-            and not _LISTING_PRICE_ROW_RE.search(source))
+            and "itemprice" not in _visible(source) and not _has_numeric_price_row(dom)
+            and not _LISTING_PRICE_ROW_RE.search(_visible(source)))
 
 
 def _has_numeric_price_row(dom) -> bool:
@@ -77,7 +89,7 @@ def uss_overview_with_items(source: str, source_url: str | None) -> bool:
 
 
 _REFERENCE_H1_RE = re.compile(
-    r"^(?:Нормы точности|Рекомендуемые режимы резания|Характеристики и возможности)\b", re.I)
+    r"^(?:Нормы точности|Рекомендуемые режимы резания|Характеристики и возможности|Обзор характеристик)\b", re.I)
 _PRICE_MENTION_RE = re.compile(r"\d[\d\u00a0 ]{2,}\s*(?:руб|USD)", re.I)
 
 
@@ -97,20 +109,26 @@ def uss_unpriced_page_role(source: str, source_url: str | None) -> str | None:
     articles = {_norm(a.get("name", "")) for a in anchors}
     controls = _purchase_controls(dom)
     path = urlparse(source_url or "").path
-    if (not anchors and not controls and "itemprice" not in source and not re.search(r"Цена", source)
+    visible = _visible(source)
+    if (not anchors and not controls and "itemprice" not in visible and not re.search(r"Цена", visible)
             and (path.endswith("/") or path.rsplit("/", 1)[-1] in _UNPRICED_INDEX_NAMES)):
         return "USS_SECTION_INDEX"
     if path.rsplit("/", 1)[-1] in _UNPRICED_INDEX_NAMES and len(articles) >= 2:
         # An overview repeats offers owned by its section pages.
         return "USS_SECTION_INDEX"
-    if not anchors and not controls and not re.search(r"Цена", source):
+    if not anchors and not controls and "itemprice" not in visible and not re.search(r"Цена", visible):
+        if _offers_in_comments(source):
+            # The site commented its offer table out: nothing is public, nothing is saved.
+            return "USS_NO_OFFER_PAGE"
         # No offer anywhere on the page: a reference article, or a list of machines
         # whose own cards carry the articles.
         heading = dom.find("h1")
         if heading is not None and _REFERENCE_H1_RE.match(text(heading)):
             return "USS_REFERENCE_PAGE"
         body = dom.select_one("#div_body") or dom
-        mentions = len(_PRICE_MENTION_RE.findall(text(body))) + len(body.select("span.itemprice"))
+        # Rows of a listing carry a price or at least a stock word next to the link.
+        mentions = (len(_PRICE_MENTION_RE.findall(text(body))) + len(body.select("span.itemprice"))
+                    + len(re.findall(r"на складе|под заказ", text(body))))
         cards = {urlparse(urljoin(source_url or "", a["href"])).path
                  for a in body.find_all("a", href=True) if a["href"].split("#")[0].endswith(".htm")}
         cards = {c for c in cards if c != path and not c.endswith("/index.htm")}

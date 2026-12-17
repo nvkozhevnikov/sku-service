@@ -187,3 +187,25 @@ def test_page_without_h1_takes_names_from_its_own_table_titles():
     products = parse_uss_stanko_family(source, source_url=BASE + '/mach/instrument/instr_frez.htm')
     assert [p.manufacturer_article for p in products] == ['335 2255']
     assert products[0].name == 'Набор фрез 3 - 20 мм 20 шт'
+
+
+def test_dash_cell_means_no_product_in_that_column():
+    """Prod pages gu_20_25, gu_20b_25b, gu_20p_25p, gu_20s_25s: «-» stands for a model without 220 V version."""
+    body = ('<table class="data"><tr><td colspan="3">Основные технические характеристики</td></tr>'
+            '<tr><td>Модель</td><td>GU 20</td><td>GU 25</td></tr>'
+            f'<tr><td>Номер арт. (220 В)</td><td>310 1515</td><td>-</td></tr>'
+            '<tr><td>Цена (с учетом НДС), руб</td><td>20 940</td><td>-</td></tr>'
+            f'<tr><td>Наличие</td><td>{_stock("310 1515")}</td><td>-</td></tr>'
+            f'<tr><td></td><td>{buy(1)}</td><td>-</td></tr>'
+            f'<tr><td>Номер арт. (380 В)</td><td>310 1520</td><td>310 1525</td></tr>'
+            '<tr><td>Цена (с учетом НДС), руб</td><td>23 100</td><td>33 120</td></tr>'
+            f'<tr><td>Наличие</td><td>{_stock("310 1520")}</td><td>{_stock("310 1525")}</td></tr>'
+            f'<tr><td></td><td>{buy(2)}</td><td>{buy(3)}</td></tr></table>')
+    url = BASE + '/mach/zat/gu_20_25.htm'
+    products = by_id(parse_uss_stanko_family(page(body, 'Станки точильные Optimum GU20 / GU25', '/mach/zat/gu_20_25.htm'), source_url=url))
+    assert sorted(i.rsplit('#art', 1)[1] for i in products) == ['3101515', '3101520', '3101525']
+    assert products[member_id(url, '310 1515')].supplier_model == 'GU 20'
+    assert int(products[member_id(url, '310 1525')].price.current_price) == 33120
+    # A dash in the price cell of a listed article is still unproven.
+    broken = body.replace('<td>20 940</td><td>-</td>', '<td>-</td><td>-</td>')
+    assert parse_uss_stanko_family(page(broken, 'Станки', '/mach/zat/gu_20_25.htm'), source_url=url) == ()

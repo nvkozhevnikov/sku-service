@@ -146,3 +146,27 @@ def test_overview_index_repeating_section_offers_is_a_section_index():
     assert gate(source, BASE + '/mach/instrument/index.htm') == ('NON_PRODUCT_CATEGORY_PAGE', ('USS_SECTION_INDEX',))
     # Any other address with several offers keeps the existing listing role.
     assert gate(source, BASE + '/mach/instrument/instr_x.htm')[1] == ('USS_MULTI_PRODUCT_PAGE',)
+
+
+def test_offers_commented_out_by_the_site_are_not_public():
+    """Prod pages dpa21, dpa22, dro5: the whole offer table sits inside an HTML comment."""
+    hidden = ('<!-- <table class="data"><tr><td>Устройство DPA 21</td><td>338 4020</td>'
+              '<td><span class="itemprice">47 880</span></td><td><a name="art3384020"></a>под заказ</td>'
+              '<td><a class="bnt_zak" onclick="zak(\'43\',\'1\', \'\')">Заказать</a></td></tr></table> -->')
+    source = _page('Устройство цифровой индикации (УЦИ) DPA 21', '<p>Главные аргументы: качество и цена</p>' + hidden)
+    assert gate(source, BASE + '/mach/zubehor/dpa21.htm') == ('NON_PRODUCT_CATEGORY_PAGE', ('USS_NO_OFFER_PAGE',))
+    # The same table outside a comment is a sales page and is never named away.
+    assert gate(source.replace('<!--', '').replace('-->', ''), BASE + '/mach/zubehor/dpa21.htm')[0] != 'NON_PRODUCT_CATEGORY_PAGE'
+
+
+def test_list_of_machines_with_stock_words_but_no_prices_is_a_category_listing():
+    """Prod page radialno_sverlilnie_stanki.htm: machines, links to their cards, «на складе»/«под заказ»."""
+    rows = ''.join(f'<tr><td><a href="/dmtg/radial/z{i}.htm">Z{i}</a></td><td>ø40 мм, 4 кВт</td><td>{"на складе" if i % 2 else "под заказ"}</td></tr>'
+                   for i in range(4))
+    source = _page('Радиально сверлильные станки', f'<table>{rows}</table>')
+    assert gate(source, BASE + '/mach/sver/radialno.htm') == ('NON_PRODUCT_CATEGORY_PAGE', ('USS_CATEGORY_LISTING',))
+
+
+def test_overview_of_characteristics_is_a_reference_page():
+    source = _page('Обзор характеристик и возможностей точильных станков Optimum', '<table><tr><td>GU15</td><td>0,45</td></tr></table>')
+    assert gate(source, BASE + '/mach/zat/zat_har.htm') == ('NON_PRODUCT_CATEGORY_PAGE', ('USS_REFERENCE_PAGE',))
