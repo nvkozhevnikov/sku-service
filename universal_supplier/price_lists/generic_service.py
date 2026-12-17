@@ -237,6 +237,29 @@ class GenericMixin:
         self.store.audit(_uid(user_id), "PRICE_RECIPE_DISABLED", previous["id"], {"profile": code, "version": previous["version"]},
                          entity_type="price_recipe")
 
+    def ai_task(self, code: str) -> str:
+        """Text for «Скопировать задание для ИИ».  Nothing is sent anywhere: the operator reads it first.
+        Prices, links, e-mails and long numbers are masked; the recipe schema is attached."""
+        import re
+        row = self.profile_row(code)
+        latest = self._latest_source_run(row["id"])
+        sample = ((latest or {}).get("summary") or {}).get("preview", []) if latest else []
+
+        def mask(cell: str) -> str:
+            text = str(cell)
+            if re.fullmatch(r"[\d\s.,%-]+", text) and text.strip():
+                return "<число>"
+            if re.search(r"https?://|www\.|@", text):
+                return "<скрыто>"
+            return text[:60]
+        lines = [f"{item['row']}: " + " | ".join(mask(c) for c in item["cells"]) for item in sample] or ["(образец появится после загрузки файла)"]
+        schema = json.dumps(R.RECIPE_JSON_SCHEMA, ensure_ascii=False, indent=1)
+        return (
+            "Поставщик сдвигает шапку и вставляет колонку. Найди строку, где одновременно есть «Артикул», «Наименование» и «руб», "
+            "независимо от номера строки и столбцов. Пропусти строки разделов и повторные заголовки. Сохрани артикул текстом, цены не "
+            "пересчитывай. Если заголовки неоднозначны, верни предупреждение, не угадывай. Верни только JSON-рецепт по приложенной схеме.\n\n"
+            f"Схема рецепта:\n{schema}\n\nОбразец (номер строки: ячейки; числа и ссылки скрыты):\n" + "\n".join(lines))
+
     # ------------------------------------------------------------ links (kept in SKU only)
     def save_link(self, code: str, user_id, key: str, target_kind: str, target_id: int) -> None:
         row = self.profile_row(code)

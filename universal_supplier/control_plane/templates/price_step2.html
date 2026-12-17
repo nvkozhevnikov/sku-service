@@ -1,0 +1,43 @@
+{% extends 'base.html' %}
+{% block content %}
+{% include '_price_steps.html' %}
+{% set kinds = {'manual':'Загрузка файла','yandex_disk':'Яндекс Диск','url':'Прямая ссылка'} %}
+<p><a href="/prices">← Прайсы поставщиков</a></p>
+<div class="pagehead"><div><span class="eyebrow">{{p.brand_name}} · ШАГ 2</span><h2>Источник и формат: {{p.title}}</h2>
+<p>Формат определяем по содержимому файла, а не по расширению. Принимаем XLSX и XLS. CSV и XML/YML — пока не поддерживаются.</p></div></div>
+{% if notice=='created' or notice=='template' or notice=='duplicated' %}<p class="notice">Профиль создан как черновик. Выберите источник файла.</p>{% endif %}
+<div class="wz-or">
+<section class="panel" id="upload"><h3>Загрузить файл</h3>
+{% if can_process %}
+<form method="post" action="/prices/{{code}}/upload" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="wizard" value="1">
+<div class="wz-field"><label for="file">Файл прайса (до 20 МБ)</label><input id="file" type="file" name="file" accept=".xlsx,.xls" required><small>XLSX, XLS. Файл сохраняется как исходник и не меняется при обработке. Это тот же файл, что и из облака: можно подставить его разово, облачный источник не отключается.</small></div>
+<button>Загрузить и обработать</button></form>
+{% else %}<p class="notice warning">Загрузка требует права prices.process.</p>{% endif %}
+<p class="wz-disabled">Форматы CSV, XML и YML: <strong>пока не поддерживаются</strong>. Файл такого формата получит понятную ошибку, а не обработку.</p></section>
+<section class="panel" id="cloud"><h3>Подключить облако</h3>
+<form method="post" action="/prices/{{code}}/step/2"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<div class="wz-field"><label for="source_kind">Источник</label><select id="source_kind" name="source_kind">{% for k,l in kinds.items() %}<option value="{{k}}"{% if o.row.source_kind==k %} selected{% endif %}>{{l}}</option>{% endfor %}</select><small>Только публичные ссылки. Закрытые ссылки не поддерживаются: загрузите файл вручную. Токены в поле ссылки не вставляйте.</small></div>
+<div class="wz-field"><label for="source_ref">Публичная ссылка на папку или файл</label><input id="source_ref" name="source_ref" value="{{o.row.source_ref}}" maxlength="500" placeholder="https://disk.yandex.ru/d/…" autocomplete="off"></div>
+<div class="wz-field"><label for="file_words">Слова в имени нужного файла (через запятую)</label><input id="file_words" name="file_words" value="{{p.source.file_words|join(', ')}}"><small>Файл выбираем по словам в имени, не по месту в папке. Если подходят два файла, берём с более поздней датой прайса и показываем выбор.</small></div>
+<div class="wz-field"><label for="exclude_words">Исключить файлы со словами</label><input id="exclude_words" name="exclude_words" value="{{p.source.exclude_words|join(', ')}}"></div>
+<div class="wz-field"><label for="sheet">Лист (пусто — первый)</label><input id="sheet" name="sheet" value="{{p.source.sheet or ''}}"></div>
+<div class="wz-field"><label for="header_row">Строка шапки (пусто — найти по заголовкам)</label><input id="header_row" name="header_row" value="{{p.source.header_row or ''}}" inputmode="numeric" pattern="[0-9]*"></div>
+<label><input type="checkbox" name="schedule_enabled"{% if p.schedule_enabled %} checked{% endif %} style="width:auto;min-height:auto"> Получать файл по расписанию ({{p.schedule_time}} МСК). По расписанию только получаем файл и строим предпросмотр, на сайт ничего не пишем.</label>
+<div class="wz-actions"><span class="left">{% if not can_manage %}<span class="wz-error">Сохранение требует права prices.manage</span>{% endif %}</span><button{% if not can_manage %} disabled{% endif %}>Сохранить источник</button></div></form>
+{% if o.row.source_kind in ('yandex_disk','url') and can_process %}
+<form method="post" action="/prices/{{code}}/fetch" style="margin-top:12px"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="secondary">Получить файл из облака и обработать</button></form>{% endif %}
+</section></div>
+
+<section class="panel" id="read"><h3>Что считано</h3>
+{% if source_run %}{% set s = source_run.summary %}
+<p>Файл: <strong>{{source_run.source_name}}</strong> · запуск №{{source_run.id}} · {{source_run.started_at|msk}} · {{ (run_files.source.size_bytes / 1024)|round(0) }} КБ · формат {{(s.format or '')|upper}}</p>
+{% if s.cloud %}<p>Выбор в папке: <strong>{{s.cloud.chosen or 'файл не найден'}}</strong>{% if s.cloud.candidates|length > 1 %} — подходило {{s.cloud.candidates|length}} файла, выбран с более поздней датой: {% for c in s.cloud.candidates %}{{c.name}} ({{c.price_date or 'без даты'}}){% if not loop.last %}; {% endif %}{% endfor %}{% endif %}</p>{% endif %}
+<p>Дата прайса: <strong>{{s.price_date or 'не найдена'}}</strong>{% if s.price_date_text %} (в листе: «{{s.price_date_text}}»){% endif %} · лист: {{(s.sheets or [])|join(', ')}} · строк товаров считано: <strong>{{s.rows if s.rows is not none else '—'}}</strong> · пропущено служебных строк: {{s.skipped if s.skipped is not none else '—'}} · правила: {{s.recipe or 'распознавание по заголовкам'}}</p>
+{% for w in source_run.warnings %}<p class="notice warning">{{w[0]}}: {{w[1]}}</p>{% endfor %}
+{% if source_run.status in ('BLOCKED','FAILED','FETCH_FAILED') %}<p class="wz-error">Результат не выдан: {% if source_run.blockers %}{{source_run.blockers[0][0]}} — {{source_run.blockers[0][1]}}{% else %}{{source_run.error_code}} {{source_run.error_detail}}{% endif %}. Исправьте настройку или загрузите файл другого вида.</p>{% endif %}
+{% if s.blocks %}<h4>Найденные шапки</h4><div class="tablewrap"><table class="wz-table"><thead><tr><th>Лист</th><th>Строка шапки</th><th>Колонки (поле → буква)</th><th>По позиции</th><th>Строк</th></tr></thead><tbody>
+{% for b in s.blocks %}<tr><td>{{b.sheet}}</td><td>{{b.header_row}}</td><td>{% for k,v in b.columns.items() %}{{k}} → {{v}}{% if not loop.last %}, {% endif %}{% endfor %}</td><td>{{b.by_position|join(', ') or '—'}}</td><td>{{b.rows}}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% if s.preview %}<h4>Первые строки файла</h4><div class="tablewrap wz-sheet"><table class="wz-table"><tbody>{% for r in s.preview %}<tr><th>{{r.row}}</th>{% for c in r.cells %}<td>{{c}}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>{% endif %}
+{% else %}<p>Файл ещё не загружен. Загрузите его или получите из облака: здесь появятся имя, дата прайса, число строк и первые строки.</p>{% endif %}
+<div class="wz-actions"><a class="button secondary" href="/prices/{{code}}/step/1">Назад</a><a class="button" href="/prices/{{code}}/step/3">Далее</a></div></section>
+{% endblock %}
