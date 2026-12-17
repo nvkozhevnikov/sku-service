@@ -344,3 +344,102 @@ def test_kami_profile_row_is_not_changed_by_the_wizard_store(tmp_path):
     store.ensure_profile(KAMI_PROFILE, "google_sheets", "x")
     row = store.profile("kami-main")
     assert row["brand_id"] is None and row["supplier_code"] == "kami" and load_profile(row["config"]) == KAMI_PROFILE
+
+
+def test_report_follows_the_column_order_but_the_import_file_stays_fixed(jet):
+    service, store, _ = jet
+    service.update_generic("jet-derevo", 1, "порядок колонок", columns={"order": [
+        {"key": "price", "label": "Цена в прайсе JET"}, {"key": "article", "label": "Код"}, {"key": "name", "label": "Название", "hidden": True}]},
+        export={"fields": ["price"]})
+    run = service.upload_and_process("jet-derevo", DEREVO_NAME, DEREVO, 1)
+    report = service.file(run["id"], "report")[1]
+    header = sheet_rows(report, "Результат")[0]
+    assert header[:3] == ("Лист:строка", "Цена в прайсе JET", "Код") and "Название" not in header          # reordered, renamed, hidden
+    assert "ID на сайте" not in header and "Валюта прайса" not in header                                      # export fields: price only
+    assert sheet_rows(report, "Результат")[1][1:3] == ("250000", "JR043")
+    kda = service.file(run["id"], "kda")[1]
+    assert sheet_rows(kda, "Товары")[0] == ("ID элемента", "Артикул в прайсе", "Цена BASE", "Валюта BASE")  # KDA layout never changes
+    with pytest.raises(PriceWizardError):
+        service.update_generic("jet-derevo", 1, "x", columns={"order": [{"key": "article", "hidden": True}, {"key": "price"}]})
+    with pytest.raises(PriceWizardError):
+        service.update_generic("jet-derevo", 1, "x", export={"fields": ["price", "stock"]})                  # free stock is not exported yet
+
+
+def metal_xlsx(*, insert_column: bool, header_shift: int, header38_without_rub: bool = False) -> bytes:
+    """Metal-shaped XLSX: the supplier inserts a column A and/or moves everything down."""
+    rows = [["Артикул", "Модель станка", "руб"], ["50000700T", "GHB-1330A DRO", 885000], ["Артикул", "Модель станка", None if header38_without_rub else "руб"],
+            ["JRM80712M", "HVBS-712L, 230В", 170000], ["JRM80712T", "HVBS-712L, 400В", 170000]]
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "Лист1"
+    for _ in range(header_shift):
+        sheet.append([])
+    for row in rows:
+        sheet.append(([None] if insert_column else []) + row)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def test_rules_survive_a_new_column_and_a_moved_header_without_new_approval(jet):
+    service, store, _ = jet
+    activated_metal(service)                                              # approved once
+    original = service.upload_and_process("jet-metall", "metal.xlsx", metal_xlsx(insert_column=False, header_shift=0), 1)
+    shifted = service.upload_and_process("jet-metall", "metal.xlsx", metal_xlsx(insert_column=True, header_shift=3), 1)
+    assert original["status"] == shifted["status"] == "READY"
+    assert original["summary"]["blocks"][0]["columns"] == {"article": "A", "name": "B", "price": "C"}
+    assert shifted["summary"]["blocks"][0]["columns"] == {"article": "B", "name": "C", "price": "D"} and shifted["summary"]["blocks"][0]["header_row"] == 4
+    assert original["kda_content_sha256"] == shifted["kda_content_sha256"]
+    assert service.recipe_state("jet-metall")["active"]["version"] == 1       # no second approval was needed
+
+
+def test_a_header_without_rub_after_a_column_insert_blocks_until_the_rule_is_fixed(jet):
+    service, store, _ = jet
+    json_text = json.dumps({**JET_METAL_RECIPE, "fields": {**JET_METAL_RECIPE["fields"], "price": {
+        **JET_METAL_RECIPE["fields"]["price"], "position_fallback": {"column": "C", "check": "number"}}}}, ensure_ascii=False)
+    draft = service.save_recipe_draft("jet-metall", 1, json_text)
+    service.upload_and_process("jet-metall", "metal.xlsx", metal_xlsx(insert_column=False, header_shift=0, header38_without_rub=True), 1)
+    service.test_recipe("jet-metall", 1, draft["id"])
+    service.apply_recipe("jet-metall", 1, draft["id"])
+    good = service.upload_and_process("jet-metall", "metal.xlsx", metal_xlsx(insert_column=False, header_shift=0, header38_without_rub=True), 1)
+    assert good["status"] == "READY" and good["summary"]["blocks"][1]["by_position"] == ["price"]
+    broken = service.upload_and_process("jet-metall", "metal.xlsx", metal_xlsx(insert_column=True, header_shift=0, header38_without_rub=True), 1)
+    assert broken["status"] == "BLOCKED" and broken["blockers"][0][0] in ("POSITION_COLUMN_TAKEN", "POSITION_CHECK_FAILED")
+    assert "C" in broken["blockers"][0][1]                                              # the column of the rule is named in the message
+    assert service.overview("jet-metall")["last_ready"]["id"] == good["id"]            # the previous result stays visible
+    fixed = json_text.replace('"column": "C"', '"column": "D"')
+    draft2 = service.save_recipe_draft("jet-metall", 1, fixed)
+    assert service.test_recipe("jet-metall", 1, draft2["id"])["status"] == "READY"
+    service.apply_recipe("jet-metall", 1, draft2["id"])
+    assert service.upload_and_process("jet-metall", "metal.xlsx", metal_xlsx(insert_column=True, header_shift=0, header38_without_rub=True), 1)["status"] == "READY"
+
+
+def test_a_composite_key_of_two_fields_joins_with_and(tmp_path):
+    cards = [dict(product(7001, "KEY-1", name="A"), property1500={"value": "JTSS-1600H Форматно-раскроечный станок"}),
+             dict(product(7002, "KEY-1", name="B"), property1500={"value": "ДРУГОЕ ИМЯ"}),
+             dict(product(7003, "KEY-2", name="C"), property1500={"value": "НЕ ТО"})]
+    site = FakeSite(products=cards, prices={7001: ("1000", "RUB")})
+    site_props = [{"id": 1500, "iblockId": 48, "code": "MODEL", "name": "Модель", "propertyType": "S", "multiple": "N", "active": "Y"}]
+    from price_wizard_support import PROPERTIES
+    PROPERTIES.extend(site_props)
+    try:
+        service, store, _ = make_service(tmp_path, site)
+        brand, _ = service.create_brand(1, "Составной")
+        row = service.create_profile(1, brand["id"], "Составной · Прайс")
+        cond = lambda field, pid: {"field": field, "property_id": pid, "property_code": "", "label": "", "iblock": 48}
+        service.update_generic(row["code"], 1, "match", match={"scope": "product", "brand": None, "control": None,
+                                                                "conditions": [cond("article", 1090), cond("name", 1500)]})
+        book = io.BytesIO()
+        wb = openpyxl.Workbook()
+        wb.active.append(["Артикул", "Наименование", "руб"])
+        for values in (["KEY-1", "JTSS-1600H Форматно-раскроечный станок", 2000], ["KEY-2", "Другое название", 3000], ["KEY-3", "Нет", 1]):
+            wb.active.append(values)
+        wb.save(book)
+        run = service.upload_and_process(row["code"], "p.xlsx", book.getvalue(), 1)
+        rows = {r["row_key"]: r for r in store.generic_rows(run["id"], limit=100)}
+        assert rows["KEY-1"]["status"] == "UPDATE" and rows["KEY-1"]["target_id"] == 7001      # both fields agree with one card, the second card is ruled out
+        assert rows["KEY-2"]["status"] == "NOT_FOUND"                                          # the article exists but the name does not agree: AND
+        assert rows["KEY-3"]["status"] == "NOT_FOUND"
+    finally:
+        for item in site_props:
+            PROPERTIES.remove(item)

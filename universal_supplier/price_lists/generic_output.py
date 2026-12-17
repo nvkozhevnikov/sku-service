@@ -107,8 +107,15 @@ def build_report(*, profile: GenericProfile, extracted: Extracted, result: Match
     _sheet(book, "Сводка", ("Показатель", "Значение"), lines, widths=[40, 110])
 
     columns = [c for c in profile.report_columns() if not c["hidden"]]
-    header = ["Лист:строка", *[c["label"] for c in columns], "Статус", "Причина", "Предупреждения", "Тип на сайте", "ID на сайте", "ID родителя",
-              "Цена в прайсе", "Цена к записи, ₽", "Цена на сайте, ₽", "Изменение, %", "Другие строки с этим кодом", "Контрольное поле на сайте"]
+    export = set(profile.export.get("fields", ["price"]))
+    show_id, show_currency = "id" in export, "currency" in export
+    header = ["Лист:строка", *[c["label"] for c in columns], "Статус", "Причина", "Предупреждения"]
+    if show_id:
+        header += ["Тип на сайте", "ID на сайте", "ID родителя"]
+    header += ["Цена в прайсе", "Цена к записи, ₽"]
+    if show_currency:
+        header += ["Валюта прайса"]
+    header += ["Цена на сайте, ₽", "Изменение, %", "Другие строки с этим кодом", "Контрольное поле на сайте"]
 
     def values(row: MatchedRow) -> list:
         out = [_place(row)]
@@ -120,15 +127,18 @@ def build_report(*, profile: GenericProfile, extracted: Extracted, result: Match
                 value = row.row.values.get(key)
                 out.append(row.row.source.get(key, "") if key == PRICE_FIELD or not isinstance(value, str) else value)
         target = row.target
-        out += [STATUS_LABELS.get(row.status, row.status), _labels(row.reasons, REASON_LABELS), _labels(row.warnings, WARNING_LABELS),
-                {"product": "товар", "offer": "ТП"}.get(target.kind, "") if target else "",
-                target.id if target else (", ".join(str(c.id) for c in row.candidates) if row.candidates else None),
-                target.parent_id if target else None,
-                _num(row.price_source), _num(row.price_rub), _num(row.site_price), _pct(row.change_ratio),
-                "; ".join(p for p in row.duplicate_rows if p != _place(row)), row.control_value]
+        out += [STATUS_LABELS.get(row.status, row.status), _labels(row.reasons, REASON_LABELS), _labels(row.warnings, WARNING_LABELS)]
+        if show_id:
+            out += [{"product": "товар", "offer": "ТП"}.get(target.kind, "") if target else "",
+                    target.id if target else (", ".join(str(c.id) for c in row.candidates) if row.candidates else None),
+                    target.parent_id if target else None]
+        out += [_num(row.price_source), _num(row.price_rub)]
+        if show_currency:
+            out += [profile.currency]
+        out += [_num(row.site_price), _pct(row.change_ratio), "; ".join(p for p in row.duplicate_rows if p != _place(row)), row.control_value]
         return out
 
-    widths = [12] + [18] * len(columns) + [22, 40, 36, 10, 14, 12, 14, 14, 14, 10, 22, 20]
+    widths = [12] + [18] * len(columns) + [22, 40, 36] + ([10, 14, 12] if show_id else []) + [14, 14] + ([10] if show_currency else []) + [14, 10, 22, 20]
     text_cols = ("B",)
     _sheet(book, "Результат", header, [values(r) for r in result.rows], text_columns=text_cols, widths=widths)
     _sheet(book, "На проверку", header, [values(r) for r in result.rows if r.status == REVIEW], text_columns=text_cols, widths=widths)
