@@ -26,6 +26,7 @@ from .profile import PriceProfile
 
 ALLOWED_METHODS = frozenset({
     "catalog.product.list", "catalog.product.offer.list", "catalog.price.list", "catalog.productPropertyEnum.list",
+    "catalog.productProperty.list",  # property metadata for the price wizard (V2 §0); read-only like the rest
 })
 SCAN_METHODS = frozenset({"catalog.product.list", "catalog.product.offer.list"})
 ALLOWED_HOSTS = frozenset({"sterbrust.com"})

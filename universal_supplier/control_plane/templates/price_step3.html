@@ -1,0 +1,59 @@
+{% extends 'base.html' %}
+{% block content %}
+{% include '_price_steps.html' %}
+<p><a href="/prices">← Прайсы поставщиков</a></p>
+<div class="pagehead"><div><span class="eyebrow">{{p.brand_name}} · ШАГ 3 · НЕОБЯЗАТЕЛЬНО</span><h2>Колонки и обработка: {{p.title}}</h2>
+<p>Если ничего менять не нужно, нажмите «Далее»: порядок исходника сохранится. Порядок колонок меняет только отчёт. Файл для импорта в KDA имеет фиксированную раскладку («Товары» — лист 1, «ТП» — лист 2).</p></div></div>
+{% if notice=='recipe_saved' %}<p class="notice">Черновик правил сохранён. Активная версия не изменилась.</p>{% endif %}
+{% if notice=='recipe_tested' %}<p class="notice">Проверка на файле прошла. Теперь версию можно применить.</p>{% endif %}
+{% if notice=='recipe_applied' %}<p class="notice">Правила применены к профилю. Они действуют на все новые файлы этого профиля.</p>{% endif %}
+{% if notice=='recipe_rolled_back' %}<p class="notice">Выбранная версия правил снова активна.</p>{% endif %}
+{% if notice=='recipe_disabled' %}<p class="notice">Правила отключены. Профиль читает файл по своим заголовкам.</p>{% endif %}
+
+<section class="panel" id="columns">
+<form method="post" action="/prices/{{code}}/step/3"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<label style="display:flex;gap:8px;align-items:center;font-size:15px"><input type="checkbox" name="custom_columns" {% if custom %}checked{% endif %} style="width:auto;min-height:auto"> Настроить порядок колонок</label>
+{% if custom %}
+<p class="wz-hint">Названия видны в таблице. Перетаскивание заменяют кнопки «Выше» и «Ниже». Порядок сохраняется по ключам полей, не по буквам колонок. Поля артикула и цены скрыть нельзя: они нужны шаблону импорта.</p>
+<div class="tablewrap"><table class="wz-table"><thead><tr><th>№</th><th>Поле из файла</th><th>Заголовок в отчёте</th><th>Скрыть в отчёте</th><th>Порядок</th></tr></thead><tbody>
+{% for c in columns %}<tr><td><input name="pos_{{c.key}}" value="{{loop.index}}" inputmode="numeric" style="width:60px" aria-label="Номер {{c.label}}"></td><td>{{p.parse.fields[c.key].headers[0]}} <span class="wz-hint">({{c.key}})</span></td>
+<td><input name="label_{{c.key}}" value="{{c.label}}" maxlength="100"></td>
+<td>{% if c.key in ('article','price') %}нельзя{% else %}<input type="checkbox" name="hide_{{c.key}}"{% if c.hidden %} checked{% endif %} style="width:auto;min-height:auto">{% endif %}</td>
+<td><button class="secondary" name="action" value="up:{{c.key}}"{% if loop.first %} disabled{% endif %}>Выше</button> <button class="secondary" name="action" value="down:{{c.key}}"{% if loop.last %} disabled{% endif %}>Ниже</button></td></tr>{% endfor %}
+</tbody></table></div>
+{% if preview %}<h4>Предпросмотр заголовков отчёта</h4><p>{% for c in columns if not c.hidden %}<span class="wz-badge">{{loop.index}}. {{c.label}}</span> {% endfor %}</p>{% endif %}
+{% endif %}
+<div class="wz-actions"><a class="button secondary left" href="/prices/{{code}}/step/2">Назад</a>
+{% if custom %}<button class="secondary" name="action" value="reset"{% if not can_manage %} disabled{% endif %}>Сбросить порядок</button>{% endif %}
+<button class="secondary" name="action" value="save"{% if not can_manage %} disabled{% endif %}>Сохранить</button><button name="action" value="next"{% if not can_manage %} disabled{% endif %}>Далее</button></div></form>
+</section>
+
+<details id="rules"{% if notice.startswith('recipe') %} open{% endif %}><summary>Своя обработка {% if recipes.active %}<span class="wz-badge ok">включена · версия v{{recipes.active.version}}</span>{% else %}<span class="wz-badge">выключена</span>{% endif %}</summary>
+<article class="panel">
+<p>Поставщик вставил столбец или сдвинул шапку? Обычное распознавание по заголовкам пробует справиться само. Нестандартный формат описывает JSON-рецепт. Рецепт — это данные: SKU не выполняет его как код. Правила относятся к этому профилю, а не к бренду.</p>
+<p><strong>Режим:</strong> «Правила преобразования».</p>
+<p class="wz-disabled"><strong>Режим «Вставить скрипт»</strong> — Недоступен: нет изолированного исполнителя. Требования к нему описаны в docs/PRICE_LISTS.md, режим появится по отдельному ТЗ.</p>
+<form method="post" action="/prices/{{code}}/recipe/save"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<div class="wz-field"><label for="recipe">Правила (JSON, схема price-recipe/1)</label><textarea id="recipe" name="recipe" class="wz-code" spellcheck="false">{{recipe_text}}</textarea><small>Ошибка схемы покажет место: например «$.fields.price.position_fallback.column».</small></div>
+<div class="wz-actions"><button class="secondary" formaction="/prices/{{code}}/recipe/save"{% if not can_manage %} disabled{% endif %}>Сохранить черновик</button><button formaction="/prices/{{code}}/recipe/test"{% if not can_manage %} disabled{% endif %}>Проверить на файле</button></div></form>
+{% if recipes.draft %}<h4>Черновик v{{recipes.draft.version}}</h4>
+{% if tested %}<p>Проверка на файле запуска №{{tested.id}}: <strong>{{'прошла' if tested.status=='READY' else 'не прошла'}}</strong>.
+{% if tested.status=='READY' %}Прочитано строк с кодом: {{tested.summary.rows}} · служебных строк пропущено: {{tested.summary.skipped}} · шапок найдено: {{tested.summary.headers}}.{% for w in tested.warnings %} Предупреждение: {{w[0]}} — {{w[1]}}.{% endfor %}
+{% else %}{% for b in tested.blockers %}<span class="wz-error">{{b[0]}}: {{b[1]}}</span>{% endfor %}{% endif %}</p>
+{% if tested.summary.blocks %}<div class="tablewrap"><table class="wz-table"><thead><tr><th>Строка шапки</th><th>Колонки</th><th>Взято по позиции</th><th>Строк</th></tr></thead><tbody>{% for b in tested.summary.blocks %}<tr><td>{{b.header_row}}</td><td>{% for k,v in b.columns.items() %}{{k}} → {{v}}{% if not loop.last %}, {% endif %}{% endfor %}</td><td>{{b.by_position|join(', ') or '—'}}</td><td>{{b.rows}}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% else %}<p class="wz-hint">Черновик ещё не проверен на файле.</p>{% endif %}
+<form method="post" action="/prices/{{code}}/recipe/apply"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="recipe_id" value="{{recipes.draft.id}}"><button{% if not (can_manage and tested and tested.status=='READY') %} disabled{% endif %}>Применить эту версию к профилю</button></form>{% endif %}
+{% if recipes.active %}<form method="post" action="/prices/{{code}}/recipe/disable" style="margin-top:10px"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="secondary"{% if not can_manage %} disabled{% endif %}>Отключить обработку</button></form>{% endif %}
+<h4>История и откат</h4>
+<div class="tablewrap"><table class="wz-table"><thead><tr><th>Версия</th><th>Состояние</th><th>Создана</th><th>Применена</th><th></th></tr></thead><tbody>
+{% for r in recipes.history %}<tr><td>v{{r.version}} <span class="wz-hint">{{r.sha256[:8]}}</span></td><td>{{{'ACTIVE':'активна','DRAFT':'черновик','RETIRED':'снята'}[r.state]}}</td><td>{{r.created_at|msk}}</td><td>{% if r.activated_at %}{{r.activated_at|msk}}{% else %}—{% endif %}</td>
+<td>{% if r.state=='RETIRED' and r.activated_at and can_manage %}<form method="post" action="/prices/{{code}}/recipe/rollback"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="recipe_id" value="{{r.id}}"><button class="secondary">Откатить к этой версии</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="5">Версий ещё нет.</td></tr>{% endfor %}</tbody></table></div>
+<h4>Задание для ИИ</h4>
+<p class="wz-hint">Ничего не отправляется автоматически. Прочитайте текст: цены, ссылки и длинные числа скрыты. Скопируйте и вставьте в ИИ сами, ответ вставьте в поле выше.</p>
+<textarea id="ai_task" class="wz-code" readonly>{{ai_task}}</textarea>
+<p><button type="button" class="secondary" id="copy_ai" hidden>Скопировать задание для ИИ</button></p>
+<script nonce="{{csp_nonce}}">(function(){var b=document.getElementById('copy_ai'),t=document.getElementById('ai_task');if(!b||!navigator.clipboard)return;b.hidden=false;b.addEventListener('click',function(){navigator.clipboard.writeText(t.value).then(function(){b.textContent='Скопировано'})})})();</script>
+<details><summary>Схема рецепта (JSON Schema)</summary><pre class="wz-code">{{schema_text}}</pre></details>
+</article></details>
+{% endblock %}

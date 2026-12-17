@@ -1,0 +1,25 @@
+/* Price wizard (ТЗ V2 §1): steps, sticky action bar, small helpers.  Uses the variables of app.css. */
+.wz-steps{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:0 0 18px;padding:0}
+.wz-steps li{display:flex}
+.wz-steps a,.wz-steps span{display:block;padding:8px 12px;border-radius:20px;background:#edf1f3;color:var(--muted);text-decoration:none;font-weight:650;font-size:13px}
+.wz-steps .current{background:var(--accent);color:#fff}
+.wz-steps .done a{background:#dff3ed;color:#176657}
+.wz-actions{position:sticky;bottom:0;display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:flex-end;background:#fff;border-top:1px solid var(--line);padding:12px;margin:18px -20px -20px;border-radius:0 0 12px 12px}
+.wz-actions .left{margin-right:auto}
+.wz-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px}
+.wz-field{display:grid;gap:4px;margin:10px 0}
+.wz-field small,.wz-hint{color:var(--muted);font-size:12px}
+.wz-error{color:var(--warn);font-weight:650;font-size:13px}
+.wz-badge{display:inline-block;border-radius:20px;padding:3px 9px;font-size:12px;font-weight:750;background:#edf1f3;color:#42505c}
+.wz-badge.ok{background:#dff3ed;color:#176657}.wz-badge.warn{background:#fff0cf;color:#704b00}.wz-badge.bad{background:#f8e2df;color:var(--warn)}
+.wz-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 0}
+.wz-counts a{display:block;background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px;text-decoration:none;color:var(--muted)}
+.wz-counts a.current{border-color:var(--accent);background:#f1faf8}
+.wz-counts strong{display:block;font-size:26px;color:var(--navy)}
+.wz-table td,.wz-table th{font-size:13px}
+.wz-code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;white-space:pre-wrap;word-break:break-word}
+textarea.wz-code{min-height:260px;width:100%}
+.wz-disabled{opacity:.7;border:1px dashed #b9c3ca;border-radius:8px;padding:10px;background:#f8fafb}
+.wz-or{display:flex;gap:18px;flex-wrap:wrap}.wz-or>*{flex:1 1 320px}
+.wz-sheet{overflow:auto;max-width:100%}
+@media(max-width:650px){.wz-actions{margin:18px -20px -20px}.wz-steps a,.wz-steps span{font-size:12px;padding:6px 9px}}
