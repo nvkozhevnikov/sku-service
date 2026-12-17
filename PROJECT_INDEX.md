@@ -31,6 +31,13 @@ ARCHITECTURE_DECISIONS.md.
   no DB service; Dockerfile.release-qa / requirements-qa.lock: isolated QA only.
 - migration019: additive application profiles and mandatory initial password change.
 
+## Publisher and supply channels (2026-12-17, stages E0 and E0b)
+
+- [docs/PUBLISHER.md](docs/PUBLISHER.md): module, switches (all off), grants, deploy steps. Spec: [docs/TZ_PUBLISHER_MCP.md](docs/TZ_PUBLISHER_MCP.md).
+  Decisions: ADR-028, ADR-029, addendum to ADR-025. Not deployed; nothing writes to a site.
+- `publisher/` (domain rules, `SiteTarget`, MCP manifest, panel pages), `supply_channels/` (connectors, readers, profiles, load into `offers`),
+  migrations 028 and 029, `config/runtime_grants_publisher.json`.
+
 ## Code
 
 - `universal_supplier/control_plane/` — panel, queue, scheduler,
