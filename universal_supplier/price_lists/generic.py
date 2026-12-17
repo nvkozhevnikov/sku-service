@@ -303,7 +303,8 @@ def jet_profiles() -> list[tuple[GenericProfile, dict | None]]:
                                   "header_row": None, "reader": {"type": "table"}}, **common)
     metal = GenericProfile(code="jet-metall", title="JET · Металл", file_label="Металл",
                            parse=R.validate_spec({**JET_WOOD_RECIPE, "fields": {**JET_WOOD_RECIPE["fields"],
-                                                  "name": {"headers": ["Модель станка"], "label": "Наименование"}}}),
+                                                  "name": {"headers": ["Модель станка", "Модель станка, дополнительное оборудование"],
+                                                           "label": "Наименование"}}}),
                            source={"file_words": ["металл", "металлообработка"], "exclude_words": ["дерево"], "sheet": None,
                                    "header_row": None, "reader": {"type": "table"}}, **common)
     return [(wood, None), (metal, JET_METAL_RECIPE)]
