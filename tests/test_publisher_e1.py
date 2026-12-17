@@ -377,6 +377,7 @@ def test_coverage_readiness_and_gaps():
     client, token, _ = make()
     coverage = structured(client, token, "coverage_report", {"group_by": "supplier"})
     assert coverage["rows"][0]["matched_pct"] == 4.0 and coverage["total"] == 100 and coverage["turnover"] is None
+    assert coverage["truncated"] is False and coverage["totals_cover"] == "all groups"
     assert tool(client, token, "coverage_report", {"group_by": "weather"})["result"]["isError"]
     report = structured(client, token, "readiness_report")
     assert [i["color"] for i in report["items"]] == ["green", "red", "yellow"]
@@ -471,3 +472,13 @@ def test_the_mcp_database_settings_come_from_its_own_variables_and_a_password_fi
             mcp_server.database_config(broken)
     with pytest.raises(RuntimeError):                                          # no own login: the standard DB_* variables, and they are absent
         mcp_server.database_config({})
+
+
+def test_a_cut_coverage_list_says_that_its_totals_cover_only_the_rows_it_returned():
+    class Many(FakeSku):
+        def coverage(self, group_by, limit):
+            return [{"key": f"s{i}", "label": "x", "total": 10, "linked": 5, "matched": 1} for i in range(limit + 1)]
+    client, token, _ = make(sku=Many())
+    out = structured(client, token, "coverage_report", {"group_by": "supplier", "limit": 3})
+    assert len(out["rows"]) == 3 and out["truncated"] is True and out["total"] == 30 and "only the returned rows" in out["totals_cover"]
+    assert tool(client, token, "coverage_report", {"limit": 500})["result"]["structuredContent"]["error"] == "BAD_ARGUMENT"

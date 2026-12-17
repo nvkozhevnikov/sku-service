@@ -152,6 +152,7 @@ class PostgresSkuReader:
     # ------------------------------------------------------------------ coverage
 
     def coverage(self, group_by: str, limit: int | None = None) -> list[dict]:
+        """Up to ``limit`` + 1 rows: the extra row tells the caller the list was cut."""
         limit, _ = page(limit, 0)
         if group_by == "supplier":
             return self._all("""
@@ -159,7 +160,7 @@ class PostgresSkuReader:
                   count(*) FILTER (WHERE EXISTS (SELECT 1 FROM sterbrust_products st
                                                  WHERE st.catalog_product_id = sp.catalog_product_id)) AS matched
                 FROM source_products sp JOIN suppliers s ON s.id = sp.supplier_id WHERE sp.active
-                GROUP BY s.code, s.name ORDER BY count(*) DESC, s.code LIMIT %s""", (limit,))
+                GROUP BY s.code, s.name ORDER BY count(*) DESC, s.code LIMIT %s""", (limit + 1,))
         column = {"brand": "st.normalized_brand", "section": "st.category_name"}.get(group_by)
         if column is None:
             raise ValueError(group_by)
@@ -169,7 +170,7 @@ class PostgresSkuReader:
               count(*) FILTER (WHERE EXISTS (SELECT 1 FROM source_products sp
                                              WHERE sp.catalog_product_id = st.catalog_product_id)) AS matched
             FROM sterbrust_products st WHERE coalesce(st.active, true)
-            GROUP BY {column} ORDER BY count(*) DESC, 1 LIMIT %s""", (limit,))
+            GROUP BY {column} ORDER BY count(*) DESC, 1 LIMIT %s""", (limit + 1,))
 
     # ------------------------------------------------------------------ review, channels, plans
 
