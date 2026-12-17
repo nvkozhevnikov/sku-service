@@ -13,3 +13,5 @@ tzdata>=2025.2
 openpyxl>=3.1,<4
 pillow>=13,<14
 cryptography>=50,<51
+xlrd>=2.0.1,<2.1
+charset-normalizer>=3.3,<4
