@@ -58,7 +58,7 @@ def test_wizard_steps_1_to_5_for_a_test_brand_without_code_changes(tmp_path, mon
     code = "test-prais"
     # step 2: upload an .xls through the form
     step2 = client.get(f"/prices/{code}/step/2")
-    assert step2.status_code == 200 and "Загрузить файл" in step2.text and "Подключить облако" in step2.text and "пока не поддерживаются" in step2.text
+    assert step2.status_code == 200 and "Загрузить файл" in step2.text and "Подключить облако" in step2.text and "CSV, XML и YML" in step2.text
     up = client.post(f"/prices/{code}/upload", data={"csrf_token": token(client), "wizard": "1"},
                      files={"file": ("прайс.xls", DEREVO, XLS)}, follow_redirects=False)
     assert up.status_code == 303 and up.headers["location"].startswith(f"/prices/{code}/step/2?run=")

@@ -17,7 +17,7 @@
 {% else %}<p>Готового результата ещё нет. Загрузите файл или получите его из облака.</p>{% endif %}</section>
 {% if can_process %}<section class="panel"><h3>Загрузить новый файл</h3>
 <form method="post" action="/prices/{{code}}/upload" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
-<div class="wz-field"><label for="file">Файл XLSX или XLS (до 20 МБ)</label><input id="file" type="file" name="file" accept=".xlsx,.xls" required></div><button>Загрузить и обработать</button></form>
+<div class="wz-field"><label for="file">Файл XLSX, XLS, CSV, XML или YML (до 20 МБ)</label><input id="file" type="file" name="file" accept=".xlsx,.xls,.csv,.xml,.yml" required></div><button>Загрузить и обработать</button></form>
 {% if o.row.source_kind in ('yandex_disk','url') %}<form method="post" action="/prices/{{code}}/fetch" style="margin-top:10px"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="secondary">Получить из облака и обработать</button></form>{% endif %}
 {% if o.source_run %}<form method="post" action="/prices/{{code}}/test" style="margin-top:10px"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="secondary">Проверить снова на сохранённом файле</button></form>{% endif %}
 </section>{% endif %}

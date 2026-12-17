@@ -159,8 +159,10 @@ class GenericProfile:
         if header_row is not None and (not isinstance(header_row, int) or isinstance(header_row, bool) or header_row < 1):
             raise ValueError("source.header_row: целое число от 1")
         reader = self.source.get("reader", {"type": "table"})
-        if not isinstance(reader, dict) or reader.get("type", "table") not in READERS:
-            raise ValueError("source.reader.type: table, csv или xml")
+        if not isinstance(reader, dict) or reader.get("type", "table") not in READERS or set(reader) - {"type", "delimiter", "encoding", "item_path"}:
+            raise ValueError("source.reader: type table/csv/xml и необязательные delimiter, encoding, item_path")
+        from .readers_text import validate_reader_settings
+        validate_reader_settings(reader)
         R.validate_spec(self.parse)
         self._validate_match()
         price = self.price

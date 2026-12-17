@@ -164,12 +164,10 @@ def register(app, ctx) -> None:
             svc, o = generic(code)
             profile = o["profile"]
             kind = values.get("source_kind", "manual")
-            reader = {"type": values.get("reader_type", "table")}
+            reader = {"type": "table"}
             for name in ("delimiter", "encoding", "item_path"):
                 if values.get(name, "").strip():
                     reader[name] = values[name].strip()
-            if reader["type"] == "table":
-                reader = {"type": "table"}
             source = {**profile.source, "file_words": words(values.get("file_words", "")), "exclude_words": words(values.get("exclude_words", "")),
                       "sheet": values.get("sheet", "").strip() or None, "header_row": int(header_row) if header_row.isdigit() else None,
                       "reader": reader}

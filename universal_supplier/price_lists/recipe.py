@@ -93,7 +93,12 @@ def _only(obj: dict, allowed: set[str], path: str) -> None:
         _fail(path, f"неизвестные ключи {unknown} (операция не поддерживается)")
 
 
-def default_spec(*, article=("артикул",), name=("наименование",), price=("руб", "цена")) -> dict:
+DEFAULT_ARTICLE = ("артикул", "арт.", "код", "код товара", "артикул поставщика", "vendorcode", "sku", "article")
+DEFAULT_NAME = ("наименование", "название", "номенклатура", "наименование товара", "name", "title")
+DEFAULT_PRICE = ("руб", "руб.", "цена", "цена, руб", "цена руб", "цена с ндс", "цена, руб.", "price")
+
+
+def default_spec(*, article=DEFAULT_ARTICLE, name=DEFAULT_NAME, price=DEFAULT_PRICE) -> dict:
     """The built-in recognition: one header row found by synonyms, section rows skipped."""
     return {
         "schema": SCHEMA_ID, "sheet": {},
