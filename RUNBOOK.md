@@ -176,6 +176,25 @@ GRANT UPDATE ON competitor.competitor_runs, competitor.competitor_pages,
 
 No DELETE and no DDL are needed.
 
+### 6.3a Publisher and supply channels (migrations 028, 029, 031; off by default)
+
+Both are off until the owner switches them on. Steps, switches, grants and rollback: [docs/PUBLISHER.md](docs/PUBLISHER.md).
+
+1. Migrations 028, 029 and 031 run as the database owner like any other (§6.3 step 6). They grant only to roles that exist.
+2. Create the roles once: `config/runtime_grants_publisher.json`, key `create_roles_sql`. `rc_runtime` becomes a member of
+   `publisher_app` and `channels_worker`. Then repeat the `GRANT` blocks of the two migrations (or apply `statements` of the file).
+   Check: `SELECT has_table_privilege('publisher_app','publisher.apply_log','SELECT');` must return `false`.
+3. Create `runtime-data/supply-channels` (owner uid 10001, mode 0750). The volume is in `compose.release.yml`.
+4. `PUBLISHER_ENABLED=YES` shows `/publisher/channels` to ADMIN only. `SUPPLY_CHANNELS_ENABLED=YES` starts the loop in `web`.
+   `PUBLISHER_WRITE_ENABLE` stays `NO`: this release cannot write to a site.
+5. Alerts: until Dozor reads the channel states, grep the web log for `supply_channel_alert` and look at the status column of
+   `/publisher/channels` (`STRUCTURE_CHANGED`, `AWAITING_DECISION`, "источник устарел", `ERROR:<code>`).
+6. Disk: `SUPPLY_CHANNELS_STORAGE_DIR` is cleaned of files older than 90 days by the loop itself (once a day). Check free space with the VM disk check of §6.4a.
+7. MCP server (stage E1): compose profile `publisher`, service `publisher-mcp`, port 58171. It needs the login role `publisher_mcp`, the file
+   `runtime-secrets/publisher-mcp-db.password`, `PUBLISHER_MCP_HOST` (the NetBird address) and, for the site tools, `PUBLISHER_SITE_READ_WEBHOOK_FILE`.
+   The ADMIN issues tokens at `/publisher/clients`. A token is shown once. Disable a client there to stop it at once. Details: [docs/PUBLISHER.md](docs/PUBLISHER.md), "Э1".
+8. Rollback: stop `publisher-mcp`, set both switches to `NO` and restart `web`. Tables and files stay.
+
 ### 6.4 Backup
 
 `scripts/server_backup.py` does not apply: it works only with the old

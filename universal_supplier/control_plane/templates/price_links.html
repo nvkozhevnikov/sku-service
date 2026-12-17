@@ -1,0 +1,36 @@
+{% extends 'base.html' %}
+{% block content %}
+{% include '_price_steps.html' %}
+<p><a href="/prices/{{code}}/step/5">← Результат: {{p.title}}</a></p>
+<div class="pagehead"><div><span class="eyebrow">{{p.brand_name}} · ШАГ 5</span><h2>Нужна связь: код → карточка на сайте</h2></div></div>
+{% if saved_count != '' %}<p class="notice">Сохранено связей: {{saved_count}}{% if skipped and skipped != '0' %}; пропущено: {{skipped}} (нет одной подходящей карточки, она неактивна или её запрашивают несколько кодов){% endif %}.</p>{% endif %}
+{% if removed %}<p class="notice">Связь снята. Со следующего запуска код снова считается несвязанным.</p>{% endif %}
+<p class="wz-hint">На сайте нет поля с кодом поставщика, поэтому связь «код → карточка» хранится в SKU и в Битрикс ничего не пишется. Подсказка — это карточка бренда, у которой модель в «Артикуле» или «Модели» совпадает с моделью из строки прайса. Подсказка — только предложение: связь сохраняется после вашего подтверждения. Следующие файлы идут по сохранённой связи.</p>
+{% if not run %}<p class="notice warning">Готового запуска нет. Загрузите файл на шаге 2 и нажмите «Проверить на примерах» на шаге 4.</p>
+{% else %}
+<p>Запуск №{{run.id}} · {{run.started_at|msk}} · строк, которым нужна связь: <strong>{{rows|length}}</strong>, из них с точной подсказкой: <strong>{{rows|selectattr('hint','equalto','single')|list|length}}</strong>, с приблизительной: <strong>{{rows|selectattr('hint','equalto','close')|list|length}}</strong>. Уже сохранено связей: {{links|length}}.</p>
+{% if can_manage %}
+<form method="post" action="/prices/{{code}}/links/confirm"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="run_id" value="{{run.id}}">
+<div class="tablewrap"><table class="wz-table"><thead><tr><th>Связать</th><th>Код</th><th>Название в прайсе</th><th>Цена</th><th>Подсказка: карточка на сайте</th></tr></thead><tbody>
+{% for r in rows %}<tr>
+<td>{% if r.single %}<input type="checkbox" name="pick_{{loop.index}}" value="{{r.key}}"{% if r.hint=='single' %} checked{% endif %} style="width:auto;min-height:auto" aria-label="Связать {{r.key}}">{% else %}—{% endif %}</td>
+<td>{{r.key}}</td><td>{{r.name}}</td><td>{{r.price}} {{r.currency}}</td>
+<td>{% if r.cards %}{% for c in r.cards %}{{'ТП' if c.kind=='offer' else 'товар'}} {{c.id}} — {{c.name}}{% if not c.active %} (неактивна){% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}{% if r.hint=='close' %}<br><em>приблизительное совпадение (модель и мощность): проверьте и отметьте сами</em>{% elif r.shared %}<br><em>эту карточку запрашивают несколько кодов (варианты одного станка): связывайте вручную</em>{% elif not r.single %}<br><em>нужна ручная связь: подсказка неоднозначна</em>{% endif %}{% else %}<em>подсказки нет: свяжите вручную на шаге 5</em>{% endif %}</td></tr>
+{% else %}<tr><td colspan="5">Все строки с ценой уже связаны.</td></tr>{% endfor %}</tbody></table></div>
+{% if rows|selectattr('single')|list %}<div class="wz-actions"><button>Подтвердить отмеченные связи</button></div>
+<p class="wz-hint">Точные подсказки отмечены сами: снимите галочку, если подсказка неверна. Приблизительные не отмечены: сверьте название карточки и отметьте сами. Строки без галочки (нет подсказки или их несколько) связываются вручную: форма «Связать код с карточкой сайта вручную» на странице результата.</p>{% endif %}
+</form>
+{% else %}<p class="notice warning">Подтверждать связи может пользователь с правом prices.manage.</p>
+<div class="tablewrap"><table class="wz-table"><thead><tr><th>Код</th><th>Название в прайсе</th><th>Цена</th><th>Подсказка</th></tr></thead><tbody>
+{% for r in rows %}<tr><td>{{r.key}}</td><td>{{r.name}}</td><td>{{r.price}} {{r.currency}}</td><td>{% for c in r.cards %}{{c.id}} {{c.name}}{% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% endif %}
+<details{% if removed %} open{% endif %}><summary>Сохранённые связи: {{saved|length}}</summary>
+<p class="wz-hint">Снятая связь не удаляется из истории. Если у двух кодов с разными ценами одна карточка, снимите лишнюю связь: иначе обе строки остаются «На проверку».</p>
+<div class="tablewrap"><table class="wz-table"><thead><tr><th>Код</th><th>Карточка на сайте</th><th>Когда подтверждена</th><th></th></tr></thead><tbody>
+{% for l in saved[:500] %}<tr><td>{{l.key}}</td>
+<td>{{'ТП' if l.kind=='offer' else 'товар'}} {{l.id}}{% if l.name %} — {{l.name}}{% endif %}{% if not l.known %} <em>(в снимке сайта карточки нет: строка пойдёт «На проверку»)</em>{% elif not l.active %} <em>(неактивна)</em>{% endif %}</td>
+<td>{{l.confirmed_at|msk if l.confirmed_at else '—'}}</td>
+<td>{% if can_manage %}<form method="post" action="/prices/{{code}}/links/remove" style="margin:0"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="key" value="{{l.key}}"><button class="secondary">Снять связь</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="4">Связей пока нет.</td></tr>{% endfor %}</tbody></table></div>
+{% if saved|length > 500 %}<p class="wz-hint">Показано 500 из {{saved|length}}.</p>{% endif %}</details>
+{% endblock %}

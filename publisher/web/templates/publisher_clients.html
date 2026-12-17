@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="pagehead"><div><span class="eyebrow">ПУБЛИКАЦИИ</span><h2>Клиенты MCP</h2>
+<p>Клиент — это агент (например, Claude Code), который читает SKU и сайт через MCP. Токен показывается один раз: в базе лежит только его хеш. Клиенту нельзя выдать права утверждать планы, записывать на сайт, загружать файлы и менять правила.</p></div></div>
+{% if issued %}<section class="panel"><h3>Токен клиента «{{issued.name}}»</h3>
+<p class="notice warning">Скопируйте токен сейчас. Повторно он не покажется. Положите его в менеджер паролей, не в репозиторий и не в чат.</p>
+<pre>{{issued.token}}</pre></section>{% endif %}
+{% if notice %}<p class="notice">{{ {'disabled':'Клиент выключен.','enabled':'Клиент включён.'}.get(notice, notice) }}</p>{% endif %}
+<section class="panel"><h3>Клиенты</h3>
+<div class="tablewrap"><table><thead><tr><th>Имя</th><th>Права</th><th>Состояние</th><th>Последний вызов</th><th>Действия</th></tr></thead><tbody>
+{% for c in clients %}<tr><td>{{c.name}}</td><td>{{c.scopes|join(', ')}}</td><td>{% if c.enabled %}включён{% else %}<strong>выключен</strong>{% endif %}</td>
+<td>{% if c.last_used_at %}{{c.last_used_at|msk}}{% else %}—{% endif %}</td>
+<td><form method="post" action="/publisher/clients/{{c.id}}/{{'disable' if c.enabled else 'enable'}}"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="secondary">{{'Выключить' if c.enabled else 'Включить'}}</button></form></td></tr>
+{% else %}<tr><td colspan="5">Клиентов ещё нет.</td></tr>{% endfor %}
+</tbody></table></div></section>
+<details><summary>Новый клиент</summary><article class="panel">
+<form method="post" action="/publisher/clients"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<label>Имя (латиница, цифры, _ . -) <input name="name" required pattern="[a-z][a-z0-9_.-]{1,55}"></label>
+{% for s in scopes %}<label><input type="checkbox" name="scope_{{s}}" value="1"{% if s == 'read' %} checked{% endif %}> {{s}}</label>{% endfor %}
+<p><small>read — читать; draft — черновики планов (инструментов черновиков пока нет); review_note — заметки к очереди сопоставлений.</small></p>
+<button>Выдать токен</button></form></article></details>
+{% endblock %}

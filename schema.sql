@@ -1694,3 +1694,788 @@ END
 $grants$;
 
 COMMIT;
+
+-- ===== 028_publisher.sql =====
+-- Publisher schema (ТЗ TZ_PUBLISHER_MCP.md §7.1, ADR-028).
+-- New schema only: no existing table is changed.  The publisher writes nothing
+-- on a site from this migration; every switch stays NO (PUBLISHER_*).
+-- No secret values live here: targets.secret_file is a bare file name that the
+-- worker resolves inside runtime-secrets.
+BEGIN;
+
+CREATE SCHEMA publisher;
+
+CREATE TABLE publisher.targets (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    code            varchar(64) NOT NULL UNIQUE,
+    kind            text NOT NULL,
+    base_url        text,
+    secret_file     text,
+    enabled         boolean NOT NULL DEFAULT false,
+    rate_limit_rps  numeric(6,2) NOT NULL DEFAULT 2,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT targets_code_ck CHECK (code ~ '^[a-z][a-z0-9_]*$'),
+    CONSTRAINT targets_kind_ck CHECK (kind IN ('site', 'file', 'ads', 'email')),
+    CONSTRAINT targets_base_url_ck CHECK (base_url IS NULL OR base_url ~ '^https://'),
+    CONSTRAINT targets_secret_file_ck CHECK (secret_file IS NULL OR secret_file ~ '^[A-Za-z0-9._-]{1,128}$'),
+    CONSTRAINT targets_rate_ck CHECK (rate_limit_rps > 0 AND rate_limit_rps <= 50)
+);
+
+CREATE TABLE publisher.field_policies (
+    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target_id           bigint NOT NULL REFERENCES publisher.targets(id) ON DELETE RESTRICT,
+    field_kind          text NOT NULL,
+    policy              text NOT NULL,
+    first_publish_mode  text,
+    min_match_level     text,
+    needs_review        boolean NOT NULL DEFAULT false,
+    updated_at          timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT field_policies_uq UNIQUE (target_id, field_kind),
+    CONSTRAINT field_policies_kind_ck CHECK (field_kind ~ '^[a-z][a-z0-9_]*$'),
+    CONSTRAINT field_policies_policy_ck CHECK (policy IN ('sku', 'human', 'site')),
+    CONSTRAINT field_policies_mode_ck CHECK (first_publish_mode IS NULL
+        OR first_publish_mode IN ('overwrite', 'only_empty', 'do_not_touch', 'new_only', 'never')),
+    CONSTRAINT field_policies_level_ck CHECK (min_match_level IS NULL OR min_match_level IN ('auto_strict', 'operator')),
+    -- A field the site owns is never written and needs no match level.
+    CONSTRAINT field_policies_site_never_ck CHECK (policy <> 'site' OR (first_publish_mode = 'never' AND min_match_level IS NULL)),
+    -- CODE and SEO fields belong to the site for good (TZ 8.1): no setting can hand them to SKU.
+    CONSTRAINT field_policies_code_seo_ck CHECK (field_kind NOT IN ('code', 'seo') OR policy = 'site')
+);
+
+CREATE TABLE publisher.source_priority (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target_id       bigint NOT NULL REFERENCES publisher.targets(id) ON DELETE RESTRICT,
+    field_kind      text NOT NULL,
+    scope           text NOT NULL DEFAULT 'all',
+    supplier_order  text[] NOT NULL,
+    updated_at      timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT source_priority_uq UNIQUE (target_id, field_kind, scope),
+    CONSTRAINT source_priority_order_ck CHECK (cardinality(supplier_order) >= 1)
+);
+
+CREATE TABLE publisher.price_rules (
+    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target_id           bigint NOT NULL REFERENCES publisher.targets(id) ON DELETE RESTRICT,
+    scope               text NOT NULL DEFAULT 'all',
+    price_type          text NOT NULL,
+    selection           text NOT NULL DEFAULT 'source_priority',
+    markup              numeric(9,6) NOT NULL DEFAULT 1,
+    vat_mode            text NOT NULL DEFAULT 'as_is',
+    rounding            numeric(10,2) NOT NULL DEFAULT 1,
+    min_change_pct      numeric(6,3) NOT NULL DEFAULT 1,
+    max_fx_age_days     integer NOT NULL DEFAULT 3,
+    enabled             boolean NOT NULL DEFAULT false,
+    updated_at          timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT price_rules_uq UNIQUE (target_id, scope),
+    CONSTRAINT price_rules_price_type_ck CHECK (price_type IN ('RRP', 'retail', 'wholesale', 'dealer', 'promo')),
+    CONSTRAINT price_rules_selection_ck CHECK (selection IN ('source_priority', 'max', 'min')),
+    CONSTRAINT price_rules_vat_ck CHECK (vat_mode IN ('as_is', 'add_vat', 'strip_vat')),
+    CONSTRAINT price_rules_markup_ck CHECK (markup > 0),
+    CONSTRAINT price_rules_rounding_ck CHECK (rounding > 0),
+    CONSTRAINT price_rules_change_ck CHECK (min_change_pct >= 0),
+    CONSTRAINT price_rules_fx_age_ck CHECK (max_fx_age_days >= 0)
+);
+
+CREATE TABLE publisher.availability_map (
+    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target_id           bigint NOT NULL REFERENCES publisher.targets(id) ON DELETE RESTRICT,
+    availability_state  text NOT NULL,
+    ship_days_max       integer,
+    quantity            text NOT NULL DEFAULT 'sum',
+    site_label          text NOT NULL,
+    updated_at          timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT availability_map_uq UNIQUE (target_id, availability_state),
+    CONSTRAINT availability_map_state_ck CHECK (availability_state IN ('in_stock', 'ship_days', 'on_order', 'out', 'unknown')),
+    CONSTRAINT availability_map_quantity_ck CHECK (quantity IN ('sum', 'zero', 'keep')),
+    CONSTRAINT availability_map_days_ck CHECK (ship_days_max IS NULL OR ship_days_max >= 0),
+    CONSTRAINT availability_map_label_ck CHECK (btrim(site_label) <> '')
+);
+
+CREATE TABLE publisher.property_map (
+    id                      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target_id               bigint NOT NULL REFERENCES publisher.targets(id) ON DELETE RESTRICT,
+    canonical_property_id   bigint NOT NULL REFERENCES public.canonical_properties(id) ON DELETE RESTRICT,
+    target_property_id      text NOT NULL,
+    target_code             text NOT NULL,
+    unit                    text,
+    value_map               jsonb NOT NULL DEFAULT '{}'::jsonb,
+    updated_at              timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT property_map_uq UNIQUE (target_id, canonical_property_id),
+    CONSTRAINT property_map_value_map_ck CHECK (jsonb_typeof(value_map) = 'object')
+);
+
+CREATE TABLE publisher.section_map (
+    id                      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target_id               bigint NOT NULL REFERENCES publisher.targets(id) ON DELETE RESTRICT,
+    supplier_category_id    bigint NOT NULL REFERENCES public.supplier_categories(id) ON DELETE RESTRICT,
+    target_section_id       text NOT NULL,
+    confirmed_by            bigint NOT NULL REFERENCES public.app_users(id) ON DELETE RESTRICT,
+    confirmed_at            timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT section_map_uq UNIQUE (target_id, supplier_category_id)
+);
+
+CREATE TABLE publisher.foreign_writers (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target_id   bigint NOT NULL REFERENCES publisher.targets(id) ON DELETE RESTRICT,
+    writer      text NOT NULL,
+    scope       jsonb NOT NULL DEFAULT '{}'::jsonb,
+    fields      text[] NOT NULL DEFAULT '{}',
+    source      text NOT NULL,
+    seen_at     timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT foreign_writers_uq UNIQUE (target_id, writer),
+    CONSTRAINT foreign_writers_writer_ck CHECK (writer ~ '^[a-z0-9_]+(:[A-Za-z0-9_.-]+)?$'),
+    CONSTRAINT foreign_writers_scope_ck CHECK (jsonb_typeof(scope) = 'object'),
+    CONSTRAINT foreign_writers_source_ck CHECK (source IN ('registry.php', 'manual'))
+);
+
+CREATE TABLE publisher.product_locks (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target_id       bigint NOT NULL REFERENCES publisher.targets(id) ON DELETE RESTRICT,
+    target_ref_kind text NOT NULL,
+    target_ref_id   text NOT NULL,
+    fields          text[] NOT NULL DEFAULT '{}',
+    reason          text NOT NULL,
+    user_id         bigint NOT NULL REFERENCES public.app_users(id) ON DELETE RESTRICT,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT product_locks_uq UNIQUE (target_id, target_ref_kind, target_ref_id),
+    CONSTRAINT product_locks_kind_ck CHECK (target_ref_kind IN ('product', 'offer')),
+    CONSTRAINT product_locks_reason_ck CHECK (btrim(reason) <> '')
+);
+
+CREATE TABLE publisher.published_state (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target_id       bigint NOT NULL REFERENCES publisher.targets(id) ON DELETE RESTRICT,
+    target_ref_kind text NOT NULL,
+    target_ref_id   text NOT NULL,
+    field_key       text NOT NULL,
+    value_hash      char(64) NOT NULL,
+    value           jsonb,
+    published_at    timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT published_state_uq UNIQUE (target_id, target_ref_kind, target_ref_id, field_key),
+    CONSTRAINT published_state_kind_ck CHECK (target_ref_kind IN ('product', 'offer')),
+    CONSTRAINT published_state_hash_ck CHECK (value_hash ~ '^[0-9a-f]{64}$')
+);
+
+CREATE TABLE publisher.standing_rules (
+    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target_id           bigint NOT NULL REFERENCES publisher.targets(id) ON DELETE RESTRICT,
+    field_kind          text NOT NULL,
+    condition           jsonb NOT NULL,
+    max_items_per_day   integer NOT NULL DEFAULT 3000,
+    approved_by         bigint NOT NULL REFERENCES public.app_users(id) ON DELETE RESTRICT,
+    approved_at         timestamptz NOT NULL DEFAULT now(),
+    expires_at          timestamptz NOT NULL DEFAULT now() + interval '90 days',
+    enabled             boolean NOT NULL DEFAULT false,
+    CONSTRAINT standing_rules_condition_ck CHECK (jsonb_typeof(condition) = 'object'),
+    CONSTRAINT standing_rules_limit_ck CHECK (max_items_per_day >= 1),
+    -- TZ 11.1: the first standing rules cover prices and stock only.
+    CONSTRAINT standing_rules_field_ck CHECK (field_kind IN ('price', 'quantity', 'availability_label')),
+    CONSTRAINT standing_rules_expiry_ck CHECK (expires_at > approved_at)
+);
+
+CREATE TABLE publisher.plans (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target_id       bigint NOT NULL REFERENCES publisher.targets(id) ON DELETE RESTRICT,
+    kind            text NOT NULL,
+    status          text NOT NULL DEFAULT 'draft',
+    created_by      bigint REFERENCES public.app_users(id) ON DELETE SET NULL,
+    source          text NOT NULL,
+    summary         jsonb NOT NULL DEFAULT '{}'::jsonb,
+    risk_level      text NOT NULL DEFAULT 'low',
+    valid_until     timestamptz,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT plans_kind_ck CHECK (kind IN ('price_stock', 'content', 'badges', 'new_products', 'retire', 'news', 'promotion', 'revert')),
+    CONSTRAINT plans_status_ck CHECK (status IN ('draft', 'in_review', 'approved', 'applying', 'applied',
+                                                 'partially_failed', 'verified', 'reverted', 'rejected')),
+    CONSTRAINT plans_source_ck CHECK (source IN ('agent', 'schedule', 'panel')),
+    CONSTRAINT plans_risk_ck CHECK (risk_level IN ('low', 'medium', 'high')),
+    CONSTRAINT plans_summary_ck CHECK (jsonb_typeof(summary) = 'object')
+);
+CREATE INDEX plans_target_status_idx ON publisher.plans (target_id, status, id DESC);
+
+CREATE TABLE publisher.plan_items (
+    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    plan_id             bigint NOT NULL REFERENCES publisher.plans(id) ON DELETE RESTRICT,
+    target_ref_kind     text NOT NULL,
+    target_ref_id       text NOT NULL,
+    field_key           text NOT NULL,
+    old_value           jsonb,
+    new_value           jsonb,
+    evidence            jsonb NOT NULL DEFAULT '{}'::jsonb,
+    readiness           text NOT NULL DEFAULT 'green',
+    flags               text[] NOT NULL DEFAULT '{}',
+    decision            text NOT NULL DEFAULT 'pending',
+    standing_rule_id    bigint REFERENCES publisher.standing_rules(id) ON DELETE RESTRICT,
+    idempotency_key     text NOT NULL,
+    apply_state         text NOT NULL DEFAULT 'pending',
+    CONSTRAINT plan_items_key_uq UNIQUE (plan_id, idempotency_key),
+    CONSTRAINT plan_items_kind_ck CHECK (target_ref_kind IN ('product', 'offer')),
+    CONSTRAINT plan_items_readiness_ck CHECK (readiness IN ('green', 'yellow', 'red')),
+    CONSTRAINT plan_items_decision_ck CHECK (decision IN ('pending', 'approved', 'rejected')),
+    CONSTRAINT plan_items_apply_state_ck CHECK (apply_state IN ('pending', 'applied', 'failed', 'stale', 'skipped')),
+    CONSTRAINT plan_items_evidence_ck CHECK (jsonb_typeof(evidence) = 'object'),
+    -- A red item is never approved, by a person or by a rule.
+    CONSTRAINT plan_items_red_ck CHECK (readiness <> 'red' OR decision <> 'approved'),
+    -- Only a standing rule sets standing_rule_id, and only on an approved item.
+    CONSTRAINT plan_items_rule_ck CHECK (standing_rule_id IS NULL OR decision = 'approved')
+);
+CREATE INDEX plan_items_plan_idx ON publisher.plan_items (plan_id, decision);
+CREATE INDEX plan_items_ref_idx ON publisher.plan_items (target_ref_kind, target_ref_id);
+
+CREATE TABLE publisher.plan_decisions (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    plan_id     bigint NOT NULL REFERENCES publisher.plans(id) ON DELETE RESTRICT,
+    item_id     bigint REFERENCES publisher.plan_items(id) ON DELETE RESTRICT,
+    filter      jsonb,
+    decision    text NOT NULL,
+    user_id     bigint NOT NULL REFERENCES public.app_users(id) ON DELETE RESTRICT,
+    comment     text NOT NULL DEFAULT '',
+    at          timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT plan_decisions_decision_ck CHECK (decision IN ('approve', 'reject', 'submit', 'revert')),
+    CONSTRAINT plan_decisions_filter_ck CHECK (filter IS NULL OR jsonb_typeof(filter) = 'object')
+);
+
+CREATE TABLE publisher.apply_runs (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    plan_id         bigint NOT NULL REFERENCES publisher.plans(id) ON DELETE RESTRICT,
+    mode            text NOT NULL,
+    status          text NOT NULL DEFAULT 'running',
+    items_total     integer NOT NULL DEFAULT 0,
+    items_applied   integer NOT NULL DEFAULT 0,
+    items_failed    integer NOT NULL DEFAULT 0,
+    items_stale     integer NOT NULL DEFAULT 0,
+    items_skipped   integer NOT NULL DEFAULT 0,
+    started_at      timestamptz NOT NULL DEFAULT now(),
+    finished_at     timestamptz,
+    CONSTRAINT apply_runs_mode_ck CHECK (mode IN ('dry_run', 'canary', 'full')),
+    CONSTRAINT apply_runs_status_ck CHECK (status IN ('running', 'succeeded', 'partially_failed', 'failed', 'paused')),
+    CONSTRAINT apply_runs_counts_ck CHECK (items_total >= 0 AND items_applied >= 0 AND items_failed >= 0
+                                           AND items_stale >= 0 AND items_skipped >= 0)
+);
+
+-- Append-only journal (TZ 5.6).  Only publisher_worker holds INSERT and SELECT;
+-- nobody holds UPDATE or DELETE, and a trigger refuses both even for the owner.
+CREATE TABLE publisher.apply_log (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    run_id      bigint NOT NULL REFERENCES publisher.apply_runs(id) ON DELETE RESTRICT,
+    item_id     bigint NOT NULL REFERENCES publisher.plan_items(id) ON DELETE RESTRICT,
+    request     jsonb,
+    response    jsonb,
+    before      jsonb,
+    after       jsonb,
+    verified    boolean NOT NULL DEFAULT false,
+    at          timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX apply_log_run_idx ON publisher.apply_log (run_id, id);
+
+CREATE FUNCTION publisher.apply_log_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'publisher.apply_log is append-only';
+END;
+$$;
+CREATE TRIGGER apply_log_no_row_change BEFORE UPDATE OR DELETE ON publisher.apply_log
+    FOR EACH ROW EXECUTE FUNCTION publisher.apply_log_append_only();
+CREATE TRIGGER apply_log_no_truncate BEFORE TRUNCATE ON publisher.apply_log
+    FOR EACH STATEMENT EXECUTE FUNCTION publisher.apply_log_append_only();
+
+-- Panel and MCP read the journal through this view, never the table.
+CREATE VIEW publisher.apply_log_v AS
+    SELECT id, run_id, item_id, request, response, before, after, verified, at FROM publisher.apply_log;
+
+CREATE TABLE publisher.media_assets (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_url  text,
+    sha256      char(64) NOT NULL,
+    width       integer,
+    height      integer,
+    mime        text NOT NULL,
+    path        text NOT NULL,
+    checks      jsonb NOT NULL DEFAULT '{}'::jsonb,
+    role        text NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT media_assets_sha_ck CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT media_assets_role_ck CHECK (role IN ('source', 'before', 'after')),
+    CONSTRAINT media_assets_mime_ck CHECK (mime IN ('image/jpeg', 'image/png', 'image/webp')),
+    CONSTRAINT media_assets_checks_ck CHECK (jsonb_typeof(checks) = 'object')
+);
+CREATE INDEX media_assets_sha_idx ON publisher.media_assets (sha256);
+
+-- Cache of the DWH mart (TZ 7.3).  No personal data, no margin on the site.
+CREATE TABLE publisher.dwh_product_signals (
+    id                      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    bitrix_id               bigint NOT NULL UNIQUE,
+    sku_catalog_product_id  bigint,
+    ones_ref                text,
+    sales_qty_90d           numeric(18,3),
+    sales_revenue_90d       numeric(18,2),
+    quotes_90d              integer,
+    site_orders_90d         integer,
+    demand_without_product  integer,
+    purchase_price          numeric(18,4),
+    purchase_price_at       timestamptz,
+    refreshed_at            timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE publisher.site_snapshot_state (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    target_id       bigint NOT NULL REFERENCES publisher.targets(id) ON DELETE RESTRICT,
+    kind            text NOT NULL,
+    refreshed_at    timestamptz NOT NULL,
+    rows            integer NOT NULL DEFAULT 0,
+    CONSTRAINT site_snapshot_state_uq UNIQUE (target_id, kind),
+    CONSTRAINT site_snapshot_state_rows_ck CHECK (rows >= 0)
+);
+
+CREATE TABLE publisher.mcp_clients (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name            text NOT NULL UNIQUE,
+    token_hash      char(64) NOT NULL UNIQUE,
+    scopes          text[] NOT NULL DEFAULT '{read}',
+    user_id         bigint NOT NULL REFERENCES public.app_users(id) ON DELETE RESTRICT,
+    enabled         boolean NOT NULL DEFAULT true,
+    last_used_at    timestamptz,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT mcp_clients_name_ck CHECK (name ~ '^[a-z][a-z0-9_.-]{1,63}$'),
+    CONSTRAINT mcp_clients_hash_ck CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+    -- TZ 10.1: approve, apply, channels.upload and rule management can never be granted to a client.
+    CONSTRAINT mcp_clients_scopes_ck CHECK (cardinality(scopes) >= 1 AND scopes <@ ARRAY['read', 'draft', 'review_note']::text[])
+);
+
+-- Initial target and field owners (TZ 8.1).  The target starts disabled.
+INSERT INTO publisher.targets (code, kind, base_url, secret_file, enabled)
+VALUES ('sterbrust_bitrix', 'site', 'https://sterbrust.com', 'sterbrust_publisher_webhook', false);
+
+INSERT INTO publisher.field_policies (target_id, field_kind, policy, first_publish_mode, min_match_level, needs_review)
+SELECT t.id, v.field_kind, v.policy, v.mode, v.level, v.review
+FROM publisher.targets t
+CROSS JOIN (VALUES
+    ('price',              'sku',   'overwrite',    'auto_strict', false),
+    ('quantity',           'sku',   'overwrite',    'auto_strict', false),
+    ('availability_label', 'sku',   'overwrite',    'auto_strict', false),
+    ('properties',         'sku',   'only_empty',   'auto_strict', false),
+    ('description',        'sku',   'only_empty',   'operator',    true),
+    ('main_image',         'sku',   'only_empty',   'operator',    true),
+    ('gallery',            'sku',   'only_empty',   'operator',    true),
+    ('badges',             'sku',   NULL,           'auto_strict', false),
+    ('name',               'sku',   'do_not_touch', 'operator',    true),
+    ('brand',              'sku',   'only_empty',   'operator',    true),
+    ('section',            'human', 'new_only',     'operator',    false),
+    ('active',             'sku',   NULL,           'operator',    true),
+    ('code',               'site',  'never',        NULL,          false),
+    ('seo',                'site',  'never',        NULL,          false)
+) AS v(field_kind, policy, mode, level, review)
+WHERE t.code = 'sterbrust_bitrix';
+
+-- Grants only when the roles exist, so a scratch or CI database applies the
+-- schema.  Roles are created by the database owner (RUNBOOK §6.3), never here.
+DO $grants$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'publisher_app') THEN
+        GRANT USAGE ON SCHEMA publisher TO publisher_app;
+        GRANT SELECT ON ALL TABLES IN SCHEMA publisher TO publisher_app;
+        REVOKE SELECT ON publisher.apply_log FROM publisher_app;
+        GRANT INSERT, UPDATE ON publisher.field_policies, publisher.source_priority, publisher.price_rules,
+            publisher.availability_map, publisher.property_map, publisher.section_map, publisher.foreign_writers,
+            publisher.product_locks, publisher.standing_rules, publisher.plans, publisher.plan_items,
+            publisher.plan_decisions, publisher.mcp_clients, publisher.targets TO publisher_app;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA publisher TO publisher_app;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'publisher_worker') THEN
+        GRANT USAGE ON SCHEMA publisher TO publisher_worker;
+        GRANT SELECT ON ALL TABLES IN SCHEMA publisher TO publisher_worker;
+        GRANT INSERT ON publisher.apply_log TO publisher_worker;
+        GRANT INSERT, UPDATE ON publisher.apply_runs, publisher.published_state, publisher.media_assets,
+            publisher.site_snapshot_state, publisher.dwh_product_signals, publisher.foreign_writers TO publisher_worker;
+        GRANT UPDATE ON publisher.plans, publisher.plan_items TO publisher_worker;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA publisher TO publisher_worker;
+    END IF;
+END
+$grants$;
+
+COMMIT;
+
+-- ===== 029_supply_channels.sql =====
+-- Supply channels: files and feeds as a source of offers (ТЗ TZ_PUBLISHER_MCP.md §6, §7.1, ADR-029 variant A).
+-- Existing rows and the page-crawl flow do not change: every existing observation keeps its capture_id and
+-- gets source_file_id NULL.  Secrets never live here; the connector reads them from runtime-secrets.
+BEGIN;
+
+CREATE SCHEMA supply_channels;
+
+-- Channel passport (appendix A).  One passport per supplier.
+CREATE TABLE supply_channels.supplier_channels (
+    id                      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    supplier_id             bigint NOT NULL REFERENCES public.suppliers(id) ON DELETE RESTRICT,
+    channel_kind            text NOT NULL,
+    connector               text,
+    source_ref              text NOT NULL DEFAULT '',
+    file_mask               text NOT NULL DEFAULT '',
+    file_format             text,
+    how_shared              text,
+    frequency_hours         integer,
+    price_type              text NOT NULL DEFAULT 'unknown',
+    currency                varchar(3),
+    vat_included            boolean,
+    has_stock               boolean NOT NULL DEFAULT false,
+    has_new_items           boolean NOT NULL DEFAULT false,
+    warehouses              text[] NOT NULL DEFAULT '{}',
+    ship_days               integer,
+    site_writer             text NOT NULL DEFAULT '',
+    writer_mode             text NOT NULL DEFAULT 'external',
+    owner_contact           text NOT NULL DEFAULT '',
+    allowed_hosts           text[] NOT NULL DEFAULT '{}',
+    missing_after_versions  integer NOT NULL DEFAULT 3,
+    enabled                 boolean NOT NULL DEFAULT false,
+    last_checked_at         timestamptz,
+    last_check_status       text,
+    created_at              timestamptz NOT NULL DEFAULT now(),
+    updated_at              timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT supplier_channels_supplier_uq UNIQUE (supplier_id),
+    CONSTRAINT supplier_channels_kind_ck CHECK (channel_kind IN
+        ('SITE_CRAWL', 'HTTP_FEED', 'FILE_DRIVE', 'FILE_EMAIL', 'MANUAL_UPLOAD', 'API')),
+    CONSTRAINT supplier_channels_connector_ck CHECK (
+        (channel_kind = 'HTTP_FEED' AND connector = 'http_feed')
+        OR (channel_kind = 'FILE_DRIVE' AND connector IN ('yandex_disk', 'google_sheet'))
+        OR (channel_kind = 'MANUAL_UPLOAD' AND connector = 'manual_upload')
+        OR (channel_kind IN ('SITE_CRAWL', 'FILE_EMAIL', 'API') AND connector IS NULL)),
+    CONSTRAINT supplier_channels_format_ck CHECK (file_format IS NULL OR file_format IN ('xlsx', 'csv', 'yml', 'xml')),
+    CONSTRAINT supplier_channels_frequency_ck CHECK (frequency_hours IS NULL OR frequency_hours >= 1),
+    CONSTRAINT supplier_channels_price_type_ck CHECK (price_type IN ('RRP', 'retail', 'wholesale', 'dealer', 'promo', 'unknown')),
+    CONSTRAINT supplier_channels_currency_ck CHECK (currency IS NULL OR currency IN ('RUB', 'USD', 'EUR', 'CNY')),
+    CONSTRAINT supplier_channels_ship_days_ck CHECK (ship_days IS NULL OR ship_days >= 0),
+    CONSTRAINT supplier_channels_writer_mode_ck CHECK (writer_mode IN ('external', 'file_target', 'publisher')),
+    CONSTRAINT supplier_channels_hosts_ck CHECK (array_to_string(allowed_hosts, ' ') ~ '^[a-z0-9. -]*$'),
+    CONSTRAINT supplier_channels_mask_ck CHECK (char_length(file_mask) <= 200 AND file_mask !~ '[/\\]'),
+    CONSTRAINT supplier_channels_missing_ck CHECK (missing_after_versions >= 2),
+    -- A polling channel must say where to read before it is switched on; a manual upload has no source link.
+    CONSTRAINT supplier_channels_enabled_ck CHECK (NOT enabled OR (connector IS NOT NULL AND (connector = 'manual_upload' OR source_ref <> '')))
+);
+
+-- Immutable profile versions (6.5).  Only the approval stamp may change, once.
+CREATE TABLE supply_channels.file_profiles (
+    id                      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    channel_id              bigint NOT NULL REFERENCES supply_channels.supplier_channels(id) ON DELETE RESTRICT,
+    version                 integer NOT NULL,
+    mapping                 jsonb NOT NULL,
+    structure_fingerprint   char(64) NOT NULL,
+    is_complete             boolean NOT NULL DEFAULT false,
+    created_by              bigint REFERENCES public.app_users(id) ON DELETE SET NULL,
+    created_at              timestamptz NOT NULL DEFAULT now(),
+    approved_by             bigint REFERENCES public.app_users(id) ON DELETE RESTRICT,
+    approved_at             timestamptz,
+    CONSTRAINT file_profiles_version_uq UNIQUE (channel_id, version),
+    CONSTRAINT file_profiles_version_ck CHECK (version >= 1),
+    CONSTRAINT file_profiles_mapping_ck CHECK (jsonb_typeof(mapping) = 'object'),
+    CONSTRAINT file_profiles_fingerprint_ck CHECK (structure_fingerprint ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT file_profiles_approval_ck CHECK ((approved_by IS NULL) = (approved_at IS NULL))
+);
+
+CREATE FUNCTION supply_channels.file_profiles_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'file profile versions are immutable';
+    END IF;
+    IF OLD.approved_by IS NULL
+       AND NEW.approved_by IS NOT NULL
+       AND (NEW.id, NEW.channel_id, NEW.version, NEW.mapping, NEW.structure_fingerprint, NEW.is_complete, NEW.created_by, NEW.created_at)
+           IS NOT DISTINCT FROM
+           (OLD.id, OLD.channel_id, OLD.version, OLD.mapping, OLD.structure_fingerprint, OLD.is_complete, OLD.created_by, OLD.created_at)
+    THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'file profile versions are immutable: create a new version';
+END;
+$$;
+CREATE TRIGGER file_profiles_immutable BEFORE UPDATE OR DELETE ON supply_channels.file_profiles
+    FOR EACH ROW EXECUTE FUNCTION supply_channels.file_profiles_immutable();
+
+CREATE TABLE supply_channels.source_files (
+    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    channel_id          bigint NOT NULL REFERENCES supply_channels.supplier_channels(id) ON DELETE RESTRICT,
+    profile_id          bigint REFERENCES supply_channels.file_profiles(id) ON DELETE RESTRICT,
+    crawl_run_id        bigint REFERENCES public.crawl_runs(id) ON DELETE RESTRICT,
+    trigger             text NOT NULL,
+    original_name       text NOT NULL DEFAULT '',
+    remote_modified_at  timestamptz,
+    fetched_at          timestamptz NOT NULL DEFAULT now(),
+    etag                text,
+    sha256              char(64) NOT NULL,
+    size                bigint NOT NULL,
+    path                text,
+    path_purged_at      timestamptz,
+    status              text NOT NULL DEFAULT 'PENDING',
+    rows_total          integer NOT NULL DEFAULT 0,
+    rows_ok             integer NOT NULL DEFAULT 0,
+    rows_rejected       integer NOT NULL DEFAULT 0,
+    error_code          text,
+    error_detail        text,
+    override_gate       boolean NOT NULL DEFAULT false,
+    processed_at        timestamptz,
+    CONSTRAINT source_files_trigger_ck CHECK (trigger IN ('schedule', 'manual', 'upload')),
+    CONSTRAINT source_files_sha_ck CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT source_files_size_ck CHECK (size >= 0),
+    CONSTRAINT source_files_status_ck CHECK (status IN ('PENDING', 'PROCESSING', 'INGESTED', 'STRUCTURE_CHANGED',
+        'NEEDS_PROFILE', 'AWAITING_DECISION', 'FAILED')),
+    CONSTRAINT source_files_rows_ck CHECK (rows_total >= 0 AND rows_ok >= 0 AND rows_rejected >= 0),
+    CONSTRAINT source_files_path_ck CHECK (path IS NULL OR path ~ '^[0-9]+/[0-9a-f]{64}\.(xlsx|csv|xml)$'),
+    CONSTRAINT source_files_purge_ck CHECK (path_purged_at IS NULL OR path IS NULL)
+);
+CREATE INDEX source_files_channel_recent_idx ON supply_channels.source_files (channel_id, id DESC);
+CREATE INDEX source_files_pending_idx ON supply_channels.source_files (status, id) WHERE status IN ('PENDING', 'PROCESSING');
+CREATE INDEX source_files_profile_idx ON supply_channels.source_files (profile_id) WHERE profile_id IS NOT NULL;
+
+-- CBR rates, shared with the price-list module (its code keeps its own copy until it adopts this table).
+CREATE TABLE supply_channels.fx_rates (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    currency        varchar(3) NOT NULL,
+    rate_date       date NOT NULL,
+    nominal         integer NOT NULL DEFAULT 1,
+    rate            numeric(18,6) NOT NULL,
+    fetched_at      timestamptz NOT NULL DEFAULT now(),
+    source_url      text NOT NULL DEFAULT '',
+    response_sha256 char(64),
+    CONSTRAINT fx_rates_uq UNIQUE (currency, rate_date),
+    CONSTRAINT fx_rates_currency_ck CHECK (currency IN ('USD', 'EUR', 'CNY')),
+    CONSTRAINT fx_rates_values_ck CHECK (rate > 0 AND nominal >= 1)
+);
+
+-- ---- Public tables: additive changes only (ADR-029 variant A) ----
+
+ALTER TABLE public.suppliers
+    ADD COLUMN channel_kind text NOT NULL DEFAULT 'SITE_CRAWL',
+    ADD CONSTRAINT suppliers_channel_kind_ck CHECK (channel_kind IN
+        ('SITE_CRAWL', 'HTTP_FEED', 'FILE_DRIVE', 'FILE_EMAIL', 'MANUAL_UPLOAD', 'API'));
+
+ALTER TABLE public.crawl_runs DROP CONSTRAINT crawl_runs_type_ck;
+ALTER TABLE public.crawl_runs ADD CONSTRAINT crawl_runs_type_ck
+    CHECK (crawl_type IN ('discovery', 'fast', 'full', 'identity_validation', 'file_ingest'));
+
+-- Supplier barcode (EAN) and the last file that touched a card.  Matching does not read them yet (ADR-029).
+ALTER TABLE public.source_products
+    ADD COLUMN barcode text,
+    ADD COLUMN last_source_file_id bigint REFERENCES supply_channels.source_files(id) ON DELETE RESTRICT,
+    ADD CONSTRAINT source_products_barcode_ck CHECK (barcode IS NULL OR barcode ~ '^[0-9]{8,14}$');
+CREATE INDEX source_products_supplier_barcode_idx ON public.source_products (supplier_id, barcode) WHERE barcode IS NOT NULL;
+
+ALTER TABLE public.offers
+    ADD COLUMN source_file_id bigint REFERENCES supply_channels.source_files(id) ON DELETE RESTRICT,
+    ADD COLUMN source_row_no integer,
+    ADD CONSTRAINT offers_source_row_ck CHECK (source_row_no IS NULL OR (source_file_id IS NOT NULL AND source_row_no >= 1));
+CREATE INDEX offers_source_file_idx ON public.offers (source_file_id) WHERE source_file_id IS NOT NULL;
+
+-- Variant A: exactly one origin per observation, a captured page or a file row.
+ALTER TABLE public.offer_commercial_observations
+    ALTER COLUMN capture_id DROP NOT NULL,
+    ADD COLUMN source_file_id bigint REFERENCES supply_channels.source_files(id) ON DELETE RESTRICT,
+    ADD COLUMN source_row_no integer,
+    ADD CONSTRAINT offer_commercial_observations_origin_ck CHECK (
+        (capture_id IS NOT NULL)::int + (source_file_id IS NOT NULL)::int = 1),
+    ADD CONSTRAINT offer_commercial_observations_row_ck CHECK (
+        (source_file_id IS NULL AND source_row_no IS NULL) OR (source_file_id IS NOT NULL AND source_row_no >= 1));
+
+-- Page observations stay 'unknown'; a file row may carry the passport price type.
+ALTER TABLE public.offer_commercial_observations DROP CONSTRAINT offer_commercial_observations_public_type_ck;
+ALTER TABLE public.offer_commercial_observations ADD CONSTRAINT offer_commercial_observations_public_type_ck
+    CHECK (price_type IN ('RRP', 'retail', 'wholesale', 'dealer', 'promo', 'unknown')
+           AND (source_file_id IS NOT NULL OR price_type = 'unknown'));
+
+CREATE UNIQUE INDEX offer_commercial_observations_file_row_uq
+    ON public.offer_commercial_observations (source_product_id, source_file_id, extraction_fingerprint)
+    WHERE source_file_id IS NOT NULL;
+CREATE INDEX offer_commercial_observations_file_idx
+    ON public.offer_commercial_observations (source_file_id, source_row_no) WHERE source_file_id IS NOT NULL;
+
+DO $grants$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'publisher_app') THEN
+        GRANT USAGE ON SCHEMA supply_channels TO publisher_app;
+        GRANT SELECT ON ALL TABLES IN SCHEMA supply_channels TO publisher_app;
+        GRANT INSERT, UPDATE ON supply_channels.supplier_channels TO publisher_app;
+        GRANT INSERT ON supply_channels.file_profiles TO publisher_app;
+        GRANT UPDATE (approved_by, approved_at) ON supply_channels.file_profiles TO publisher_app;
+        GRANT INSERT, UPDATE ON supply_channels.source_files TO publisher_app;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA supply_channels TO publisher_app;
+        GRANT SELECT ON public.suppliers TO publisher_app;
+        GRANT UPDATE (channel_kind, updated_at) ON public.suppliers TO publisher_app;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'channels_worker') THEN
+        GRANT USAGE ON SCHEMA supply_channels TO channels_worker;
+        GRANT SELECT ON ALL TABLES IN SCHEMA supply_channels TO channels_worker;
+        GRANT INSERT, UPDATE ON supply_channels.source_files, supply_channels.fx_rates TO channels_worker;
+        GRANT UPDATE (last_checked_at, last_check_status, updated_at) ON supply_channels.supplier_channels TO channels_worker;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA supply_channels TO channels_worker;
+        GRANT SELECT ON public.suppliers TO channels_worker;
+        GRANT UPDATE (channel_kind, updated_at) ON public.suppliers TO channels_worker;
+        GRANT SELECT, INSERT, UPDATE ON public.crawl_runs, public.source_products, public.offers TO channels_worker;
+        GRANT SELECT, INSERT ON public.offer_commercial_observations TO channels_worker;
+        GRANT USAGE, SELECT ON SEQUENCE public.crawl_runs_id_seq, public.source_products_id_seq, public.offers_id_seq,
+            public.offer_commercial_observations_id_seq TO channels_worker;
+    END IF;
+END
+$grants$;
+
+COMMIT;
+
+-- ===== 030_price_wizard.sql =====
+-- Price wizard for new brands (ТЗ STERBRUST_SKU_JET_MAIHONG_CLAUDE_V2, stage 1).
+-- Only adds: KAMI profiles, runs, files and rows keep working unchanged (migration 027 is not edited).
+--
+-- Decision (docs/PRICE_LISTS.md): brands created in the wizard live in their own table `price_brands`,
+-- not in `brands`.  `brands` takes part in product matching (catalog_products.brand_id,
+-- catalog_product_identifiers.brand_id, brand_aliases); a price-list brand must not change its results.
+-- `price_brands.matching_brand_id` can link a row to `brands` later.
+BEGIN;
+
+CREATE TABLE price_brands (
+    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    display_name        text NOT NULL,
+    normalized_name     text NOT NULL,
+    matching_brand_id   bigint REFERENCES brands(id) ON DELETE SET NULL,
+    created_by          bigint,
+    created_at          timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT price_brands_name_ck CHECK (char_length(btrim(display_name)) BETWEEN 1 AND 100),
+    CONSTRAINT price_brands_normalized_uq UNIQUE (normalized_name)
+);
+
+-- A profile belongs to a brand or to a supplier (KAMI keeps its supplier).
+ALTER TABLE price_profiles ADD COLUMN brand_id bigint REFERENCES price_brands(id) ON DELETE RESTRICT;
+ALTER TABLE price_profiles ALTER COLUMN supplier_id DROP NOT NULL;
+ALTER TABLE price_profiles DROP CONSTRAINT price_profiles_source_kind_ck;
+ALTER TABLE price_profiles ADD CONSTRAINT price_profiles_source_kind_ck
+    CHECK (source_kind IN ('google_sheets', 'manual', 'yandex_disk', 'url'));
+ALTER TABLE price_profiles ADD CONSTRAINT price_profiles_owner_ck
+    CHECK (brand_id IS NOT NULL OR supplier_id IS NOT NULL);
+CREATE INDEX price_profiles_brand_idx ON price_profiles (brand_id) WHERE brand_id IS NOT NULL;
+
+ALTER TABLE price_runs DROP CONSTRAINT price_runs_trigger_ck;
+ALTER TABLE price_runs ADD CONSTRAINT price_runs_trigger_ck
+    CHECK (trigger IN ('fetch', 'upload', 'reprocess', 'reprocess_new_rate', 'schedule',
+                       'yandex_fetch', 'url_fetch', 'test'));
+
+ALTER TABLE price_run_files DROP CONSTRAINT price_run_files_kind_ck;
+ALTER TABLE price_run_files ADD CONSTRAINT price_run_files_kind_ck
+    CHECK (kind IN ('source', 'summary', 'kda', 'site_snapshot', 'report'));
+ALTER TABLE price_run_files DROP CONSTRAINT price_run_files_storage_ck;
+ALTER TABLE price_run_files ADD CONSTRAINT price_run_files_storage_ck
+    CHECK (storage_name ~ '^[0-9]+/[a-z_]+\.(xlsx|xls|csv|xml|yml|json)$');
+
+-- Rows of runs of generic profiles.  `price_run_rows` (KAMI columns reserve/kimry) is not touched.
+CREATE TABLE price_run_generic_rows (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    run_id          bigint NOT NULL REFERENCES price_runs(id) ON DELETE RESTRICT,
+    sheet           text NOT NULL DEFAULT '',
+    source_row      integer,
+    row_key         text NOT NULL DEFAULT '',
+    status          text NOT NULL,
+    target_kind     text,
+    target_id       bigint,
+    parent_id       bigint,
+    "values"        jsonb NOT NULL DEFAULT '{}'::jsonb,
+    source_values   jsonb NOT NULL DEFAULT '{}'::jsonb,
+    reasons         jsonb NOT NULL DEFAULT '[]'::jsonb,
+    warnings        jsonb NOT NULL DEFAULT '[]'::jsonb,
+    CONSTRAINT price_run_generic_rows_target_kind_ck CHECK (target_kind IS NULL OR target_kind IN ('product', 'offer')),
+    CONSTRAINT price_run_generic_rows_json_ck CHECK (jsonb_typeof("values") = 'object' AND jsonb_typeof(source_values) = 'object')
+);
+CREATE INDEX price_run_generic_rows_run_idx ON price_run_generic_rows (run_id, status);
+CREATE INDEX price_run_generic_rows_key_idx ON price_run_generic_rows (row_key, run_id DESC);
+CREATE INDEX price_run_generic_rows_target_idx ON price_run_generic_rows (target_kind, target_id) WHERE target_id IS NOT NULL;
+
+-- Processing rules («Своя обработка»): JSON recipes, never executed as code.
+CREATE TABLE price_profile_recipes (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    profile_id      bigint NOT NULL REFERENCES price_profiles(id) ON DELETE RESTRICT,
+    version         integer NOT NULL,
+    body            jsonb NOT NULL,
+    sha256          char(64) NOT NULL,
+    state           text NOT NULL DEFAULT 'DRAFT',
+    created_by      bigint,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    tested_run_id   bigint REFERENCES price_runs(id) ON DELETE SET NULL,
+    activated_by    bigint,
+    activated_at    timestamptz,
+    CONSTRAINT price_profile_recipes_state_ck CHECK (state IN ('DRAFT', 'ACTIVE', 'RETIRED')),
+    CONSTRAINT price_profile_recipes_body_ck CHECK (jsonb_typeof(body) = 'object'),
+    CONSTRAINT price_profile_recipes_version_uq UNIQUE (profile_id, version),
+    CONSTRAINT price_profile_recipes_active_ck CHECK ((state = 'ACTIVE') = (activated_at IS NOT NULL) OR state = 'RETIRED')
+);
+-- At most one ACTIVE and one DRAFT recipe per profile.
+CREATE UNIQUE INDEX price_profile_recipes_one_active_uq ON price_profile_recipes (profile_id) WHERE state = 'ACTIVE';
+CREATE UNIQUE INDEX price_profile_recipes_one_draft_uq ON price_profile_recipes (profile_id) WHERE state = 'DRAFT';
+
+-- Confirmed «supplier code -> site product» links, kept in SKU (nothing is written to the site).
+CREATE TABLE price_match_links (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    profile_id      bigint NOT NULL REFERENCES price_profiles(id) ON DELETE RESTRICT,
+    code            text NOT NULL,
+    target_kind     text NOT NULL,
+    target_id       bigint NOT NULL,
+    confirmed_by    bigint,
+    confirmed_at    timestamptz NOT NULL DEFAULT now(),
+    active          boolean NOT NULL DEFAULT true,
+    CONSTRAINT price_match_links_code_ck CHECK (btrim(code) <> ''),
+    CONSTRAINT price_match_links_kind_ck CHECK (target_kind IN ('product', 'offer'))
+);
+-- One code, one active link per profile.
+CREATE UNIQUE INDEX price_match_links_active_uq ON price_match_links (profile_id, code) WHERE active;
+
+-- Shared snapshot of the site catalog (full read takes about 3 minutes).  Files live under
+-- PRICE_LISTS_STORAGE_DIR/snapshots/<id>/; the database keeps checksums.
+CREATE TABLE price_catalog_snapshots (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    taken_at        timestamptz NOT NULL DEFAULT now(),
+    property_ids    integer[] NOT NULL DEFAULT '{}',
+    counts          jsonb NOT NULL DEFAULT '{}'::jsonb,
+    items_sha256    char(64) NOT NULL,
+    items_size      bigint NOT NULL,
+    meta_sha256     char(64) NOT NULL,
+    meta_size       bigint NOT NULL,
+    created_by      bigint,
+    CONSTRAINT price_catalog_snapshots_counts_ck CHECK (jsonb_typeof(counts) = 'object')
+);
+CREATE INDEX price_catalog_snapshots_taken_idx ON price_catalog_snapshots (taken_at DESC);
+
+DO $grants$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rc_runtime') THEN
+        GRANT SELECT, INSERT, UPDATE ON price_brands, price_run_generic_rows, price_profile_recipes, price_match_links,
+            price_catalog_snapshots TO rc_runtime;
+        GRANT USAGE, SELECT ON SEQUENCE price_brands_id_seq, price_run_generic_rows_id_seq, price_profile_recipes_id_seq,
+            price_match_links_id_seq, price_catalog_snapshots_id_seq TO rc_runtime;
+    END IF;
+END
+$grants$;
+
+COMMIT;
+-- ===== 031_publisher_price_settings.sql =====
+-- ТЗ v1.2 E1, owner decision 17.12.2026: the VAT rate is a setting of the price rule, and a supplier that gives only a
+-- Dealer price gets the operator's own markup.  Additive; nothing is rewritten.  The new columns are covered by the
+-- table-level GRANTs of migration 028 (INSERT, UPDATE on publisher.price_rules for publisher_app).  The same file
+-- gives publisher_app read access to the SKU tables the MCP tools read.
+BEGIN;
+
+ALTER TABLE publisher.price_rules
+    ADD COLUMN vat_rate      numeric(6,4) NOT NULL DEFAULT 0.2000,
+    ADD COLUMN dealer_markup numeric(9,6),
+    ADD CONSTRAINT price_rules_vat_rate_ck CHECK (vat_rate >= 0 AND vat_rate < 1),
+    ADD CONSTRAINT price_rules_dealer_markup_ck CHECK (dealer_markup IS NULL OR dealer_markup > 0);
+
+COMMENT ON COLUMN publisher.price_rules.vat_rate IS 'VAT share used by vat_mode add_vat / strip_vat; the owner changes it here, not in code';
+COMMENT ON COLUMN publisher.price_rules.dealer_markup IS 'Own markup for a supplier that has only a dealer price when the rule wants another type';
+
+-- E1: the MCP server runs as publisher_app and reads SKU.  Migration 028 gave that role only the publisher schema, the
+-- supply_channels schema and public.suppliers.  Read access to the card, offer and match tables is added here, only when
+-- the role exists (the database owner creates it, RUNBOOK §6.3a).  No write right on any of them.
+DO $grants$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'publisher_app') THEN
+        GRANT SELECT ON public.catalog_products, public.brands, public.catalog_product_identifiers, public.sterbrust_products,
+            public.source_products, public.offers, public.product_media, public.product_properties, public.product_matches,
+            public.review_cases TO publisher_app;
+    END IF;
+END
+$grants$;
+
+COMMIT;

@@ -29,6 +29,14 @@ services:
       CONTENT_STUDIO_KEY_FILE: /run/secrets/content-studio.key
       CONTENT_STUDIO_EXTERNAL_CALLS: "NO"
       STERBRUST_LOG_LEVEL: ${STERBRUST_LOG_LEVEL:-INFO}
+      # Publisher (ADR-028) and supply channels (ADR-029): off until the owner switches them on.
+      # PUBLISHER_WRITE_ENABLE stays NO here: E0 has no code that writes to a site.
+      PUBLISHER_ENABLED: ${PUBLISHER_ENABLED:-NO}
+      PUBLISHER_WRITE_ENABLE: "NO"
+      PUBLISHER_STANDING_RULES_ENABLED: "NO"
+      PUBLISHER_DWH_ENABLED: "NO"
+      SUPPLY_CHANNELS_ENABLED: ${SUPPLY_CHANNELS_ENABLED:-NO}
+      SUPPLY_CHANNELS_STORAGE_DIR: /app/supply-channels
     command: ["python", "scripts/rc_runtime.py"]
     volumes:
       - ./runtime-secrets:/run/secrets:ro
@@ -36,6 +44,7 @@ services:
       - ./runtime-data/reports:/app/reports
       - ./runtime-data/competitor-data:/app/competitor-data
       - ./runtime-data/content-studio:/app/content-data
+      - ./runtime-data/supply-channels:/app/supply-channels
       - ./runtime-secrets/content-studio:/app/content-secrets
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:58161/ready',timeout=5).read()"]
@@ -59,6 +68,42 @@ services:
       - ./runtime-secrets:/run/secrets:ro
       - ./deployment-contract.json:/run/config/deployment-contract.json:ro
       - ./runtime-data/competitor-data:/app/competitor-data
+  # MCP server of the publisher (ADR-028, ТЗ 5.2, stage Э1): reads SKU and the site, changes nothing.  Not started by default.
+  # It listens on loopback.  For the NetBird address set PUBLISHER_MCP_HOST to the VM's NetBird address (check at deploy).
+  publisher-mcp:
+    image: sterbrust-unified-release:local
+    network_mode: host
+    profiles: [publisher]
+    restart: "no"
+    env_file: .env.release
+    environment:
+      PUBLISHER_ENABLED: ${PUBLISHER_ENABLED:-NO}
+      PUBLISHER_WRITE_ENABLE: "NO"
+      PUBLISHER_DWH_ENABLED: "NO"
+      PUBLISHER_MCP_HOST: ${PUBLISHER_MCP_HOST:-127.0.0.1}
+      PUBLISHER_MCP_PORT: "58171"
+      # A login role in publisher_app; the password is a file in runtime-secrets (0400, uid 10001), never a value here.
+      PUBLISHER_MCP_DB_USER: ${PUBLISHER_MCP_DB_USER:-publisher_mcp}
+      PUBLISHER_MCP_DB_HOST: ${PUBLISHER_MCP_DB_HOST:-127.0.0.1}
+      PUBLISHER_MCP_DB_PORT: ${PUBLISHER_MCP_DB_PORT:-55461}
+      PUBLISHER_MCP_DB_NAME: ${PUBLISHER_MCP_DB_NAME:-}
+      PUBLISHER_MCP_DB_PASSWORD_FILE: /run/secrets/publisher-mcp-db.password
+      # Read-only webhook of the site (the user of the price-list module).  Empty: the site tools answer SITE_NOT_CONFIGURED.
+      PUBLISHER_SITE_READ_WEBHOOK_FILE: ${PUBLISHER_SITE_READ_WEBHOOK_FILE:-}
+    command: ["python", "-m", "publisher.mcp_server"]
+    mem_limit: 512m
+    volumes:
+      - ./runtime-secrets:/run/secrets:ro
+      # Importing universal_supplier.postgres reads the deployment contract, so this service mounts it like web does.
+      - ./deployment-contract.json:/run/config/deployment-contract.json:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,urllib.request;urllib.request.urlopen('http://%s:58171/healthz' % os.environ.get('PUBLISHER_MCP_HOST','127.0.0.1'),timeout=5).read()"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
   supplier-worker:
     image: sterbrust-unified-release:local
     network_mode: host

@@ -24,15 +24,27 @@ PERMISSIONS = {
     "content.site.export": "Контент-студия: HTML для сайта",
     "prices.read": "Прайсы поставщиков: просмотр и скачивание файлов",
     "prices.process": "Прайсы поставщиков: получение, загрузка и обработка",
-    "prices.manage": "Прайсы поставщиков: настройки профиля и расписания",
+    "prices.manage": "Прайсы поставщиков: бренды, профили, правила обработки, связи и настройки",
+    "publisher.read": "Публикации: просмотр",
+    "publisher.draft": "Публикации: черновики планов",
+    "publisher.approve": "Публикации: утверждение планов",
+    "publisher.rules.manage": "Публикации: правила цены, наличия, плашек",
+    "publisher.standing_rules.manage": "Публикации: постоянные правила",
+    "publisher.mcp.manage": "Публикации: клиенты MCP",
+    "channels.manage": "Каналы поставщиков: паспорта и профили файлов",
+    "channels.upload": "Каналы поставщиков: ручная загрузка файла",
 }
 SECTION_EXPORT_PERMISSIONS = {
     "review": "matching.read", "suppliers": "catalog.read", "runs": "catalog.read",
     "quality": "catalog.read", "properties": "catalog.read",
 }
 # Explicit-only sections: never granted implicitly to users without a permission list.
-EXPLICIT_ONLY_PREFIXES = ('content.', 'prices.')
+EXPLICIT_ONLY_PREFIXES = ('content.', 'prices.', 'publisher.', 'channels.')
 LEGACY_READ = frozenset(k for k in PERMISSIONS if k.endswith(".read") and not k.startswith(EXPLICIT_ONLY_PREFIXES))
+
+
+PRICE_PROCESS_ROUTE = re.compile(
+    r"/prices/(?:[a-z][a-z0-9_-]{1,63}/(?:fetch|upload|test)|[a-z][a-z0-9_-]{1,63}/runs/[0-9]+/reprocess|brands/[0-9]+/(?:upload|fetch))")
 
 
 def allowed(user, permission):
@@ -58,7 +70,18 @@ def request_permission(path, method):
     if path == "/prices" or path.startswith("/prices/"):
         if not write:
             return "prices.read"
-        return "prices.manage" if path.endswith("/settings") else "prices.process"
+        # Only getting, uploading and re-processing a file are operator actions.  Everything else that changes
+        # something (brands, profiles, source, columns, matching, rules, links, snapshot refresh, settings) needs
+        # prices.manage; a new route is manage-only until it is listed here (fail closed).
+        return "prices.process" if PRICE_PROCESS_ROUTE.fullmatch(path) else "prices.manage"
+    if path == "/publisher" or path.startswith("/publisher/"):
+        if path.startswith("/publisher/clients"):
+            return "publisher.mcp.manage"
+        if re.fullmatch(r"/publisher/channels/[0-9]+/upload", path):
+            return "channels.upload"
+        if path.startswith(("/publisher/channels", "/publisher/files/")):
+            return "channels.manage" if write else "publisher.read"
+        return "accounts.admin" if write else "publisher.read"   # a new write page fails closed
     if path.startswith(("/competitor-monitoring", "/news", "/api/competitor-monitoring", "/cabinet/competitor-runs")):
         return "competitor.collect" if write else "competitor.read"
     # Section exports carry the permission of the section they export, not xml.read.

@@ -1,0 +1,47 @@
+{% extends 'base.html' %}
+{% block content %}
+<p><a href="/publisher/channels">← Каналы поставщиков</a></p>
+<div class="pagehead"><div><span class="eyebrow">ПРОФИЛЬ ФАЙЛА</span><h2>{{channel.supplier_code}} · {{labels.KIND.get(channel.channel_kind, channel.channel_kind)}}</h2>
+<p>Профиль говорит, какая колонка файла что значит. Версия работает только после пробного разбора и вашего утверждения. Формулы Excel не вычисляются: берётся сохранённое значение ячейки.</p></div></div>
+{% if notice %}<p class="notice">{{ {'saved':'Версия профиля сохранена. Утвердите её ниже.','requeued':'Версия поставлена в очередь.'}.get(notice, 'Версия утверждена. В очередь возвращено версий: ' ~ notice|replace('approved','')) }}</p>{% endif %}
+
+<section class="panel"><h3>Версии файлов</h3>
+<div class="tablewrap"><table><thead><tr><th>№</th><th>Получена</th><th>Изменён в источнике</th><th>Размер</th><th>Статус</th><th>Строк / отклонено</th><th></th></tr></thead><tbody>
+{% for f in files %}<tr><td>{{f.id}}</td><td>{{f.fetched_at|msk}}</td><td>{% if f.remote_modified_at %}{{f.remote_modified_at|msk}}{% else %}—{% endif %}</td><td>{{f.size}}</td>
+<td>{{labels.FILE_STATUS.get(f.status, f.status)}}{% if f.error_code %}<br><small>{{labels.REASON.get(f.error_code, f.error_code)}}</small>{% endif %}{% if f.path_purged_at %}<br><small>файл удалён по сроку хранения</small>{% endif %}</td>
+<td>{{f.rows_total}} / {{f.rows_rejected}}</td>
+<td>{% if f.status in ['AWAITING_DECISION'] and loading_enabled %}<form method="post" action="/publisher/files/{{f.id}}/requeue"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="accept" value="1"><button class="secondary">Принять версию</button></form>
+{% elif f.status in ['STRUCTURE_CHANGED','FAILED','NEEDS_PROFILE'] and loading_enabled and f.path %}<form method="post" action="/publisher/files/{{f.id}}/requeue"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="secondary">Разобрать заново</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="7">Версий ещё нет. Получите файл на странице каналов.</td></tr>{% endfor %}
+</tbody></table></div></section>
+
+<section class="panel"><h3>Пробный разбор</h3>
+<form method="post" action="/publisher/channels/{{channel.id}}/profile/probe"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<label>Файл <select name="file_id">{% for f in files if f.path %}<option value="{{f.id}}"{% if f.id==selected_file %} selected{% endif %}>№{{f.id}} · {{f.fetched_at|msk}}</option>{% endfor %}</select></label>
+<label>Соответствие колонок (JSON). Поля: {{fields|join(', ')}}<br><textarea name="mapping" rows="16" cols="90" spellcheck="false">{{mapping_text}}</textarea></label>
+<label><input type="checkbox" name="is_complete"{% if is_complete is defined and is_complete %} checked{% endif %}> Файл содержит весь ассортимент (позиция, пропавшая из такого файла, считается пропавшей)</label>
+<p class="actions"><button>Показать пробный разбор</button></p></form>
+{% if probe_error is defined and probe_error %}<p class="notice warning">Разбор не удался: {{probe_error}}</p>{% endif %}
+{% if probe %}
+<h4>Результат</h4>
+<p>Строк: <strong>{{probe.stats.rows_total}}</strong>{% if probe.truncated %} (посчитаны первые {{probe.stats.rows_total}}){% endif %} · принято {{probe.stats.rows_ok}} · отклонено <strong>{{probe.stats.rows_rejected}}</strong>
+{% for code, n in probe.stats.rejected.items() %}· {{code}}: {{n}} {% endfor %}· без цены {{probe.stats.no_price}} · цена по запросу {{probe.stats.price_on_request}} · остаток приблизительный {{probe.stats.quantity_approx}}</p>
+<p>Заголовки (внешний текст): {% for name, type in probe.structure.columns %}<code>{{name}}</code> <small>{{type}}</small>{{ ', ' if not loop.last }}{% endfor %}</p>
+<p>Отпечаток структуры: <code>{{probe.fingerprint[:16]}}</code></p>
+<div class="tablewrap"><table><thead><tr><th>Строка</th><th>Артикул</th><th>Бренд</th><th>Название (внешний текст)</th><th>Цена</th><th>Состояние цены</th><th>Остаток</th><th>EAN</th></tr></thead><tbody>
+{% for r in probe.sample %}<tr><td>{{r.row}}</td><td>{{r.article}}</td><td>{{r.brand}}</td><td>{{r.name}}</td><td>{{r.price}} {{r.currency or ''}}</td><td>{{r.price_state}}</td><td>{{r.quantity}}{% if r.quantity_approx %} ≈{% endif %} {{r.availability}}</td><td>{{r.barcode or ''}}</td></tr>{% endfor %}
+</tbody></table></div>
+{% if probe.rejects %}<h4>Отклонённые строки (первые)</h4><ul>{% for r in probe.rejects %}<li>строка {{r.number}}: {{r.code}} {{r.detail}}</li>{% endfor %}</ul>{% endif %}
+<form method="post" action="/publisher/channels/{{channel.id}}/profile/save"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<input type="hidden" name="file_id" value="{{selected_file}}"><input type="hidden" name="mapping" value="{{mapping_text}}">{% if is_complete is defined and is_complete %}<input type="hidden" name="is_complete" value="on">{% endif %}
+<button>Сохранить как новую версию профиля</button></form>
+{% endif %}</section>
+
+<section class="panel"><h3>Версии профиля</h3>
+<div class="tablewrap"><table><thead><tr><th>Версия</th><th>Создана</th><th>Полный файл</th><th>Отпечаток</th><th>Утверждена</th><th></th></tr></thead><tbody>
+{% for v in versions %}<tr><td>{{v.version}}</td><td>{{v.created_at|msk}}</td><td>{{'да' if v.is_complete else 'нет'}}</td><td><code>{{v.structure_fingerprint[:12]}}</code></td>
+<td>{% if v.approved_at %}{{v.approved_at|msk}}{% else %}нет{% endif %}</td>
+<td>{% if not v.approved_at %}<form method="post" action="/publisher/channels/{{channel.id}}/profile/{{v.id}}/approve"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button>Утвердить версию {{v.version}}</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="6">Версий профиля ещё нет.</td></tr>{% endfor %}
+</tbody></table></div></section>
+{% endblock %}

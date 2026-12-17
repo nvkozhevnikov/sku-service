@@ -1,0 +1,11 @@
+{# Wizard step bar: «1. Бренд › 2. Источник › 3. Колонки › 4. Сверка › 5. Результат» #}
+<link rel="stylesheet" href="{{url_for('static',path='price_wizard.css')}}?v=20261217">
+{% if steps %}
+<nav aria-label="Шаги мастера"><ol class="wz-steps">
+{% for n, label in steps %}
+<li class="{{'current' if n==step else ('done' if n<step else '')}}">{% if code and n!=step %}<a href="/prices/{{code}}/step/{{n}}">{{n}}. {{label}}</a>{% else %}<span{% if n==step %} aria-current="step"{% endif %}>{{n}}. {{label}}</span>{% endif %}</li>
+{% endfor %}
+</ol></nav>
+{% endif %}
+{% if notice=='busy' %}<p class="notice warning">Профиль занят: идёт другой запуск. Подождите и обновите страницу.</p>{% endif %}
+{% if notice=='saved' %}<p class="notice">Сохранено новой версией профиля.</p>{% endif %}
