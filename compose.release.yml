@@ -84,6 +84,9 @@ services:
       PUBLISHER_MCP_PORT: "58171"
       # A login role in publisher_app; the password is a file in runtime-secrets (0400, uid 10001), never a value here.
       PUBLISHER_MCP_DB_USER: ${PUBLISHER_MCP_DB_USER:-publisher_mcp}
+      PUBLISHER_MCP_DB_HOST: ${PUBLISHER_MCP_DB_HOST:-127.0.0.1}
+      PUBLISHER_MCP_DB_PORT: ${PUBLISHER_MCP_DB_PORT:-55461}
+      PUBLISHER_MCP_DB_NAME: ${PUBLISHER_MCP_DB_NAME:-}
       PUBLISHER_MCP_DB_PASSWORD_FILE: /run/secrets/publisher-mcp-db.password
       # Read-only webhook of the site (the user of the price-list module).  Empty: the site tools answer SITE_NOT_CONFIGURED.
       PUBLISHER_SITE_READ_WEBHOOK_FILE: ${PUBLISHER_SITE_READ_WEBHOOK_FILE:-}

@@ -9,7 +9,6 @@ Run: ``python -m publisher.mcp_server``.  It starts only with ``PUBLISHER_ENABLE
 """
 from __future__ import annotations
 
-import dataclasses
 import json
 import logging
 import os
@@ -197,10 +196,29 @@ def create_app(ctx: ToolContext, find_client: Callable[[str], Mapping | None], *
     return app
 
 
+def database_config(source: Mapping[str, str]):
+    """Connection settings of the MCP server.
+
+    Contract mode (VM 103) has no ``DB_*`` variables: the panel reads its database from a secrets file.  The server has its
+    own login role ``publisher_mcp`` (a member of ``publisher_app``); host, port and name come from ``PUBLISHER_MCP_DB_*``
+    and the password only from a file in runtime-secrets.  Without ``PUBLISHER_MCP_DB_USER`` the standard ``DB_*``
+    variables are used (scratch databases, tests).
+    """
+    from universal_supplier.postgres import PostgresConfig
+    login = source.get("PUBLISHER_MCP_DB_USER", "").strip()
+    if not login:
+        return PostgresConfig.from_env()
+    password_file, name = source.get("PUBLISHER_MCP_DB_PASSWORD_FILE", "").strip(), source.get("PUBLISHER_MCP_DB_NAME", "").strip()
+    if not password_file or not name or not os.path.exists(password_file):
+        raise SystemExit("PUBLISHER_MCP_DB_USER задан, но нет PUBLISHER_MCP_DB_NAME или файла пароля (PUBLISHER_MCP_DB_PASSWORD_FILE)")
+    with open(password_file, encoding="utf-8") as handle:
+        password = handle.read().strip()
+    return PostgresConfig(source.get("PUBLISHER_MCP_DB_HOST", "127.0.0.1").strip(), int(source.get("PUBLISHER_MCP_DB_PORT", "5432")),
+                          name, login, password, source.get("PUBLISHER_MCP_DB_SSLMODE", "disable").strip())
+
+
 def build_from_environment(env: Mapping[str, str] | None = None) -> FastAPI:       # pragma: no cover - needs a database
     from supply_channels.store import PostgresChannelStore
-    from universal_supplier.postgres import PostgresConfig
-
     from .clients import ClientStore
     from .sources.site import SiteClient, read_webhook_file
     from .sources.sku import PostgresSkuReader, read_only_connect
@@ -209,11 +227,7 @@ def build_from_environment(env: Mapping[str, str] | None = None) -> FastAPI:    
     switches = config.load(source)
     if not switches.enabled:
         raise SystemExit("PUBLISHER_ENABLED не равен YES: сервер MCP не запускается")
-    db = PostgresConfig.from_env()
-    login, password_file = source.get("PUBLISHER_MCP_DB_USER", "").strip(), source.get("PUBLISHER_MCP_DB_PASSWORD_FILE", "").strip()
-    if login and password_file and os.path.exists(password_file):      # own login role in publisher_app; the password is a file
-        with open(password_file, encoding="utf-8") as handle:
-            db = dataclasses.replace(db, user=login, password=handle.read().strip())
+    db = database_config(source)
     sku = PostgresSkuReader(db)
     webhook_file = source.get("PUBLISHER_SITE_READ_WEBHOOK_FILE", "").strip()
     site = SiteClient(read_webhook_file(webhook_file)) if webhook_file else None
