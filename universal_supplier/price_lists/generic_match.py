@@ -48,6 +48,7 @@ REASON_LABELS = {
     "NO_SNAPSHOT": "снимок сайта недоступен",
     "LINK_REQUIRED": "нужна связь: код ещё не связан с карточкой на сайте",
     "IN_REPAIR": "позиция в ремонте или для ремонта",
+    "TARGET_SHARED": "несколько кодов прайса с разными ценами указывают на одну карточку сайта: записать нельзя",
     "CURRENCY_MISSING": "у цены нет валюты", "CURRENCY_UNKNOWN": "валюта цены не поддерживается",
 }
 WARNING_LABELS = {
@@ -60,10 +61,12 @@ WARNING_LABELS = {
     "DUPLICATE_SAME_DATA": "код повторяется с теми же данными; взята первая строка",
     "LINKED_IN_SKU": "карточка выбрана по связи, сохранённой в SKU",
     "PROMO": "акция", "ZERO_STOCK": "свободного остатка на складе нет",
+    "SHARED_TARGET_SAME_PRICE": "эту карточку уже обновляет другая строка прайса с той же ценой",
 }
 # Flags shown as separate counters next to the statuses (ТЗ V2 §5.4): reason or warning -> label.
 FLAG_LABELS = {"LINK_REQUIRED": "Нужна связь", "DUPLICATE_KEY_DIFFERENT": "Дубликат кода", "KEY_EMPTY": "Пустой код",
-               "IN_REPAIR": "Ремонт", "ZERO_STOCK": "Нулевой остаток", "PROMO": "Акция"}
+               "IN_REPAIR": "Ремонт", "ZERO_STOCK": "Нулевой остаток", "PROMO": "Акция",
+               "TARGET_SHARED": "Одна карточка на несколько кодов"}
 CURRENCY_ALIASES = {"РУБ": "RUB", "РУБ.": "RUB", "₽": "RUB", "RUR": "RUB", "ЮАНЬ": "CNY", "ЮАНИ": "CNY", "CNH": "CNY"}
 
 
@@ -86,7 +89,7 @@ class MatchedRow:
     change_ratio: Decimal | None = None
     linked: bool = False
     currency: str = ""  # currency of the price in the price list (one per profile, or per row when the profile has a currency field)
-    hint_kind: str = ""  # link mode: "single" (one card by model) | "many" (several) | "" (none)
+    hint_kind: str = ""  # link mode: "single" (one card, exact model) | "close" (one card, model + power variant) | "many" | "" (none)
 
     @property
     def key(self) -> str:
@@ -183,14 +186,44 @@ class Matcher:
                 if len(key) >= 3 and any(c.isalpha() for c in key) and any(c.isdigit() for c in key):
                     words.add(key)
         found: dict[tuple[str, int], CatalogItem] = {}
+        close: dict[tuple[str, int], tuple[CatalogItem, str]] = {}
         for prop in config["properties"]:
             index = self.index(int(prop["property_id"]))
+            kind = "product" if prop["iblock"] == PRODUCT_IBLOCK else "offer"
             for word in words:
                 for item in index.get(word, ()):
-                    if item.kind == ("product" if prop["iblock"] == PRODUCT_IBLOCK else "offer") and self.in_scope(item):
+                    if item.kind == kind and self.in_scope(item):
                         found[(item.kind, item.id)] = item
-        cards = [found[k] for k in sorted(found)]
-        return cards, ("single" if len(cards) == 1 else "many" if cards else "")
+            if found:
+                continue
+            for key, items in index.items():  # a model that continues the word or is continued by it: ML6015XF -> ML6015XF-6KW
+                if any(key != w and (key.startswith(w + sep) or w.startswith(key + sep)) for w in words for sep in ("-", "/")):
+                    for item in items:
+                        if item.kind == kind and self.in_scope(item):
+                            close[(item.kind, item.id)] = (item, key)
+        if found:
+            cards = [found[k] for k in sorted(found)]
+            return cards, ("single" if len(cards) == 1 else "many")
+        if len(close) > 1:  # «6000W» in the row picks «-6KW» among the variants of one model
+            power = _kilowatts(" ".join(row.source.get(name, "") or "" for name in config["fields"]))
+            narrowed = {k: v for k, v in close.items() if any(f"-{kw}KW" in v[1].replace(",", ".").upper() for kw in power)}
+            if narrowed:
+                close = narrowed
+        cards = [close[k][0] for k in sorted(close)]
+        return cards, ("close" if len(cards) == 1 else "many" if cards else "")
+
+
+_POWER = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:W|Вт)\b", re.IGNORECASE)
+
+
+def _kilowatts(text: str) -> set[str]:
+    """«6000W» -> {"6"}, «1500 Вт» -> {"1.5"}: the way site models write the power of a machine."""
+    found = set()
+    for number in _POWER.findall(text):
+        value = Decimal(number.replace(",", ".")) / 1000
+        if value > 0:
+            found.add(format(value.normalize(), "f"))
+    return found
 
 
 def _price_signature(row: GRow) -> tuple:
@@ -404,7 +437,30 @@ def apply_prices(rows: list[MatchedRow], site_prices: dict[int, tuple[Decimal | 
         item.status = UPDATE if abs(item.change_ratio) >= min_change else NO_CHANGE
         if item.price_rub / site_price > jump or site_price / item.price_rub > jump:
             item.warnings.append("PRICE_JUMP")
+    if profile.link_mode:
+        resolve_shared_targets(rows)
     return blockers
+
+
+def resolve_shared_targets(rows: list[MatchedRow]) -> None:
+    """Link mode: several codes (variants of one machine) can be linked to one site card.  The import file must not carry
+    two prices for one card.  Same price: the first row writes it, the others are «Без изменений».  Different prices:
+    every such row goes «На проверку» — which price is right for the card is a decision of a person."""
+    groups: dict[tuple[str, int], list[MatchedRow]] = {}
+    for item in rows:
+        if item.target is not None and item.price_rub is not None and item.status in (UPDATE, NO_CHANGE):
+            groups.setdefault((item.target.kind, item.target.id), []).append(item)
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        if len({item.price_rub for item in group}) == 1:
+            for item in group[1:]:
+                item.status = NO_CHANGE
+                item.warnings.append("SHARED_TARGET_SAME_PRICE")
+        else:
+            for item in group:
+                item.status = REVIEW
+                item.reasons.append("TARGET_SHARED")
 
 
 def not_in_price(matcher: Matcher, covered: set[tuple[str, int]], limit: int = 5000) -> list[CatalogItem]:
@@ -434,4 +490,5 @@ def counters(rows: list[MatchedRow], not_in: list[CatalogItem]) -> dict:
     for code in FLAG_LABELS:
         count["flag_" + code] = sum(1 for r in rows if code in r.reasons or code in r.warnings)
     count["hint_single"] = sum(1 for r in rows if "LINK_REQUIRED" in r.reasons and r.hint_kind == "single")
+    count["hint_close"] = sum(1 for r in rows if "LINK_REQUIRED" in r.reasons and r.hint_kind == "close")
     return count

@@ -305,9 +305,10 @@ class GenericMixin:
             return {"run": None, "rows": [], "links": self.store.links(row["id"])}
         snapshot = self.snapshots.latest(load_profile(row["config"]).property_ids())
         wanted = []
-        for rec in self.store.generic_rows(run["id"], limit=100000):
-            if rec["status"] != GM.REVIEW or "LINK_REQUIRED" not in (rec.get("reasons") or []):
-                continue
+        asking = [rec for rec in self.store.generic_rows(run["id"], limit=100000)
+                  if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or [])]
+        shared = self._shared_cards(row["id"], asking)
+        for rec in asking:
             cards = []
             for ref in (rec.get("values") or {}).get("_candidates", []):
                 kind, _, number = ref.partition(":")
@@ -316,8 +317,23 @@ class GenericMixin:
                     cards.append({"kind": kind, "id": item.id, "name": item.name, "active": item.active})
             wanted.append({"key": rec["row_key"], "sheet": rec["sheet"], "row": rec["source_row"], "name": (rec.get("source_values") or {}).get("name", ""),
                            "price": (rec.get("source_values") or {}).get("price", ""), "currency": (rec.get("source_values") or {}).get("currency", ""),
-                           "cards": cards, "single": len(cards) == 1 and cards[0]["active"]})
+                           "cards": cards, "hint": (rec.get("values") or {}).get("_hint", ""),
+                           "shared": any(f"{c['kind']}:{c['id']}" in shared for c in cards),
+                           "single": len(cards) == 1 and cards[0]["active"] and f"{cards[0]['kind']}:{cards[0]['id']}" not in shared})
         return {"run": run, "rows": wanted, "links": self.store.links(row["id"])}
+
+    def _shared_cards(self, profile_id: int, asking: list[dict]) -> set[str]:
+        """Cards that more than one code asks for (or that already have a link of another code): the variants of one machine
+        share a card on the site, so such a hint is never confirmed in a batch."""
+        counts: dict[str, int] = {}
+        for rec in asking:
+            cards = (rec.get("values") or {}).get("_candidates", [])
+            if len(cards) == 1:
+                counts[cards[0]] = counts.get(cards[0], 0) + 1
+        for link in self.store.links(profile_id).values():
+            ref = f"{link['target_kind']}:{link['target_id']}"
+            counts[ref] = counts.get(ref, 0) + 1
+        return {ref for ref, number in counts.items() if number > 1}
 
     def confirm_hints(self, code: str, user_id, run_id: int, keys: list[str]) -> dict:
         """Save links for the chosen codes from the hint of the run (one card by model).  The browser sends only codes:
@@ -341,10 +357,11 @@ class GenericMixin:
         asking = {rec["row_key"]: rec for rec in self.store.generic_rows(run_id, limit=100000)
                   if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or [])}
         saved, skipped = [], []
+        shared = self._shared_cards(row["id"], list(asking.values()))
         for key in keys:
             rec = asking.get(key)
             cards = (rec.get("values") or {}).get("_candidates", []) if rec else []
-            if len(cards) != 1:
+            if len(cards) != 1 or cards[0] in shared:
                 skipped.append(key)
                 continue
             kind, _, number = cards[0].partition(":")

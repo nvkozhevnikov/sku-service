@@ -267,6 +267,68 @@ def test_a_link_whose_card_left_the_site_goes_to_review_not_deleted(maihong):
     assert A in store.links(service.profile_row("maihong")["id"])                            # the link stays, a person decides
 
 
+# ----------------------------------------------------------------------------- close hints and shared cards
+
+LASERS = [card(7010, model="ML3015XF-3kW"), card(7011, model="ML3015XF-6kW"), card(7012, model="ML3015XF-1,5kW")]
+LASER_ROWS = [("УТ000000020", "Станок лазерной резки ML3015XF 6000W", 252600, "CNY", None, None, (1, None, 1)),
+              ("УТ000000021", "Станок лазерной резки ML3015XF 1500 Вт", 100000, "CNY", None, None, (1, None, 1)),
+              ("УТ000000022", "Станок лазерной резки ML3015XF", 90000, "CNY", None, None, (1, None, 1))]   # no power: three variants
+
+
+def laser_service(tmp_path, extra):
+    service, store, site = make_service(tmp_path, FakeSite(CARDS + LASERS, prices=PRICES), cbr=Cbr())
+    service.create_from_templates(1, "maihong")
+    return service, store, make_price(extra)
+
+
+def test_close_hint_picks_the_power_variant_but_is_never_preselected(tmp_path):
+    rows = [(code, name, price, cur, mfr, status, wh) for code, name, price, cur, mfr, status, wh in LASER_ROWS]
+    service, store, body = laser_service(tmp_path, [(c, n, p, cur, m, s, w) for c, n, p, cur, m, s, w in rows])
+    run = service.upload_and_process("maihong", NAME, body, 1)
+    six, small, none = (row(store, run["id"], k) for k in ("УТ000000020", "УТ000000021", "УТ000000022"))
+    assert six["values"]["_candidates"] == ["product:7011"] and six["values"]["_hint"] == "close"          # 6000W -> «-6kW»
+    assert small["values"]["_candidates"] == ["product:7012"] and small["values"]["_hint"] == "close"      # 1500 Вт -> «-1,5kW»
+    assert len(none["values"]["_candidates"]) == 3 and none["values"]["_hint"] == "many"                  # without power it stays open
+    assert run["summary"]["statuses"]["hint_close"] == 2
+    asked = {r["key"]: r for r in service.link_requests("maihong")["rows"]}
+    assert asked["УТ000000020"]["single"] and asked["УТ000000020"]["hint"] == "close" and not asked["УТ000000022"]["single"]
+    assert service.confirm_hints("maihong", 1, run["id"], ["УТ000000020"])["saved"] == 1                  # a person ticked it
+
+
+def test_exact_model_wins_over_a_close_one(tmp_path):
+    service, store, body = laser_service(tmp_path, [("УТ000000030", "Центр VMC855 6000W", 1000, "RUB", None, None, (1, None, 1))])
+    run = service.upload_and_process("maihong", NAME, body, 1)
+    assert row(store, run["id"], "УТ000000030")["values"]["_hint"] == "single"
+
+
+def test_two_codes_asking_for_one_card_are_never_confirmed_in_a_batch(tmp_path):
+    service, store, body = laser_service(tmp_path, [("УТ000000040", "Обрабатывающий центр VMC855 DF", 1100000, "RUB", None, None, (1, None, 1))])
+    run = service.upload_and_process("maihong", NAME, body, 1)                                              # B and the new row both hint card 7002
+    asked = {r["key"]: r for r in service.link_requests("maihong")["rows"]}
+    assert asked[B]["shared"] and asked["УТ000000040"]["shared"] and not asked[B]["single"] and not asked["УТ000000040"]["single"]
+    assert service.confirm_hints("maihong", 1, run["id"], [B, "УТ000000040"]) == {"saved": 0, "skipped": [B, "УТ000000040"]}
+    assert service.store.links(service.profile_row("maihong")["id"]) == {}
+
+
+def test_variants_with_different_prices_on_one_card_go_to_review_and_equal_prices_write_once(tmp_path):
+    extra = [("УТ000000050", "Вариант 1", 1000, "RUB", None, None, (1, None, 1)), ("УТ000000051", "Вариант 2", 2000, "RUB", None, None, (1, None, 1)),
+             ("УТ000000052", "Вариант 3", 2000, "RUB", None, None, (1, None, 1)), ("УТ000000053", "Вариант 4", 2000, "RUB", None, None, (1, None, 1))]
+    service, store, body = laser_service(tmp_path, extra)
+    service.upload_and_process("maihong", NAME, body, 1)
+    for code in ("УТ000000050", "УТ000000051"):
+        service.save_link("maihong", 1, code, "product", 7006)                                              # one card, 1000 and 2000
+    for code in ("УТ000000052", "УТ000000053"):
+        service.save_link("maihong", 1, code, "product", 7007)                                              # one card, 2000 twice
+    run = service.upload_and_process("maihong", NAME, body, 1)
+    one, two = row(store, run["id"], "УТ000000050"), row(store, run["id"], "УТ000000051")
+    assert one["status"] == two["status"] == "REVIEW" and one["reasons"] == two["reasons"] == ["TARGET_SHARED"]
+    first, second = row(store, run["id"], "УТ000000052"), row(store, run["id"], "УТ000000053")
+    assert first["status"] == "UPDATE" and second["status"] == "NO_CHANGE" and "SHARED_TARGET_SAME_PRICE" in second["warnings"]
+    kda = service.store.run_files(run["id"])["kda"]
+    lines = sheet(service.storage.read(kda["storage_name"], kda["sha256"]), "Товары")[1:]
+    assert [r[0] for r in lines].count(7006) == 0 and [r[0] for r in lines].count(7007) == 1                # never two prices for one card
+
+
 # ----------------------------------------------------------------------------- profile data
 
 def test_maihong_profile_is_data_and_does_not_touch_the_other_profiles():

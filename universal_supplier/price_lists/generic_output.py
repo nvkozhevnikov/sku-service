@@ -111,7 +111,8 @@ def build_report(*, profile: GenericProfile, extracted: Extracted, result: Match
         if counters.get("flag_" + code) or code in ("LINK_REQUIRED",) and profile.link_mode:
             lines.append((label, counters.get("flag_" + code, 0)))
     if profile.link_mode:
-        lines.append(("Нужна связь: есть подсказка по модели (одна карточка)", counters.get("hint_single", 0)))
+        lines.append(("Нужна связь: точная подсказка по модели", counters.get("hint_single", 0)))
+        lines.append(("Нужна связь: приблизительная подсказка (модель и мощность)", counters.get("hint_close", 0)))
     for block in extracted.blocks:
         place = ", ".join(f"{k}={v}" for k, v in block.columns.items())
         lines.append((f"Шапка в строке {block.header_row}", f"{place}" + (f" (по позиции: {', '.join(block.by_position)})" if block.by_position else "")))
