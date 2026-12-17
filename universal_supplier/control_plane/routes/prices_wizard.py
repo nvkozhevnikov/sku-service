@@ -132,6 +132,16 @@ def register(app, ctx) -> None:
             return page_error(request, str(error))
         return RedirectResponse(step_url(rows[0]["code"], 2, notice="template"), 303)
 
+    @app.post("/prices/templates/maihong")
+    async def template_maihong(request: Request):
+        user, _ = await form(request)
+        PriceWizardError, _, _ = errors()
+        try:
+            rows = await run_in_threadpool(service().create_from_templates, user.id, "maihong")
+        except PriceWizardError as error:
+            return page_error(request, str(error))
+        return RedirectResponse(step_url(rows[0]["code"], 2, notice="template"), 303)
+
     @app.get("/prices/{code}/step/1", response_class=HTMLResponse)
     def step1(request: Request, code: str):
         user = guard(request)
@@ -382,6 +392,32 @@ def register(app, ctx) -> None:
         except PriceWizardError as error:
             return page_error(request, str(error))
         return RedirectResponse(step_url(code, 5, notice="link_saved"), 303)
+
+    @app.get("/prices/{code}/links", response_class=HTMLResponse)
+    def links_page(request: Request, code: str):
+        """Rows of a run that wait for a link, each with the hint by model; one form confirms the chosen ones."""
+        user = guard(request)
+        svc, o = generic(code)
+        if not o["profile"].link_mode:
+            raise HTTPException(404, "У этого профиля нет связей кодов")
+        run_id = request.query_params.get("run", "")
+        data = svc.link_requests(code, int(run_id) if _num(run_id) else None)
+        return render(request, "price_links.html", user, title=o["profile"].title, step=5, code=code, o=o, p=o["profile"], wizard=True,
+                      saved=request.query_params.get("saved", ""), skipped=request.query_params.get("skipped", ""), **data)
+
+    @app.post("/prices/{code}/links/confirm")
+    async def links_confirm(request: Request, code: str):
+        user, values = await form(request)
+        PriceWizardError, _, _ = errors()
+        run_id = values.get("run_id", "")
+        if not _num(run_id):
+            return page_error(request, "Не указан запуск")
+        keys = [value for name, value in values.items() if name.startswith("pick_")]
+        try:
+            result = await run_in_threadpool(lambda: service().confirm_hints(code, user.id, int(run_id), keys))
+        except PriceWizardError as error:
+            return page_error(request, str(error))
+        return RedirectResponse(f"/prices/{quote(code)}/links?run={int(run_id)}&saved={result['saved']}&skipped={len(result['skipped'])}", 303)
 
     @app.post("/prices/{code}/confirm")
     async def confirm_profile(request: Request, code: str):
