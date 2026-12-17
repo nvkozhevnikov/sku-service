@@ -16,15 +16,27 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
+from .generic import load_profile
 from .merge import MergedRow, SupplierItem
 from .profile import PriceProfile
 
 STALE_RUNNING = timedelta(minutes=30)
-FILE_KINDS = {"source": "xlsx", "summary": "xlsx", "kda": "xlsx", "site_snapshot": "json"}
+FILE_KINDS = {"source": "xlsx", "summary": "xlsx", "kda": "xlsx", "site_snapshot": "json", "report": "xlsx"}
+SOURCE_EXTENSIONS = ("xlsx", "xls", "csv", "xml", "yml")
 TERMINAL = {"READY", "BLOCKED", "FETCH_FAILED", "FAILED"}
+# Runs that only check a draft: they never count as «the last successful result».
+TEST_TRIGGERS = ("test",)
 
 
 class ProfileBusy(RuntimeError):
+    pass
+
+
+class BrandExists(RuntimeError):
+    pass
+
+
+class ProfileExists(RuntimeError):
     pass
 
 
@@ -35,13 +47,15 @@ class FileStorage:
         self.root = Path(root)
 
     @staticmethod
-    def storage_name(run_id: int, kind: str) -> str:
+    def storage_name(run_id: int, kind: str, ext: str | None = None) -> str:
         if kind not in FILE_KINDS or not isinstance(run_id, int) or run_id <= 0:
             raise ValueError("bad file kind or run id")
-        return f"{run_id}/{kind}.{FILE_KINDS[kind]}"
+        if ext is not None and (kind != "source" or ext not in SOURCE_EXTENSIONS):
+            raise ValueError("bad source extension")
+        return f"{run_id}/{kind}.{ext or FILE_KINDS[kind]}"
 
-    def write(self, run_id: int, kind: str, body: bytes) -> tuple[str, str, int]:
-        name = self.storage_name(run_id, kind)
+    def write(self, run_id: int, kind: str, body: bytes, ext: str | None = None) -> tuple[str, str, int]:
+        name = self.storage_name(run_id, kind, ext)
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o750)
         if path.exists():
@@ -59,7 +73,7 @@ class FileStorage:
         return name, hashlib.sha256(body).hexdigest(), len(body)
 
     def read(self, storage_name: str, sha256: str) -> bytes:
-        if not re.fullmatch(r"[0-9]+/[a-z_]+\.(xlsx|json)", storage_name or ""):
+        if not re.fullmatch(r"[0-9]+/[a-z_]+\.(xlsx|xls|csv|xml|yml|json)", storage_name or ""):
             raise ValueError("bad storage name")
         path = (self.root / storage_name).resolve()
         if self.root.resolve() not in path.parents or path.is_symlink():
@@ -67,6 +81,36 @@ class FileStorage:
         body = path.read_bytes()
         if hashlib.sha256(body).hexdigest() != sha256:
             raise ValueError("file checksum mismatch")
+        return body
+
+    # shared catalog snapshots: root/snapshots/<id>/{items,meta}.json
+    def write_snapshot(self, snapshot_id: int, part: str, body: bytes) -> None:
+        if part not in ("items", "meta") or not isinstance(snapshot_id, int) or snapshot_id <= 0:
+            raise ValueError("bad snapshot part")
+        path = self.root / "snapshots" / str(snapshot_id) / f"{part}.json"
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o750)
+        if path.exists():
+            raise FileExistsError(str(path.name))
+        fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(body)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(tmp, 0o640)
+            os.link(tmp, path)
+        finally:
+            os.unlink(tmp)
+
+    def read_snapshot(self, snapshot_id: int, part: str, sha256: str) -> bytes:
+        if part not in ("items", "meta") or not isinstance(snapshot_id, int) or snapshot_id <= 0:
+            raise ValueError("bad snapshot part")
+        path = (self.root / "snapshots" / str(snapshot_id) / f"{part}.json").resolve()
+        if self.root.resolve() not in path.parents or path.is_symlink():
+            raise ValueError("path outside storage")
+        body = path.read_bytes()
+        if hashlib.sha256(body).hexdigest() != sha256:
+            raise ValueError("snapshot checksum mismatch")
         return body
 
 
@@ -105,8 +149,13 @@ class InMemoryPriceListStore:
         self.runs_by_id: dict[int, dict] = {}
         self.files: dict[tuple[int, str], dict] = {}
         self.rows: dict[int, list[dict]] = {}
-        self._ids = {"profile": 0, "version": 0, "run": 0}
+        self._ids = {"profile": 0, "version": 0, "run": 0, "brand": 0, "recipe": 0, "link": 0, "snapshot": 0}
         self.audit_events: list[tuple] = []
+        self.brands_by_id: dict[int, dict] = {}
+        self.recipes_by_id: dict[int, dict] = {}
+        self.links_list: list[dict] = []
+        self.generic_rows_by_run: dict[int, list[dict]] = {}
+        self.snapshots: dict[int, dict] = {}
 
     def _next(self, name):
         self._ids[name] += 1
@@ -119,7 +168,8 @@ class InMemoryPriceListStore:
             pid = self._next("profile")
             self.profiles_by_code[profile.code] = {"id": pid, "code": profile.code, "supplier_id": self.suppliers[profile.supplier_code],
                                                    "supplier_code": profile.supplier_code, "source_kind": source_kind,
-                                                   "source_ref": source_ref, "current_version_id": None}
+                                                   "source_ref": source_ref, "current_version_id": None,
+                                                   "brand_id": None, "brand_name": None}
             self.save_version(pid, profile, None, "создан по умолчанию")
         return self.profiles_by_code[profile.code]["id"]
 
@@ -165,7 +215,7 @@ class InMemoryPriceListStore:
                                 "started_at": now, "finished_at": None, "source_name": None, "source_sha256": None, "fx": None,
                                 "summary": {}, "blockers": [], "warnings": [], "missing_runs": {}, "kda_content_sha256": None,
                                 "error_code": None, "error_detail": None}
-        return RunStart(rid, vid, PriceProfile.from_dict(self.versions[vid]["config"]))
+        return RunStart(rid, vid, load_profile(self.versions[vid]["config"]))
 
     def finish_run(self, run_id: int, status: str, **fields) -> None:
         if status not in TERMINAL:
@@ -196,12 +246,130 @@ class InMemoryPriceListStore:
     def run_files(self, run_id: int) -> dict[str, dict]:
         return {kind: dict(row) for (rid, kind), row in self.files.items() if rid == run_id}
 
-    def last_with_status(self, profile_id: int, statuses: tuple[str, ...]) -> dict | None:
-        rows = [r for r in self.runs_by_id.values() if r["profile_id"] == profile_id and r["status"] in statuses]
+    def last_with_status(self, profile_id: int, statuses: tuple[str, ...], *, exclude_triggers: tuple[str, ...] = ()) -> dict | None:
+        rows = [r for r in self.runs_by_id.values() if r["profile_id"] == profile_id and r["status"] in statuses
+                and r["trigger"] not in exclude_triggers]
         return dict(max(rows, key=lambda r: r["id"])) if rows else None
 
     def supplier_items(self, supplier_code: str) -> list[SupplierItem]:
         return list(self._supplier_items.get(supplier_code, []))
+
+    # ---- price wizard: brands, profiles, recipes, links, generic rows, snapshots
+    def brands(self) -> list[dict]:
+        return sorted((dict(b) for b in self.brands_by_id.values()), key=lambda b: b["display_name"].lower())
+
+    def brand(self, brand_id: int) -> dict | None:
+        row = self.brands_by_id.get(brand_id)
+        return dict(row) if row else None
+
+    def find_brand(self, normalized_name: str) -> dict | None:
+        return next((dict(b) for b in self.brands_by_id.values() if b["normalized_name"] == normalized_name), None)
+
+    def create_brand(self, display_name: str, normalized_name: str, user_id) -> int:
+        if self.find_brand(normalized_name):
+            raise BrandExists(display_name)
+        bid = self._next("brand")
+        self.brands_by_id[bid] = {"id": bid, "display_name": display_name, "normalized_name": normalized_name,
+                                  "created_by": user_id, "created_at": datetime.now(timezone.utc)}
+        return bid
+
+    def create_profile(self, profile, brand_id: int, source_kind: str, source_ref: str, user_id) -> int:
+        if profile.code in self.profiles_by_code:
+            raise ProfileExists(profile.code)
+        pid = self._next("profile")
+        brand = self.brands_by_id[brand_id]
+        self.profiles_by_code[profile.code] = {"id": pid, "code": profile.code, "supplier_id": None, "supplier_code": None,
+                                               "source_kind": source_kind, "source_ref": source_ref, "current_version_id": None,
+                                               "brand_id": brand_id, "brand_name": brand["display_name"]}
+        self.save_version(pid, profile, user_id, "создан в мастере")
+        return pid
+
+    def update_profile_source(self, code: str, source_kind: str, source_ref: str) -> None:
+        self.profiles_by_code[code].update(source_kind=source_kind, source_ref=source_ref)
+
+    def profiles_of_brand(self, brand_id: int) -> list[dict]:
+        return [self.profile(code) for code in sorted(self.profiles_by_code) if self.profiles_by_code[code]["brand_id"] == brand_id]
+
+    def recipes(self, profile_id: int) -> list[dict]:
+        return sorted((dict(r) for r in self.recipes_by_id.values() if r["profile_id"] == profile_id), key=lambda r: -r["version"])
+
+    def recipe(self, recipe_id: int) -> dict | None:
+        row = self.recipes_by_id.get(recipe_id)
+        return dict(row) if row else None
+
+    def _recipe_in_state(self, profile_id: int, state: str) -> dict | None:
+        rows = [r for r in self.recipes_by_id.values() if r["profile_id"] == profile_id and r["state"] == state]
+        return dict(rows[0]) if rows else None
+
+    def active_recipe(self, profile_id: int) -> dict | None:
+        return self._recipe_in_state(profile_id, "ACTIVE")
+
+    def draft_recipe(self, profile_id: int) -> dict | None:
+        return self._recipe_in_state(profile_id, "DRAFT")
+
+    def save_recipe_draft(self, profile_id: int, body: dict, sha256: str, user_id) -> dict:
+        for r in self.recipes_by_id.values():
+            if r["profile_id"] == profile_id and r["state"] == "DRAFT":
+                r["state"] = "RETIRED"
+        version = max((r["version"] for r in self.recipes_by_id.values() if r["profile_id"] == profile_id), default=0) + 1
+        rid = self._next("recipe")
+        self.recipes_by_id[rid] = {"id": rid, "profile_id": profile_id, "version": version, "body": body, "sha256": sha256,
+                                   "state": "DRAFT", "created_by": user_id, "created_at": datetime.now(timezone.utc),
+                                   "tested_run_id": None, "activated_by": None, "activated_at": None}
+        return dict(self.recipes_by_id[rid])
+
+    def mark_recipe_tested(self, recipe_id: int, run_id: int) -> None:
+        self.recipes_by_id[recipe_id]["tested_run_id"] = run_id
+
+    def activate_recipe(self, profile_id: int, recipe_id: int, user_id) -> dict:
+        for r in self.recipes_by_id.values():
+            if r["profile_id"] == profile_id and r["state"] == "ACTIVE":
+                r["state"] = "RETIRED"
+        row = self.recipes_by_id[recipe_id]
+        if row["profile_id"] != profile_id:
+            raise KeyError(recipe_id)
+        row.update(state="ACTIVE", activated_by=user_id, activated_at=datetime.now(timezone.utc))
+        return dict(row)
+
+    def deactivate_recipe(self, profile_id: int) -> None:
+        for r in self.recipes_by_id.values():
+            if r["profile_id"] == profile_id and r["state"] == "ACTIVE":
+                r["state"] = "RETIRED"
+
+    def links(self, profile_id: int) -> dict[str, dict]:
+        return {l["code"]: dict(l) for l in self.links_list if l["profile_id"] == profile_id and l["active"]}
+
+    def save_link(self, profile_id: int, code: str, target_kind: str, target_id: int, user_id) -> None:
+        for l in self.links_list:
+            if l["profile_id"] == profile_id and l["code"] == code and l["active"]:
+                l["active"] = False
+        self.links_list.append({"id": self._next("link"), "profile_id": profile_id, "code": code, "target_kind": target_kind,
+                                "target_id": target_id, "confirmed_by": user_id, "confirmed_at": datetime.now(timezone.utc),
+                                "active": True})
+
+    def deactivate_link(self, profile_id: int, code: str) -> None:
+        for l in self.links_list:
+            if l["profile_id"] == profile_id and l["code"] == code:
+                l["active"] = False
+
+    def add_generic_rows(self, run_id: int, rows: list[dict]) -> None:
+        self.generic_rows_by_run[run_id] = [dict(r) for r in rows]
+
+    def generic_rows(self, run_id: int, status: str | None = None, limit: int = 5000) -> list[dict]:
+        rows = [dict(r) for r in self.generic_rows_by_run.get(run_id, []) if status is None or r["status"] == status]
+        return rows[:limit]
+
+    def add_snapshot(self, taken_at, property_ids, counts, items_body: bytes, meta_body: bytes, storage) -> int:
+        sid = self._next("snapshot")
+        storage.write_snapshot(sid, "items", items_body)
+        storage.write_snapshot(sid, "meta", meta_body)
+        self.snapshots[sid] = {"id": sid, "taken_at": taken_at, "property_ids": list(property_ids), "counts": counts,
+                               "items_sha256": hashlib.sha256(items_body).hexdigest(), "items_size": len(items_body),
+                               "meta_sha256": hashlib.sha256(meta_body).hexdigest(), "meta_size": len(meta_body)}
+        return sid
+
+    def latest_snapshot(self) -> dict | None:
+        return dict(self.snapshots[max(self.snapshots)]) if self.snapshots else None
 
     def run_rows(self, run_id: int, limit: int = 1000) -> list[dict]:
         return [dict(r) for r in self.rows.get(run_id, [])][:limit]
@@ -210,7 +378,7 @@ class InMemoryPriceListStore:
         return any(r["profile_id"] == profile_id and r["trigger"] == trigger and r["run_date"] == run_date
                    for r in self.runs_by_id.values())
 
-    def audit(self, user_id, action, entity_id, after) -> None:
+    def audit(self, user_id, action, entity_id, after, entity_type: str = "price_run") -> None:
         self.audit_events.append((user_id, action, entity_id, after))
 
 
@@ -256,8 +424,9 @@ class PostgresPriceListStore:
             return self._save_version(q, profile_id, profile, user_id, reason)
 
     _PROFILE_SQL = """SELECT p.id,p.code,p.supplier_id,s.code AS supplier_code,p.source_kind,p.source_ref,p.current_version_id,
-                             v.config,v.config_sha256
-                      FROM price_profiles p JOIN suppliers s ON s.id=p.supplier_id
+                             p.brand_id,b.display_name AS brand_name,v.config,v.config_sha256
+                      FROM price_profiles p LEFT JOIN suppliers s ON s.id=p.supplier_id
+                      LEFT JOIN price_brands b ON b.id=p.brand_id
                       JOIN price_profile_versions v ON v.id=p.current_version_id"""
 
     def profile(self, code: str) -> dict | None:
@@ -294,7 +463,7 @@ class PostgresPriceListStore:
                 raise ProfileBusy("Профиль занят") from None
             q.execute("SELECT config FROM price_profile_versions WHERE id=%s", (vid,))
             config = q.fetchone()["config"]
-        return RunStart(rid, vid, PriceProfile.from_dict(config))
+        return RunStart(rid, vid, load_profile(config))
 
     def finish_run(self, run_id: int, status: str, **fields) -> None:
         if status not in TERMINAL:
@@ -351,10 +520,10 @@ class PostgresPriceListStore:
             q.execute("SELECT * FROM price_run_files WHERE run_id=%s", (run_id,))
             return {row["kind"]: row for row in q.fetchall()}
 
-    def last_with_status(self, profile_id: int, statuses: tuple[str, ...]) -> dict | None:
+    def last_with_status(self, profile_id: int, statuses: tuple[str, ...], *, exclude_triggers: tuple[str, ...] = ()) -> dict | None:
         with self._connect() as c, c.cursor() as q:
-            q.execute("SELECT * FROM price_runs WHERE profile_id=%s AND status = ANY(%s) ORDER BY id DESC LIMIT 1",
-                      (profile_id, list(statuses)))
+            q.execute("""SELECT * FROM price_runs WHERE profile_id=%s AND status = ANY(%s) AND NOT (trigger = ANY(%s))
+                         ORDER BY id DESC LIMIT 1""", (profile_id, list(statuses), list(exclude_triggers)))
             return q.fetchone()
 
     def run_rows(self, run_id: int, limit: int = 1000) -> list[dict]:
@@ -397,7 +566,154 @@ class PostgresPriceListStore:
                                           prices[0] if len(prices) == 1 else None, site_ids))
             return items
 
-    def audit(self, user_id, action, entity_id, after) -> None:
+    # ---- price wizard: brands, profiles, recipes, links, generic rows, snapshots (migration 028)
+    def brands(self) -> list[dict]:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("SELECT * FROM price_brands ORDER BY lower(display_name)")
+            return list(q.fetchall())
+
+    def brand(self, brand_id: int) -> dict | None:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("SELECT * FROM price_brands WHERE id=%s", (brand_id,))
+            return q.fetchone()
+
+    def find_brand(self, normalized_name: str) -> dict | None:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("SELECT * FROM price_brands WHERE normalized_name=%s", (normalized_name,))
+            return q.fetchone()
+
+    def create_brand(self, display_name: str, normalized_name: str, user_id) -> int:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("""INSERT INTO price_brands(display_name,normalized_name,created_by) VALUES (%s,%s,%s)
+                         ON CONFLICT (normalized_name) DO NOTHING RETURNING id""", (display_name, normalized_name, user_id))
+            row = q.fetchone()
+            if not row:
+                raise BrandExists(display_name)
+            return int(row["id"])
+
+    def create_profile(self, profile, brand_id: int, source_kind: str, source_ref: str, user_id) -> int:
+        with self._connect() as c, c.transaction(), c.cursor() as q:
+            q.execute("""INSERT INTO price_profiles(code,supplier_id,brand_id,source_kind,source_ref) VALUES (%s,NULL,%s,%s,%s)
+                         ON CONFLICT (code) DO NOTHING RETURNING id""", (profile.code, brand_id, source_kind, source_ref))
+            row = q.fetchone()
+            if not row:
+                raise ProfileExists(profile.code)
+            self._save_version(q, int(row["id"]), profile, user_id, "создан в мастере")
+            return int(row["id"])
+
+    def update_profile_source(self, code: str, source_kind: str, source_ref: str) -> None:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("UPDATE price_profiles SET source_kind=%s, source_ref=%s, updated_at=now() WHERE code=%s",
+                      (source_kind, source_ref, code))
+
+    def profiles_of_brand(self, brand_id: int) -> list[dict]:
+        with self._connect() as c, c.cursor() as q:
+            q.execute(self._PROFILE_SQL + " WHERE p.brand_id=%s ORDER BY p.code", (brand_id,))
+            return list(q.fetchall())
+
+    def recipes(self, profile_id: int) -> list[dict]:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("SELECT * FROM price_profile_recipes WHERE profile_id=%s ORDER BY version DESC", (profile_id,))
+            return list(q.fetchall())
+
+    def recipe(self, recipe_id: int) -> dict | None:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("SELECT * FROM price_profile_recipes WHERE id=%s", (recipe_id,))
+            return q.fetchone()
+
+    def _recipe_in_state(self, profile_id: int, state: str) -> dict | None:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("SELECT * FROM price_profile_recipes WHERE profile_id=%s AND state=%s", (profile_id, state))
+            return q.fetchone()
+
+    def active_recipe(self, profile_id: int) -> dict | None:
+        return self._recipe_in_state(profile_id, "ACTIVE")
+
+    def draft_recipe(self, profile_id: int) -> dict | None:
+        return self._recipe_in_state(profile_id, "DRAFT")
+
+    def save_recipe_draft(self, profile_id: int, body: dict, sha256: str, user_id) -> dict:
+        with self._connect() as c, c.transaction(), c.cursor() as q:
+            q.execute("SELECT id FROM price_profiles WHERE id=%s FOR UPDATE", (profile_id,))
+            q.execute("UPDATE price_profile_recipes SET state='RETIRED' WHERE profile_id=%s AND state='DRAFT'", (profile_id,))
+            q.execute("SELECT COALESCE(max(version),0)+1 AS v FROM price_profile_recipes WHERE profile_id=%s", (profile_id,))
+            version = int(q.fetchone()["v"])
+            q.execute("""INSERT INTO price_profile_recipes(profile_id,version,body,sha256,state,created_by)
+                         VALUES (%s,%s,%s::jsonb,%s,'DRAFT',%s) RETURNING *""", (profile_id, version, _json(body), sha256, user_id))
+            return q.fetchone()
+
+    def mark_recipe_tested(self, recipe_id: int, run_id: int) -> None:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("UPDATE price_profile_recipes SET tested_run_id=%s WHERE id=%s", (run_id, recipe_id))
+
+    def activate_recipe(self, profile_id: int, recipe_id: int, user_id) -> dict:
+        with self._connect() as c, c.transaction(), c.cursor() as q:
+            q.execute("SELECT id FROM price_profiles WHERE id=%s FOR UPDATE", (profile_id,))
+            q.execute("UPDATE price_profile_recipes SET state='RETIRED' WHERE profile_id=%s AND state='ACTIVE'", (profile_id,))
+            q.execute("""UPDATE price_profile_recipes SET state='ACTIVE', activated_by=%s, activated_at=now()
+                         WHERE id=%s AND profile_id=%s RETURNING *""", (user_id, recipe_id, profile_id))
+            row = q.fetchone()
+            if not row:
+                raise KeyError(recipe_id)
+            return row
+
+    def deactivate_recipe(self, profile_id: int) -> None:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("UPDATE price_profile_recipes SET state='RETIRED' WHERE profile_id=%s AND state='ACTIVE'", (profile_id,))
+
+    def links(self, profile_id: int) -> dict[str, dict]:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("SELECT * FROM price_match_links WHERE profile_id=%s AND active", (profile_id,))
+            return {row["code"]: row for row in q.fetchall()}
+
+    def save_link(self, profile_id: int, code: str, target_kind: str, target_id: int, user_id) -> None:
+        with self._connect() as c, c.transaction(), c.cursor() as q:
+            q.execute("UPDATE price_match_links SET active=false WHERE profile_id=%s AND code=%s AND active", (profile_id, code))
+            q.execute("""INSERT INTO price_match_links(profile_id,code,target_kind,target_id,confirmed_by) VALUES (%s,%s,%s,%s,%s)""",
+                      (profile_id, code, target_kind, target_id, user_id))
+
+    def deactivate_link(self, profile_id: int, code: str) -> None:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("UPDATE price_match_links SET active=false WHERE profile_id=%s AND code=%s AND active", (profile_id, code))
+
+    def add_generic_rows(self, run_id: int, rows: list[dict]) -> None:
+        with self._connect() as c, c.transaction(), c.cursor() as q:
+            q.executemany("""INSERT INTO price_run_generic_rows(run_id,sheet,source_row,row_key,status,target_kind,target_id,parent_id,
+                                 "values",source_values,reasons,warnings)
+                             VALUES (%(run_id)s,%(sheet)s,%(source_row)s,%(row_key)s,%(status)s,%(target_kind)s,%(target_id)s,%(parent_id)s,
+                                 %(values)s::jsonb,%(source_values)s::jsonb,%(reasons)s::jsonb,%(warnings)s::jsonb)""",
+                          [{**r, "run_id": run_id, "values": _json(r["values"]), "source_values": _json(r["source_values"]),
+                            "reasons": _json(r["reasons"]), "warnings": _json(r["warnings"])} for r in rows])
+
+    def generic_rows(self, run_id: int, status: str | None = None, limit: int = 5000) -> list[dict]:
+        with self._connect() as c, c.cursor() as q:
+            if status is None:
+                q.execute("SELECT * FROM price_run_generic_rows WHERE run_id=%s ORDER BY id LIMIT %s", (run_id, limit))
+            else:
+                q.execute("SELECT * FROM price_run_generic_rows WHERE run_id=%s AND status=%s ORDER BY id LIMIT %s", (run_id, status, limit))
+            return list(q.fetchall())
+
+    def add_snapshot(self, taken_at, property_ids, counts, items_body: bytes, meta_body: bytes, storage) -> int:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("""INSERT INTO price_catalog_snapshots(taken_at,property_ids,counts,items_sha256,items_size,meta_sha256,meta_size)
+                         VALUES (%s,%s,%s::jsonb,%s,%s,%s,%s) RETURNING id""",
+                      (taken_at, list(property_ids), _json(counts), hashlib.sha256(items_body).hexdigest(), len(items_body),
+                       hashlib.sha256(meta_body).hexdigest(), len(meta_body)))
+            sid = int(q.fetchone()["id"])
+            try:
+                storage.write_snapshot(sid, "items", items_body)
+                storage.write_snapshot(sid, "meta", meta_body)
+            except OSError:
+                q.execute("DELETE FROM price_catalog_snapshots WHERE id=%s", (sid,))
+                raise
+            return sid
+
+    def latest_snapshot(self) -> dict | None:
+        with self._connect() as c, c.cursor() as q:
+            q.execute("SELECT * FROM price_catalog_snapshots ORDER BY id DESC LIMIT 1")
+            return q.fetchone()
+
+    def audit(self, user_id, action, entity_id, after, entity_type: str = "price_run") -> None:
         with self._connect() as c, c.cursor() as q:
             q.execute("""INSERT INTO audit_events(user_id,action,entity_type,entity_id,before_state,after_state)
-                         VALUES (%s,%s,'price_run',%s,NULL,%s::jsonb)""", (user_id, action, str(entity_id), _json(after)))
+                         VALUES (%s,%s,%s,%s,NULL,%s::jsonb)""", (user_id, action, entity_type, str(entity_id), _json(after)))
