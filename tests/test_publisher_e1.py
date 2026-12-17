@@ -69,8 +69,8 @@ def test_a_source_without_a_type_keeps_the_old_behaviour():
     assert price([src("500"), src("700", supplier="s2")], PriceRule(price_type="RRP")).value == D("500")
 
 
-def test_migration_030_adds_the_settings_with_checks():
-    sql = open("migrations/030_publisher_price_settings.sql", encoding="utf-8").read()
+def test_migration_031_adds_the_settings_with_checks():
+    sql = open("migrations/031_publisher_price_settings.sql", encoding="utf-8").read()
     assert "vat_rate" in sql and "dealer_markup" in sql and "CHECK (vat_rate >= 0 AND vat_rate < 1)" in sql
     assert "ALTER TABLE publisher.price_rules" in sql and "DROP" not in sql.upper()
 

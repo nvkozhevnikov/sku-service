@@ -24,7 +24,7 @@ PERMISSIONS = {
     "content.site.export": "Контент-студия: HTML для сайта",
     "prices.read": "Прайсы поставщиков: просмотр и скачивание файлов",
     "prices.process": "Прайсы поставщиков: получение, загрузка и обработка",
-    "prices.manage": "Прайсы поставщиков: настройки профиля и расписания",
+    "prices.manage": "Прайсы поставщиков: бренды, профили, правила обработки, связи и настройки",
     "publisher.read": "Публикации: просмотр",
     "publisher.draft": "Публикации: черновики планов",
     "publisher.approve": "Публикации: утверждение планов",
@@ -41,6 +41,10 @@ SECTION_EXPORT_PERMISSIONS = {
 # Explicit-only sections: never granted implicitly to users without a permission list.
 EXPLICIT_ONLY_PREFIXES = ('content.', 'prices.', 'publisher.', 'channels.')
 LEGACY_READ = frozenset(k for k in PERMISSIONS if k.endswith(".read") and not k.startswith(EXPLICIT_ONLY_PREFIXES))
+
+
+PRICE_PROCESS_ROUTE = re.compile(
+    r"/prices/(?:[a-z][a-z0-9_-]{1,63}/(?:fetch|upload|test)|[a-z][a-z0-9_-]{1,63}/runs/[0-9]+/reprocess|brands/[0-9]+/(?:upload|fetch))")
 
 
 def allowed(user, permission):
@@ -66,7 +70,10 @@ def request_permission(path, method):
     if path == "/prices" or path.startswith("/prices/"):
         if not write:
             return "prices.read"
-        return "prices.manage" if path.endswith("/settings") else "prices.process"
+        # Only getting, uploading and re-processing a file are operator actions.  Everything else that changes
+        # something (brands, profiles, source, columns, matching, rules, links, snapshot refresh, settings) needs
+        # prices.manage; a new route is manage-only until it is listed here (fail closed).
+        return "prices.process" if PRICE_PROCESS_ROUTE.fullmatch(path) else "prices.manage"
     if path == "/publisher" or path.startswith("/publisher/"):
         if path.startswith("/publisher/clients"):
             return "publisher.mcp.manage"

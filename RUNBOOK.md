@@ -176,11 +176,11 @@ GRANT UPDATE ON competitor.competitor_runs, competitor.competitor_pages,
 
 No DELETE and no DDL are needed.
 
-### 6.3a Publisher and supply channels (migrations 028, 029, 030; off by default)
+### 6.3a Publisher and supply channels (migrations 028, 029, 031; off by default)
 
 Both are off until the owner switches them on. Steps, switches, grants and rollback: [docs/PUBLISHER.md](docs/PUBLISHER.md).
 
-1. Migrations 028, 029 and 030 run as the database owner like any other (§6.3 step 6). They grant only to roles that exist.
+1. Migrations 028, 029 and 031 run as the database owner like any other (§6.3 step 6). They grant only to roles that exist.
 2. Create the roles once: `config/runtime_grants_publisher.json`, key `create_roles_sql`. `rc_runtime` becomes a member of
    `publisher_app` and `channels_worker`. Then repeat the `GRANT` blocks of the two migrations (or apply `statements` of the file).
    Check: `SELECT has_table_privilege('publisher_app','publisher.apply_log','SELECT');` must return `false`.

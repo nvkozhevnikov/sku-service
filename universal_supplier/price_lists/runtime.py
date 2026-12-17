@@ -19,7 +19,9 @@ import threading
 from datetime import datetime, time, timezone
 from pathlib import Path
 
-from .fetch import cbr_transport, fetch_google_xlsx
+from .catalog import CatalogReader
+from .fetch import cbr_transport, fetch_google_xlsx, fetch_url_file, fetch_yandex_file, yandex_list_files
+from .generic import load_profile
 from .fx import MOSCOW
 from .profile import PriceProfile
 from .service import PriceListService
@@ -56,13 +58,21 @@ def site_reader_factory(profile: PriceProfile):
     return BitrixSiteReader(url, requests_transport(), profile)
 
 
+def catalog_reader_factory():
+    url = webhook_url()
+    if not url:
+        return None
+    return CatalogReader(url, requests_transport())
+
+
 def build_service(config, connection_factory=None) -> PriceListService:
     root = os.environ.get("PRICE_LISTS_STORAGE_DIR")
     if not root:
         raise RuntimeError("PRICE_LISTS_STORAGE_DIR is required when PRICE_LISTS_ENABLED=YES")
     service = PriceListService(PostgresPriceListStore(config, connection_factory=connection_factory), FileStorage(root),
                                google_fetch=fetch_google_xlsx, cbr_transport=cbr_transport,
-                               site_reader_factory=site_reader_factory)
+                               site_reader_factory=site_reader_factory, catalog_reader_factory=catalog_reader_factory,
+                               yandex_list=yandex_list_files, yandex_fetch=fetch_yandex_file, url_fetch=fetch_url_file)
     return service
 
 
@@ -81,8 +91,8 @@ class PriceListScheduler:
     def tick(self) -> list[int]:
         started = []
         for row in self.service.store.profiles():
-            profile = PriceProfile.from_dict(row["config"])
-            if row["source_kind"] != "google_sheets" or not self.due(profile, row["id"]):
+            profile = load_profile(row["config"])
+            if row["source_kind"] not in ("google_sheets", "yandex_disk", "url") or not self.due(profile, row["id"]):
                 continue
             try:
                 run = self.service.fetch_and_process(row["code"], None, trigger="schedule")

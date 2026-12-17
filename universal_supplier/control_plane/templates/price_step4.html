@@ -1,0 +1,59 @@
+{% extends 'base.html' %}
+{% block content %}
+{% include '_price_steps.html' %}
+{% set m = p.match %}
+<p><a href="/prices">← Прайсы поставщиков</a></p>
+<div class="pagehead"><div><span class="eyebrow">{{p.brand_name}} · ШАГ 4</span><h2>По чему искать в Битриксе: {{p.title}}</h2>
+<p>SKU читает каталог сайта только на чтение и ничего в нём не меняет. Совпадение — точное, по тексту. Похожее название — только подсказка, не основание для обновления.</p></div></div>
+{% if notice=='snapshot' %}<p class="notice">Снимок каталога прочитан.</p>{% endif %}
+<section class="panel"><h3>Снимок каталога сайта</h3>
+{% if snapshot %}<p>Снимок №{{snapshot.snapshot_id}} от {{snapshot.taken_at|msk}} · возраст <strong>{{snapshot_age}} мин</strong> · карточек: {{snapshot.items_count}} (товары {{snapshot.counts.products}}, ТП {{snapshot.counts.offers}}).
+{% if not snapshot_covers %}<br><span class="wz-error">В снимке нет некоторых выбранных свойств профиля: следующий запуск прочитает сайт заново (≈3 минуты). Можно сделать это сейчас кнопкой ниже.</span>{% endif %}
+Проверка на примерах берёт снимок не старше 60 минут, запуск для файла — не старше 15 минут, иначе читает сайт заново (около 3 минут).</p>
+{% else %}<p class="notice warning">Снимка каталога пока нет, поэтому список полей Битрикса недоступен. Можно сохранить черновик с номерами свойств вручную, но результат нельзя считать проверенным. Нажмите «Прочитать каталог сайта» (около 3 минут).</p>{% endif %}
+<form method="post" action="/prices/catalog/refresh"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="code" value="{{code}}"><button class="secondary"{% if not can_manage %} disabled{% endif %}>Прочитать каталог сайта заново</button></form></section>
+
+<form method="post" action="/prices/{{code}}/step/4" class="panel"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<div class="wz-grid">
+<div class="wz-field"><label for="scope">Где искать</label><select id="scope" name="scope">{% for k,l in [('product','Товары (ИБ 48)'),('offer','Торговые предложения (ИБ 80)'),('both','Товары и торговые предложения')] %}<option value="{{k}}"{% if m.scope==k %} selected{% endif %}>{{l}}</option>{% endfor %}</select><small>Торговое предложение не подменяется родительским товаром: товар с ТП без нужного ТП идёт «На проверку».</small></div>
+<div class="wz-field"><label for="brand_value">Ограничение: бренд на сайте</label>
+{% if brands %}<select id="brand_value" name="brand_value"><option value="">— без ограничения —</option>{% for b in brands %}<option value="{{b.id}}"{% if m.brand and m.brand.value==b.id|string %} selected{% endif %}>{{b.name}} ({{b.id}})</option>{% endfor %}</select>
+{% else %}<input id="brand_value" name="brand_value" value="{{m.brand.value if m.brand else ''}}" inputmode="numeric" placeholder="ID значения бренда, например 16857"><input type="hidden" name="brand_label" value="{{m.brand.label if m.brand else ''}}">{% endif %}
+<small>Свойство BRAND (номер 
+<input name="brand_property_id" value="{{m.brand.property_id if m.brand else 1140}}" inputmode="numeric" style="width:90px;display:inline-block;min-height:30px">) — ссылка на ИБ 45. Новый бренд в Битриксе SKU не создаёт.</small></div>
+</div>
+<h3>Поле в прайсе → поле в Битриксе</h3>
+<div class="tablewrap"><table class="wz-table"><thead><tr><th>Поле в прайсе</th><th>Поле в Битриксе</th></tr></thead><tbody>
+{% for i in range(1, max_conditions + 1) %}{% set c = m.conditions[i-1] if m.conditions|length >= i else None %}
+<tr><td><select name="cond_field_{{i}}" aria-label="Поле в прайсе {{i}}"><option value="">—</option>{% for key, f in fields.items() if key != 'price' %}<option value="{{key}}"{% if c and c.field==key %} selected{% endif %}>{{f.headers[0]}} ({{key}})</option>{% endfor %}</select>{% if i>1 %}<small>И</small>{% endif %}</td>
+<td>{% if product_props or offer_props %}<select name="cond_prop_{{i}}" aria-label="Поле Битрикса {{i}}"><option value="">—</option>
+<optgroup label="Товары, ИБ 48">{% for pr in product_props %}<option value="48:{{pr.id}}"{% if c and c.property_id==pr.id and c.iblock==48 %} selected{% endif %}>{{pr.name}} [{{pr.code}}], {{pr.id}}, {{pr.type}}</option>{% endfor %}</optgroup>
+<optgroup label="Торговые предложения, ИБ 80">{% for pr in offer_props %}<option value="80:{{pr.id}}"{% if c and c.property_id==pr.id and c.iblock==80 %} selected{% endif %}>{{pr.name}} [{{pr.code}}], {{pr.id}}, {{pr.type}}</option>{% endfor %}</optgroup></select>
+{% else %}<input name="cond_manual_{{i}}" value="{{c.property_id if c else ''}}" inputmode="numeric" placeholder="номер свойства, например 1090" aria-label="Номер свойства {{i}}"><select name="cond_iblock_{{i}}"><option value="48"{% if not c or c.iblock==48 %} selected{% endif %}>ИБ 48</option><option value="80"{% if c and c.iblock==80 %} selected{% endif %}>ИБ 80</option></select>{% endif %}
+{% if c %}<small>Сейчас: {{c.label or c.property_code or c.property_id}}{% if c.property_code %} [{{c.property_code}}]{% endif %}</small>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+<p class="wz-hint">Ключи сравниваются как текст: пробелы по краям и NBSP убираем, латиницу приводим к верхнему регистру. Ведущие нули, дефисы, суффиксы и буквы разных алфавитов не трогаем.</p>
+<div class="wz-grid">
+<div class="wz-field"><label for="control_field">Контроль: поле прайса</label><select id="control_field" name="control_field"><option value="">— без контроля —</option>{% for key, f in fields.items() if key != 'price' %}<option value="{{key}}"{% if m.control and m.control.field==key %} selected{% endif %}>{{f.headers[0]}}</option>{% endfor %}</select></div>
+<div class="wz-field"><label for="control_prop">Контроль: поле Битрикса</label>
+{% if product_props %}<select id="control_prop" name="control_prop"><option value="">—</option>{% for pr in product_props %}<option value="48:{{pr.id}}"{% if m.control and m.control.property_id==pr.id %} selected{% endif %}>{{pr.name}} [{{pr.code}}], {{pr.id}}</option>{% endfor %}</select>
+{% else %}<input id="control_prop" name="control_prop" value="{{('48:' ~ m.control.property_id) if m.control else ''}}" placeholder="48:1342"><small>Формат ИБ:номер.</small>{% endif %}
+<small>Если на сайте поле заполнено и отличается от прайса, строка идёт «На проверку».</small></div></div>
+<h3>Какие поля выгрузить</h3>
+<div class="wz-grid">
+<div class="wz-field"><label for="price_group">Тип цены (номер группы цен, BASE = 1)</label><input id="price_group" name="price_group" value="{{p.price.catalog_group_id}}" inputmode="numeric"><small>Цена другого типа или валюта цены на сайте не RUB блокирует запуск.</small></div>
+<div class="wz-field"><label for="currency">Валюта прайса</label><select id="currency" name="currency">{% for cur in ['RUB','CNY','USD','EUR'] %}<option{% if p.price.currency==cur %} selected{% endif %}>{{cur}}</option>{% endfor %}</select><small>Не RUB — пересчёт по курсу ЦБ на дату запуска. Цена на сайте хранится в RUB.</small></div>
+<div class="wz-field"><label for="min_change_ratio">Порог изменения цены (доля)</label><input id="min_change_ratio" name="min_change_ratio" value="{{p.min_change_ratio}}"></div></div>
+<p><label><input type="checkbox" checked disabled style="width:auto;min-height:auto"> Цена</label>
+<label><input type="checkbox" name="export_currency"{% if 'currency' in p.export.fields %} checked{% endif %} style="width:auto;min-height:auto"> Валюта</label>
+<label><input type="checkbox" name="export_id"{% if 'id' in p.export.fields %} checked{% endif %} style="width:auto;min-height:auto"> ID назначения</label>
+<span class="wz-disabled">Свободный остаток: не выгружается (подтверждённых остатков нет). Поля карточки не меняются. Пустое значение в файл импорта не попадает.</span></p>
+<div class="wz-actions"><a class="button secondary left" href="/prices/{{code}}/step/3">Назад</a><button class="secondary"{% if not can_manage %} disabled{% endif %}>Сохранить</button></div></form>
+
+<section class="panel"><h3>Проверить на примерах</h3>
+{% if not m.conditions %}<p class="wz-hint">Сначала выберите хотя бы одно условие и сохраните.</p>{% endif %}
+{% if o.source_run %}<form method="post" action="/prices/{{code}}/test"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button{% if not (can_process and m.conditions) %} disabled{% endif %}>Проверить на файле «{{o.source_run.source_name}}»</button></form>
+<p class="wz-hint">Пробный запуск идёт по сохранённому файлу и снимку не старше 60 минут. Он ничего не пишет на сайт и не заменяет последний готовый результат.</p>
+{% else %}<p>Сначала загрузите файл на шаге 2.</p>{% endif %}
+<div class="wz-actions"><a class="button secondary" href="/prices/{{code}}/step/3">Назад</a><a class="button" href="/prices/{{code}}/step/5">Далее</a></div></section>
+{% endblock %}

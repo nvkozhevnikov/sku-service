@@ -1,0 +1,33 @@
+{% extends 'base.html' %}
+{% block content %}
+{% include '_price_steps.html' %}
+<p><a href="/prices">← Прайсы поставщиков</a></p>
+<div class="pagehead"><div><span class="eyebrow">НОВЫЙ ПРАЙС · ШАГ 1</span><h2>{{'Бренд и профиль' if not profile else profile.title}}</h2>
+<p>Бренд и поставщик в SKU — разные вещи: поставщик — сайт для парсинга, бренд нужен только прайсу. Новый бренд не создаётся на сайте.</p></div></div>
+{% if notice=='brand_created' %}<p class="notice">Бренд сохранён в SKU.</p>{% endif %}
+{% if notice=='brand_exists' %}<p class="notice warning">Такой бренд уже есть (название совпало после нормализации). Выбран существующий.</p>{% endif %}
+{% if not can_manage %}<p class="notice warning">Создавать бренды и профили может только пользователь с правом prices.manage.</p>{% endif %}
+{% if not profile %}
+<div class="wz-or">
+<section class="panel"><h3>1. Выберите бренд</h3>
+<form method="post" action="/prices/new"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<div class="wz-field"><label for="brand_id">Бренд</label>
+<select id="brand_id" name="brand_id" required><option value="">— выберите —</option>{% for b in brands %}<option value="{{b.id}}"{% if selected==b.id %} selected{% endif %}>{{b.display_name}}</option>{% endfor %}</select>
+{% if not brands %}<small>Брендов пока нет: добавьте первый справа.</small>{% endif %}</div>
+<div class="wz-field"><label for="title">Название профиля</label><input id="title" name="title" value="{{suggestion}}" maxlength="120" placeholder="Например: JET · Металл"><small>Если оставить пустым, возьмём название бренда. Код профиля создаём латиницей сами.</small></div>
+<div class="wz-actions"><span class="left"><a href="/prices">Отмена</a></span><button{% if not can_manage %} disabled{% endif %}>Создать черновик и перейти к шагу 2</button></div></form>
+<script nonce="{{csp_nonce}}">(function(){var b=document.getElementById('brand_id'),t=document.getElementById('title');if(!b||!t)return;b.addEventListener('change',function(){var o=b.options[b.selectedIndex];if(o&&o.value&&(!t.value||/ · $/.test(t.value)||t.dataset.auto)){t.value=o.text+' · ';t.dataset.auto='1'}});t.addEventListener('input',function(){delete t.dataset.auto})})();</script></section>
+<section class="panel"><h3>Нет бренда? Добавьте</h3>
+<form method="post" action="/prices/brands"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<div class="wz-field"><label for="name">Название бренда</label><input id="name" name="name" maxlength="100" required><small>Если такой бренд уже есть, SKU предложит его (сравнение после нормализации, «JET» = «jet» = «JЕТ»).</small></div>
+<button class="secondary"{% if not can_manage %} disabled{% endif %}>Добавить бренд</button></form>
+<h3 style="margin-top:22px">Готовые профили</h3><p class="wz-hint">JET · Дерево и JET · Металл создаются как черновики. Правила для «Металла» сохраняются черновиком: проверьте их на файле и примените на шаге 3.</p>
+<form method="post" action="/prices/templates/jet"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="secondary"{% if not can_manage %} disabled{% endif %}>Создать JET · Дерево и JET · Металл</button></form></section>
+</div>
+{% else %}
+<section class="panel"><form method="post" action="/prices/{{code}}/step/1"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<p>Бренд: <strong>{{profile.brand_name}}</strong> (бренд профиля после создания не меняется; нужен другой — дублируйте профиль).</p>
+<div class="wz-field"><label for="title">Название профиля</label><input id="title" name="title" value="{{profile.title}}" maxlength="120" required><small>Код профиля: <code>{{code}}</code>.</small></div>
+<div class="wz-actions"><span class="left"><a href="/prices">К списку</a></span>{% if can_manage %}<button>Сохранить и перейти к шагу 2</button>{% endif %}<a class="button secondary" href="/prices/{{code}}/step/2">Далее</a></div></form></section>
+{% endif %}
+{% endblock %}

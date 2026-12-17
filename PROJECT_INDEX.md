@@ -36,7 +36,7 @@ ARCHITECTURE_DECISIONS.md.
 - [docs/PUBLISHER.md](docs/PUBLISHER.md): module, switches (all off), grants, deploy steps. Spec: [docs/TZ_PUBLISHER_MCP.md](docs/TZ_PUBLISHER_MCP.md).
   Decisions: ADR-028, ADR-029, addendum to ADR-025. Not deployed; nothing writes to a site.
 - `publisher/` (domain rules, `SiteTarget`, MCP manifest, panel pages), `supply_channels/` (connectors, readers, profiles, load into `offers`),
-  migrations 028, 029 and 030, `config/runtime_grants_publisher.json`; E1: `publisher/mcp_server.py` (MCP, read only), `publisher/mcp_tools.py`, `publisher/sources/`, `publisher/clients.py`.
+  migrations 028, 029 and 031, `config/runtime_grants_publisher.json`; E1: `publisher/mcp_server.py` (MCP, read only), `publisher/mcp_tools.py`, `publisher/sources/`, `publisher/clients.py`.
 
 ## Code
 

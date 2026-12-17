@@ -19,10 +19,21 @@ from ..web import form_values, require_trusted_origin
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024 + 64 * 1024
 
 
+async def multipart_files(request: Request, limit: int = 4) -> tuple[dict[str, str], list[tuple[str, bytes]]]:
+    """Like ``multipart_values`` but returns every uploaded ``file`` part (up to ``limit``)."""
+    values, uploads = await _multipart(request, limit)
+    return values, uploads
+
+
 async def multipart_values(request: Request) -> tuple[dict[str, str], tuple[str, bytes] | None]:
+    values, uploads = await _multipart(request, 1)
+    return values, (uploads[0] if uploads else None)
+
+
+async def _multipart(request: Request, limit: int) -> tuple[dict[str, str], list[tuple[str, bytes]]]:
     content_type = request.headers.get("content-type", "")
     if not content_type.startswith("multipart/form-data"):
-        return {}, None  # no CSRF token can be read: the caller's CSRF check refuses the request
+        return {}, []  # no CSRF token can be read: the caller's CSRF check refuses the request
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, "Файл больше 20 МБ")
@@ -36,18 +47,18 @@ async def multipart_values(request: Request) -> tuple[dict[str, str], tuple[str,
     if not message.is_multipart():
         raise HTTPException(400, "Форма повреждена")
     values: dict[str, str] = {}
-    upload = None
+    uploads: list[tuple[str, bytes]] = []
     for part in message.iter_parts():
         name = part.get_param("name", header="content-disposition")
         if not name:
             continue
         payload = part.get_payload(decode=True) or b""
         if part.get_filename() is not None:
-            if name == "file" and upload is None:
-                upload = (part.get_filename() or "upload.xlsx", payload)
+            if name == "file" and len(uploads) < limit and payload:
+                uploads.append((part.get_filename() or "upload.xlsx", payload))
         else:
             values[name] = payload.decode("utf-8", "replace")
-    return values, upload
+    return values, uploads
 
 
 def _download(filename: str, body: bytes) -> Response:
@@ -80,8 +91,16 @@ def register(app, ctx) -> None:
         svc = service()
         svc.ensure_default_profiles()
         cards = [svc.overview(row["code"]) for row in svc.store.profiles()]
+        from ..access_policy import allowed
+        user = guard(request)
+        cards.sort(key=lambda c: ((c["row"].get("brand_name") or c["row"].get("supplier_code") or "").lower(), c["row"]["code"]))
         return templates.TemplateResponse(request, "prices.html", context(
-            request, title="Прайсы поставщиков", active="prices", cards=cards))
+            request, title="Прайсы поставщиков", active="prices", cards=cards, can_manage=allowed(user, "prices.manage"),
+            can_process=allowed(user, "prices.process"), notice=request.query_params.get("notice", ""),
+            brands=svc.store.brands() if hasattr(svc.store, "brands") else []))
+
+    from . import prices_wizard
+    prices_wizard.register(app, ctx)
 
     @app.get("/prices/{code}", response_class=HTMLResponse)
     def price_profile(request: Request, code: str):
@@ -94,6 +113,11 @@ def register(app, ctx) -> None:
             raise HTTPException(404, str(error))
         from ..access_policy import allowed
         from universal_supplier.price_lists.service import STATUS_LABELS, TRIGGER_LABELS
+        if getattr(overview["profile"], "kind", "") == "generic":
+            return templates.TemplateResponse(request, "price_generic.html", context(
+                request, title=overview["profile"].title, active="prices", o=overview, p=overview["profile"], status_labels=STATUS_LABELS,
+                trigger_labels=TRIGGER_LABELS, can_process=allowed(user, "prices.process"), can_manage=allowed(user, "prices.manage"),
+                notice=request.query_params.get("notice", ""), step=0, steps=(), code=code))
         return templates.TemplateResponse(request, "price_profile.html", context(
             request, title=overview["profile"].title, active="prices", o=overview, status_labels=STATUS_LABELS,
             trigger_labels=TRIGGER_LABELS, can_process=allowed(user, "prices.process"),
@@ -109,6 +133,11 @@ def register(app, ctx) -> None:
             raise HTTPException(404, "Запуск не найден")
         from ..access_policy import allowed
         from universal_supplier.price_lists.service import STATUS_LABELS, TRIGGER_LABELS
+        if getattr(overview["profile"], "kind", "") == "generic":
+            return templates.TemplateResponse(request, "price_generic_run.html", context(
+                request, title=f"Запуск {run_id}", active="prices", o=overview, p=overview["profile"], wizard=False, step=0, steps=(), code=code,
+                can_process=allowed(user, "prices.process"), can_manage=allowed(user, "prices.manage"), notice="",
+                **prices_wizard.run_view_for(svc, overview, run, request.query_params.get("status", ""))))
         from universal_supplier.price_lists.merge import STATUS_LABELS as ROW_LABELS
         from universal_supplier.price_lists.output import REASON_LABELS, WARNING_LABELS
         selected = request.query_params.get("status", "UPDATE")
@@ -155,7 +184,7 @@ def register(app, ctx) -> None:
         values, upload = await multipart_values(request)
         check_csrf(request, values)
         if not upload or not upload[1]:
-            return page_error(request, "Выберите файл XLSX")
+            return page_error(request, "Выберите файл")
         PriceListError, ProfileBusy = errors()
         try:
             run = await run_in_threadpool(service().upload_and_process, code, upload[0], upload[1], user.id)
@@ -163,6 +192,8 @@ def register(app, ctx) -> None:
             return RedirectResponse(f"/prices/{quote(code)}?notice=busy", 303)
         except PriceListError as error:
             return page_error(request, str(error))
+        if values.get("wizard") == "1":
+            return RedirectResponse(f"/prices/{quote(code)}/step/2?run={run['id']}", 303)
         return _after(code, run)
 
     @app.post("/prices/{code}/runs/{run_id}/reprocess")

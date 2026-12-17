@@ -4,7 +4,7 @@
   "migrations": [
     "028_publisher.sql",
     "029_supply_channels.sql",
-    "030_publisher_price_settings.sql"
+    "031_publisher_price_settings.sql"
   ],
   "notes": [
     "The migrations grant only when the role exists. The database owner creates the roles first (RUNBOOK.md 6.3).",

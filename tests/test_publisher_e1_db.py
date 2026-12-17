@@ -1,4 +1,4 @@
-"""Stage E1 on a real scratch PostgreSQL: migration 030, the read-only SKU reader, MCP clients, every tool against real rows."""
+"""Stage E1 on a real scratch PostgreSQL: migration 031, the read-only SKU reader, MCP clients, every tool against real rows."""
 from __future__ import annotations
 
 import os
@@ -91,9 +91,9 @@ def reader():
     return PostgresSkuReader(scratch_config())
 
 
-# ------------------------------------------------------------------ migration 030
+# ------------------------------------------------------------------ migration 031
 
-def test_migration_030_columns_defaults_and_checks(conn):
+def test_migration_031_columns_defaults_and_checks(conn):
     target = conn.execute("SELECT id FROM publisher.targets WHERE code='sterbrust_bitrix'").fetchone()["id"]
     scope = f"t{uuid.uuid4().hex[:6]}"
     row = conn.execute("INSERT INTO publisher.price_rules(target_id, scope, price_type) VALUES (%s,%s,'RRP') RETURNING vat_rate, dealer_markup, markup",

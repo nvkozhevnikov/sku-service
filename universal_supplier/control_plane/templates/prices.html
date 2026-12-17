@@ -1,18 +1,38 @@
 {% extends 'base.html' %}
 {% block content %}
+{% set src = {'google_sheets':'Google-таблица','yandex_disk':'Яндекс Диск','url':'Ссылка','manual':'Файл'} %}
+{% set st = {'READY':'Готов','BLOCKED':'Заблокирован','FETCH_FAILED':'Ошибка получения','FAILED':'Ошибка обработки','RUNNING':'Выполняется'} %}
+<link rel="stylesheet" href="{{url_for('static',path='price_wizard.css')}}?v=20261217">
 <div class="pagehead"><div><span class="eyebrow">ОБРАБОТКА ПРАЙСОВ</span><h2>Прайсы поставщиков</h2>
-<p>SKU получает прайс, считает рубли по курсу ЦБ, соединяет с сайтом по артикулу и готовит файлы. На сайт SKU ничего не пишет: импорт делает оператор.</p></div></div>
-<div class="cards">
-{% for c in cards %}
-<article class="panel">
-  <h3><a href="/prices/{{c.row.code}}">{{c.profile.title}}</a></h3>
-  <p>Поставщик: {{c.row.supplier_code}} · источник: {{'Google-таблица' if c.row.source_kind=='google_sheets' else 'ручная загрузка'}}</p>
-  {% if c.latest %}<p>Последний запуск №{{c.latest.id}}: <strong>{{c.latest.status}}</strong> · {{c.latest.started_at|msk}}</p>{% else %}<p>Запусков ещё не было.</p>{% endif %}
-  {% if c.last_ready %}<p>Последний готовый файл: запуск №{{c.last_ready.id}}, {{'%.0f'|format(c.age_hours)}} ч назад{% if c.stale %} — <strong>устарел</strong>{% endif %}</p>{% endif %}
-  <p><a class="button" href="/prices/{{c.row.code}}">Открыть</a>{% if c.sheet_url %} <a class="button secondary" href="{{c.sheet_url}}" target="_blank" rel="noopener noreferrer">Открыть таблицу в Google</a>{% endif %}</p>
-</article>
-{% else %}
-<p class="notice warning">Профилей нет: поставщик «kami» не найден в SKU.</p>
-{% endfor %}
-</div>
+<p>SKU получает прайс, соединяет его с сайтом по выбранному полю и готовит файлы. На сайт SKU ничего не пишет: импорт делает оператор.</p></div>
+{% if can_manage %}<a class="button" href="/prices/new">Добавить прайс</a>{% endif %}</div>
+{% if notice=='fetched' %}<p class="notice">Получение запущено для всех облачных прайсов бренда. Результат — в колонке «Статус».</p>{% endif %}
+{% if notice=='fetch_problem' %}<p class="notice error">Не все прайсы получены: смотрите статус каждого профиля. Файл можно загрузить вручную.</p>{% endif %}
+{% if notice=='uploaded' %}<p class="notice">Файлы загружены и обработаны. Результат — в колонке «Статус».</p>{% endif %}
+<div class="tablewrap"><table class="wz-table"><thead><tr><th>Бренд</th><th>Профиль</th><th>Источник</th><th>Статус</th><th>Дата прайса</th><th>Последний успешный запуск</th><th>Действия</th></tr></thead><tbody>
+{% for c in cards %}{% set generic = c.profile.kind is defined and c.profile.kind=='generic' %}
+<tr>
+<td>{{c.row.brand_name or (c.row.supplier_code or '')|upper}}</td>
+<td><a href="/prices/{{c.row.code}}">{{c.profile.title}}</a>{% if generic and c.profile.draft %} <span class="wz-badge warn">черновик</span>{% endif %}</td>
+<td>{{src.get(c.row.source_kind, c.row.source_kind)}}</td>
+<td>{% if c.latest %}{{st.get(c.latest.status, c.latest.status)}}{% if c.latest.status!='READY' and c.last_ready %} · прошлый готовый сохранён{% endif %}{% else %}нет запусков{% endif %}</td>
+<td>{% if generic and c.last_ready and c.last_ready.summary.price_date %}{{c.last_ready.summary.price_date}}{% else %}—{% endif %}</td>
+<td>{% if c.last_ready %}№{{c.last_ready.id}} · {{c.last_ready.finished_at|msk}}{% if c.stale %} — <strong>устарел</strong>{% endif %}{% else %}—{% endif %}</td>
+<td class="actions" style="display:flex;flex-wrap:wrap;gap:6px">
+ <a class="button secondary" href="/prices/{{c.row.code}}">Открыть</a>
+ {% if generic and can_manage %}<a class="button secondary" href="/prices/{{c.row.code}}/step/2">Настроить</a>{% endif %}
+ {% if c.last_ready %}<a class="button secondary" href="/prices/{{c.row.code}}/runs/{{c.last_ready.id}}/files/kda">Скачать</a>{% endif %}
+ {% if c.sheet_url %}<a class="button secondary" href="{{c.sheet_url}}" target="_blank" rel="noopener noreferrer">Открыть таблицу в Google</a>{% endif %}
+</td></tr>
+{% else %}<tr><td colspan="7">Профилей нет: поставщик «kami» не найден в SKU, прайсы новых брендов добавляются кнопкой «Добавить прайс».</td></tr>{% endfor %}
+</tbody></table></div>
+{% if can_process and brands %}
+<section class="panel" style="margin-top:18px"><h3>Загрузить один или два файла сразу</h3>
+<p class="wz-hint">Каждый файл попадёт в профиль бренда, чьи слова подходят к названию файла («дерево», «металл»). Если подходит не один профиль, загрузите файл в нужный профиль вручную.</p>
+{% for b in brands %}
+<form method="post" action="/prices/brands/{{b.id}}/upload" enctype="multipart/form-data" class="wz-field"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<label>{{b.display_name}}: файлы (до 4) <input type="file" name="file" multiple accept=".xlsx,.xls,.csv,.xml,.yml" required></label>
+<span><button class="secondary">Загрузить и обработать</button></span></form>
+<form method="post" action="/prices/brands/{{b.id}}/fetch"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="secondary">Получить из облака все прайсы бренда «{{b.display_name}}»</button></form>
+{% endfor %}</section>{% endif %}
 {% endblock %}

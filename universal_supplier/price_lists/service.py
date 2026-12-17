@@ -12,8 +12,11 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Callable
 
+from .catalog import SnapshotProvider
 from .fetch import FetchError, google_sheet_url
 from .fx import CbrRateProvider, FxError, FxRate, MOSCOW, moscow_today
+from .generic import GenericProfile, load_profile
+from .generic_service import GENERIC_TRIGGER_LABELS, GenericMixin, PriceWizardError
 from .merge import MergeResult, merge
 from .output import build_kda, build_summary, kda_content_digest
 from .parse import BatchBlocked, ParseResult, parse_sheets
@@ -26,7 +29,8 @@ LOGGER = logging.getLogger(__name__)
 STATUS_LABELS = {"RUNNING": "Выполняется", "READY": "Готов", "BLOCKED": "Заблокирован",
                  "FETCH_FAILED": "Ошибка получения", "FAILED": "Ошибка обработки"}
 TRIGGER_LABELS = {"fetch": "Получение из Google", "upload": "Загрузка файла", "reprocess": "Повторная обработка",
-                  "reprocess_new_rate": "Повторная обработка с курсом на сегодня", "schedule": "Утренняя подготовка"}
+                  "reprocess_new_rate": "Повторная обработка с курсом на сегодня", "schedule": "Утренняя подготовка",
+                  **GENERIC_TRIGGER_LABELS}
 
 
 class PriceListError(RuntimeError):
@@ -37,16 +41,26 @@ def _uid(user_id):
     return user_id or None  # 0 = local/test user, not an app_users row
 
 
-class PriceListService:
+class PriceListService(GenericMixin):
     def __init__(self, store, storage: FileStorage, *, google_fetch: Callable[[str], bytes],
                  cbr_transport: Callable[[str], bytes], site_reader_factory: Callable[[PriceProfile], object | None],
-                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 catalog_reader_factory: Callable[[], object | None] | None = None,
+                 yandex_list: Callable[[str], list] | None = None, yandex_fetch: Callable[..., bytes] | None = None,
+                 url_fetch: Callable[[str], bytes] | None = None, resolver=None):
+        import socket
         self.store = store
         self.storage = storage
         self.google_fetch = google_fetch
         self.cbr_transport = cbr_transport
         self.site_reader_factory = site_reader_factory
         self.now = now
+        self.catalog_reader_factory = catalog_reader_factory
+        self.yandex_list = yandex_list
+        self.yandex_fetch = yandex_fetch
+        self.url_fetch = url_fetch
+        self.resolver = resolver or socket.getaddrinfo
+        self.snapshots = SnapshotProvider(store, storage, lambda: catalog_reader_factory() if catalog_reader_factory else None, now=lambda: self.now())
 
     # ------------------------------------------------------------ profiles
     def ensure_default_profiles(self) -> None:
@@ -69,6 +83,8 @@ class PriceListService:
     # ------------------------------------------------------------ triggers
     def fetch_and_process(self, code: str, user_id=None, trigger: str = "fetch") -> dict:
         row = self.profile_row(code)
+        if row["source_kind"] in ("yandex_disk", "url"):
+            return self._fetch_generic(row, user_id, trigger)
         if row["source_kind"] != "google_sheets":
             raise PriceListError("У профиля нет облачного источника")
         start = self.store.start_run(row["id"], trigger, _uid(user_id), moscow_today(self.now()), now=self.now())
@@ -104,13 +120,18 @@ class PriceListService:
         return self._process(start, row, body, parent.get("source_name") or source["filename"], user_id, frozen_rate=frozen)
 
     # ------------------------------------------------------------ processing
-    def _write(self, run_id: int, kind: str, filename: str, body: bytes) -> None:
-        storage_name, sha256, size = self.storage.write(run_id, kind, body)
+    def _write(self, run_id: int, kind: str, filename: str, body: bytes, ext: str | None = None) -> None:
+        storage_name, sha256, size = self.storage.write(run_id, kind, body, ext)
         self.store.add_file(run_id, kind, filename, storage_name, sha256, size)
 
-    def _process(self, start, row: dict, body: bytes, source_name: str, user_id, *, frozen_rate: FxRate | None = None) -> dict:
+    def _process(self, start, row: dict, body: bytes, source_name: str, user_id, *, frozen_rate: FxRate | None = None,
+                 context: dict | None = None, recipe_override: dict | None = None, mode: str = "full",
+                 snapshot_age=None) -> dict:
         run_id, profile = start.run_id, start.profile
         try:
+            if isinstance(profile, GenericProfile):
+                return self._process_generic(run_id, start.version_id, profile, row, body, source_name, user_id, context=context,
+                                             recipe_override=recipe_override, mode=mode, snapshot_age=snapshot_age)
             return self._process_inner(run_id, start.version_id, profile, row, body, source_name, user_id, frozen_rate)
         except Exception as error:  # noqa: BLE001 - any failure is a FAILED run, previous READY stays
             LOGGER.exception("price_list_run_failed run_id=%s", run_id)
@@ -208,7 +229,7 @@ class PriceListService:
     # ------------------------------------------------------------ reading
     def file(self, run_id: int, kind: str) -> tuple[str, bytes]:
         files = self.store.run_files(run_id)
-        if kind not in {"summary", "kda", "source"} or kind not in files:
+        if kind not in {"summary", "kda", "source", "report"} or kind not in files:
             raise PriceListError("Файл не найден")
         run = self.store.run(run_id)
         if kind == "kda" and run["status"] != "READY":
@@ -218,6 +239,8 @@ class PriceListService:
 
     def overview(self, code: str) -> dict:
         row = self.profile_row(code)
+        if (row["config"] or {}).get("kind") == "generic":
+            return self.generic_overview(code)
         profile = PriceProfile.from_dict(row["config"])
         runs = self.store.runs(row["id"], 30)
         last_ready = self.store.last_with_status(row["id"], ("READY",))
