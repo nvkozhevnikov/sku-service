@@ -4,12 +4,13 @@
   "migrations": [
     "028_publisher.sql",
     "029_supply_channels.sql",
-    "031_publisher_price_settings.sql"
+    "031_publisher_price_settings.sql",
+    "032_publisher_prices.sql"
   ],
   "notes": [
     "The migrations grant only when the role exists. The database owner creates the roles first (RUNBOOK.md 6.3).",
     "Roles are NOLOGIN groups in E0. The web process connects as rc_runtime, so rc_runtime becomes a member of publisher_app and channels_worker.",
-    "publisher_worker has no member yet: the executor comes with E2. When the channel loop moves out of the web process, a login role replaces the membership.",
+    "E2.1: the executor (python -m publisher.prices.worker) connects as the login role publisher_exec, a member of publisher_worker only. Its password is runtime-secrets/publisher-exec-db.password (0400, uid 10001). rc_runtime is never a member of publisher_worker: the panel cannot write the journal.",
     "apply_log has no UPDATE or DELETE for anyone; a trigger refuses both and TRUNCATE even for the owner.",
     "Secret values are never granted or stored: targets.secret_file is a file name inside runtime-secrets.",
     "E1: the MCP server connects as the login role publisher_mcp, a member of publisher_app. Its password is set by the database owner and stored as runtime-secrets/publisher-mcp-db.password (0400, uid 10001). Never write it here.",
@@ -33,18 +34,29 @@
         "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA supply_channels TO publisher_app",
         "GRANT SELECT ON public.suppliers TO publisher_app",
         "GRANT UPDATE (channel_kind, updated_at) ON public.suppliers TO publisher_app",
-        "GRANT SELECT ON public.catalog_products, public.brands, public.catalog_product_identifiers, public.sterbrust_products, public.source_products, public.offers, public.product_media, public.product_properties, public.product_matches, public.review_cases TO publisher_app"
+        "GRANT SELECT ON public.catalog_products, public.brands, public.catalog_product_identifiers, public.sterbrust_products, public.source_products, public.offers, public.product_media, public.product_properties, public.product_matches, public.review_cases TO publisher_app",
+        "GRANT SELECT ON publisher.price_plan_rows, publisher.price_jobs, publisher.worker_state, publisher.apply_log_v TO publisher_app",
+        "GRANT INSERT, UPDATE ON publisher.price_jobs TO publisher_app",
+        "GRANT USAGE, SELECT ON SEQUENCE publisher.price_jobs_id_seq TO publisher_app"
       ]
     },
     "publisher_worker": {
-      "purpose": "Executor (E2): the only role with INSERT and SELECT on apply_log",
+      "purpose": "Executor (E2.1): builds price plans, writes the site, the only role with INSERT and SELECT on apply_log",
       "statements": [
         "GRANT USAGE ON SCHEMA publisher TO publisher_worker",
         "GRANT SELECT ON ALL TABLES IN SCHEMA publisher TO publisher_worker",
         "GRANT INSERT ON publisher.apply_log TO publisher_worker",
         "GRANT INSERT, UPDATE ON publisher.apply_runs, publisher.published_state, publisher.media_assets, publisher.site_snapshot_state, publisher.dwh_product_signals, publisher.foreign_writers TO publisher_worker",
         "GRANT UPDATE ON publisher.plans, publisher.plan_items TO publisher_worker",
-        "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA publisher TO publisher_worker"
+        "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA publisher TO publisher_worker",
+        "GRANT SELECT ON publisher.price_plan_rows, publisher.price_jobs, publisher.worker_state TO publisher_worker",
+        "GRANT INSERT, UPDATE ON publisher.price_jobs, publisher.worker_state TO publisher_worker",
+        "GRANT INSERT ON publisher.price_plan_rows, publisher.plans, publisher.plan_items TO publisher_worker",
+        "GRANT UPDATE (enabled) ON publisher.standing_rules TO publisher_worker",
+        "GRANT USAGE, SELECT ON SEQUENCE publisher.price_jobs_id_seq, publisher.price_plan_rows_id_seq TO publisher_worker",
+        "GRANT USAGE ON SCHEMA supply_channels TO publisher_worker",
+        "GRANT SELECT ON supply_channels.supplier_channels, supply_channels.source_files TO publisher_worker",
+        "GRANT SELECT ON public.suppliers, public.source_products, public.offers, public.offer_commercial_observations, public.crawl_runs, public.product_matches, public.product_identity_decisions, public.sterbrust_products, public.review_cases, public.review_decisions, public.candidate_rejections, public.price_profiles, public.price_runs, public.price_run_rows, public.price_run_generic_rows, public.price_match_links, public.price_brands TO publisher_worker"
       ]
     },
     "channels_worker": {
@@ -71,6 +83,9 @@
     "GRANT channels_worker TO rc_runtime",
     "CREATE ROLE publisher_mcp LOGIN",
     "GRANT publisher_app TO publisher_mcp",
-    "GRANT CONNECT ON DATABASE <database> TO publisher_mcp"
+    "GRANT CONNECT ON DATABASE <database> TO publisher_mcp",
+    "CREATE ROLE publisher_exec LOGIN",
+    "GRANT publisher_worker TO publisher_exec",
+    "GRANT CONNECT ON DATABASE <database> TO publisher_exec"
   ]
 }

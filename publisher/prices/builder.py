@@ -1,0 +1,207 @@
+"""Dry run: SKU positions + the site as it is now -> an immutable plan (ТЗ E2.1 §4, §5, §7.2).  Never writes to the site."""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal
+from typing import Any, Mapping
+
+from universal_supplier.price_lists.fx import CbrRateProvider, FxError, moscow_today
+
+from ..domain import types as t
+from ..domain.price_rule import Fx
+from ..domain.rules import value_hash
+from ..domain.thresholds import DEFAULT
+from . import codes
+from .claims import Claims
+from .model import Candidate, RuleSettings, change_pct, final_price, fingerprint, price_text
+from .site import PriceReader, base_row, element_problem
+from .sources import Snapshot
+
+
+@dataclass
+class Row:
+    candidate: Candidate
+    code: str = ""
+    detail: str = ""
+    new: Decimal | None = None
+    old: Decimal | None = None
+    pct: Decimal | None = None
+    duplicate: bool = False
+    target_name: str = ""
+    target_url: str = ""
+    item: int | None = None                      # index in ``BuiltPlan.items``
+    evidence: dict = field(default_factory=dict)
+
+    @property
+    def bucket(self) -> str:
+        return codes.bucket(self.code)
+
+
+@dataclass
+class Item:
+    ref: t.TargetRef
+    old: str
+    new: str
+    readiness: str
+    flags: tuple[str, ...]
+    evidence: dict
+    base_fingerprint: str
+
+
+@dataclass
+class BuiltPlan:
+    rows: list[Row]
+    items: list[Item]
+    summary: dict
+    blockers: list[str]
+    content_sha256: str = ""
+
+
+def load_rates(candidates: list[Candidate], rule: RuleSettings, transport, now: datetime) -> tuple[dict[str, Fx], dict, bool]:
+    """CBR rates for the currencies in use, one request.  ``(rates, evidence, failed)``."""
+    wanted = {c.currency for c in candidates if not c.price_code and c.currency in ("USD", "EUR", "CNY")} if rule.allow_fx and rule.is_supplier else set()
+    if not wanted:
+        return {}, {}, False
+    provider = CbrRateProvider(transport, moscow_today(now))
+    rates, evidence, failed = {}, {}, False
+    for currency in sorted(wanted):
+        try:
+            rate = provider.rate(currency)
+        except FxError:
+            failed = True
+            continue
+        rates[currency] = Fx(rate.per_unit, rate.rate_date)
+        evidence[currency] = rate.as_dict()
+    return rates, evidence, failed
+
+
+def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSettings], candidates: list[Candidate], snapshot: Snapshot, *,
+          target_id: int, base_group: int, published: Mapping[t.TargetRef, str], uncertain: set[t.TargetRef], previous_rows: int | None,
+          now: datetime, cbr_transport=None) -> BuiltPlan:
+    today = moscow_today(now)
+    blockers: list[str] = []
+    if not snapshot.ref:
+        blockers.append("NO_SNAPSHOT")
+    if not candidates:
+        blockers.append("NO_ROWS")
+    if rule.missing:
+        blockers.append("NO_PRICE_RULE")
+    if previous_rows and rule.max_rows_drop_share is not None and Decimal(previous_rows - len(candidates)) / previous_rows > rule.max_rows_drop_share:
+        blockers.append("ROWS_DROP")
+    fx, fx_evidence, fx_failed = load_rates(candidates, rule, cbr_transport, now)
+    if fx_failed:
+        blockers.append("FX_UNAVAILABLE")
+
+    rows = [Row(c) for c in candidates]
+    # 1. link and price from SKU
+    for row in rows:
+        c = row.candidate
+        if c.match_code:
+            row.code, row.detail = c.match_code, c.match_status
+
+    # 2. the site: what the linked card really is, its prices, and whether the parent has offers
+    refs = {row.candidate.ref for row in rows if not row.code}
+    parents = reader.parents_with_offers() if refs else set()
+    elements = reader.elements(refs, parents) if refs else {}
+    prices = reader.price_rows(r.id for r in refs) if refs else {}
+    owner = rule.effective_owner
+    claims = Claims(q, rules, target_id=target_id, now=now, today=today, fx=fx)
+    claims.load(refs, {ref: e.parent_id for ref, e in elements.items()})
+
+    by_ref: dict[t.TargetRef, list[Row]] = defaultdict(list)
+    for row in rows:
+        c = row.candidate
+        if row.code:
+            continue
+        element = elements.get(c.ref)
+        if element:
+            row.target_name = element.name
+        problem = element_problem(element, c.ref, c.parent_id)
+        if problem:
+            row.code = problem
+            if problem == "NEEDS_OFFER_MATCH":
+                row.detail = "у товара на сайте есть ТП"
+            continue
+        base, problem = base_row(prices.get(c.ref.id, []), base_group)
+        if base:
+            row.old = base.price
+            row.evidence["base"] = {"id": base.id, "group": base.group_id, "price": str(base.price), "currency": base.currency}
+            row.evidence["parent_id"] = element.parent_id
+        value, code, evidence = final_price(c, rule, now=now, today=today, fx=fx)
+        row.evidence["price"] = evidence
+        row.new = value
+        if owner != "sku_rest" and rule.mode != "preview":
+            row.code = "EXTERNAL_WRITER" if owner == "external" else "OWNER_HOLD"
+        elif problem or code:
+            row.code = problem or code
+            row.detail = ", ".join(evidence.get("missing", ())) if code == "NO_PRICE_RULE" and not problem else ""
+        if not row.code:
+            by_ref[c.ref].append(row)
+
+    # 3. one final price per site card
+    items: list[Item] = []
+    for ref, group in sorted(by_ref.items()):
+        lead = group[0]
+        values = {row.new for row in group}
+        code = detail = ""
+        if len(values) > 1:
+            code, detail = "TARGET_SHARED", ", ".join(sorted(map(price_text, values)))
+        elif ref in uncertain:
+            code = "UNCERTAIN_PENDING"
+        else:
+            code, detail = claims.verdict(rule, ref, lead.evidence["parent_id"], lead.new, lead.candidate.brand)
+        if not code and ref in published and published[ref] != price_text(lead.old):
+            code, detail = "SITE_DRIFT", f"мы записали {published[ref]}"
+        pct = change_pct(lead.old, lead.new)
+        if not code:
+            if lead.new == lead.old:
+                code = "SKIP_UNCHANGED"
+            elif pct is not None and abs(pct) < rule.price.min_change_pct:
+                code = "BELOW_NOISE"
+            elif pct is None or abs(pct) > rule.review_change_pct:
+                code = "THRESHOLD_REVIEW"
+            else:
+                code = "READY"
+        for number, row in enumerate(group):
+            row.code, row.detail, row.pct, row.duplicate = code, detail, pct, number > 0
+        if code in ("READY", "THRESHOLD_REVIEW"):
+            evidence = {
+                "scope": rule.scope, "rule_version": rule.version, "snapshot": snapshot.ref,
+                "sources": [{"ref": r.candidate.source_ref, "fingerprint": r.candidate.fingerprint, "article": r.candidate.article} for r in group],
+                "observed_at": lead.candidate.observed_at.isoformat(), "brand": lead.candidate.brand, "price": lead.evidence["price"],
+                "base": lead.evidence["base"], "parent_id": lead.evidence["parent_id"], "change_pct": None if pct is None else str(pct),
+                "fx": fx_evidence.get(lead.candidate.currency), "link": dict(lead.candidate.evidence), "match": lead.candidate.match_status}
+            items.append(Item(ref, price_text(lead.old), price_text(lead.new), "green" if code == "READY" else "yellow",
+                              () if code == "READY" else (t.BIG_DELTA,), evidence, fingerprint(lead.evidence["base"], snapshot.ref)))
+            for row in group:
+                row.item = len(items) - 1
+
+    counts = {name: 0 for name in codes.BUCKETS}
+    by_code: dict[str, int] = defaultdict(int)
+    for row in rows:
+        counts[row.bucket] += 1
+        by_code[row.code] += 1
+    matched = len(rows) - counts[codes.NEEDS]
+    comparable = len({r.candidate.ref for r in rows if r.bucket in (codes.READY, codes.REVIEW, codes.UNCHANGED)})
+    if rule.max_changed_share is not None and comparable and len(items) > DEFAULT.first_run_items and Decimal(len(items)) / comparable > rule.max_changed_share:
+        blockers.append("MASS_CHANGE")
+    summary: dict[str, Any] = {
+        "scope": rule.scope, "rule": rule.as_dict(), "owner": owner, "mode": rule.mode, "snapshot": snapshot.ref,
+        "snapshot_at": snapshot.taken_at.isoformat() if snapshot.taken_at else None, "site_read_at": now.isoformat(),
+        "rows": len(rows), "matched": matched, "buckets": counts, "codes": dict(sorted(by_code.items())),
+        "unique_models": len({r.candidate.model or r.candidate.article for r in rows if r.candidate.model or r.candidate.article}),
+        "unique_targets": len({r.candidate.ref for r in rows if r.candidate.ref and not r.candidate.match_code}),
+        "targets_ready": sum(1 for i in items if i.readiness == "green"), "targets_review": sum(1 for i in items if i.readiness == "yellow"),
+        "targets_unchanged": len({r.candidate.ref for r in rows if r.bucket == codes.UNCHANGED}),
+        "duplicates": sum(1 for r in rows if r.duplicate), "blockers": blockers, "fx": fx_evidence, "site_requests": reader.requests}
+    plan = BuiltPlan(rows, items, summary, blockers)
+    plan.content_sha256 = fingerprint([(i.ref, i.old, i.new, i.readiness, i.evidence) for i in items],
+                                      [(r.candidate.source_ref, r.code, r.new, r.old) for r in rows], rule.as_dict(), blockers)
+    return plan
+
+
+def item_key(target_code: str, plan_id: int, item: Item) -> str:
+    """Bound to the plan and to the price record it was computed from, so A -> B -> A is three changes, not two (ТЗ E2.1 §7)."""
+    return f"{target_code}:{item.ref.kind}:{item.ref.id}:{t.PRICE}:plan{plan_id}:{item.base_fingerprint[:16]}:{value_hash(item.new)[:16]}"
