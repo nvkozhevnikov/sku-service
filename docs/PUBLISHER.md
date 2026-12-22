@@ -4,7 +4,7 @@
 в [ARCHITECTURE_DECISIONS.md](../ARCHITECTURE_DECISIONS.md). Код: `publisher/`, `supply_channels/`,
 миграции `028_publisher.sql` и `029_supply_channels.sql`.
 
-**Этот выпуск ничего не пишет на сайт.** В нём нет исполнителя и нет цели `sterbrust_bitrix`. Он делает две вещи:
+**Запись цен на сайт (этап Э2.1) описана отдельно: [PUBLISHER_PRICES.md](PUBLISHER_PRICES.md).** Ниже — этапы Э0, Э0б и Э1. Они ничего не пишут на сайт. Он делает две вещи:
 готовит основу публикатора и принимает данные поставщиков из файлов и фидов.
 
 ## Схема

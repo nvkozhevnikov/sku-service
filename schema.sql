@@ -2676,6 +2676,7 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'publisher_app') THEN
         GRANT SELECT ON publisher.price_plan_rows, publisher.price_jobs, publisher.worker_state, publisher.apply_log_v TO publisher_app;
         GRANT INSERT, UPDATE ON publisher.price_jobs TO publisher_app;
+        GRANT DELETE ON publisher.product_locks TO publisher_app;      -- a manual lock can be lifted; audit_events keeps both events
         GRANT USAGE, SELECT ON SEQUENCE publisher.price_jobs_id_seq TO publisher_app;
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'publisher_worker') THEN

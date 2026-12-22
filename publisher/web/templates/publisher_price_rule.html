@@ -1,0 +1,66 @@
+{% extends 'base.html' %}{% import '_publisher_price_macros.html' as m with context %}
+{% block content %}
+{% set p = rule.price %}
+{% macro val(name, value, scale=1) %}{% if value is not none %}{{'%g'|format(value|float * scale)}}{% elif not rule.approved %}{{suggested[name]}}{% endif %}{% endmacro %}
+<p><a href="/publisher/prices">← Цены на сайте</a></p>
+<div class="pagehead"><div><span class="eyebrow">ПРОФИЛЬ · {{rule.scope}}</span><h2>{{rule.title}}</h2>
+<p>{{modes[rule.mode]}} · владелец: {{owners[rule.effective_owner]}} · версия правила {{rule.version}}</p></div></div>
+{{m.notices(notice)}}
+<div class="actions">
+{% if may.draft %}<form method="post" action="/publisher/prices/rules/{{rule.id}}/check">{{m.csrf()}}<button>Проверить цены</button></form>{% endif %}
+<a class="button secondary" href="{{match_url}}">Очередь сопоставления</a>
+{% if may.approve and rule.mode != 'stopped' %}<form method="post" action="/publisher/prices/rules/{{rule.id}}/stop">{{m.csrf()}}<button class="secondary">Стоп</button></form>{% endif %}
+</div>
+{% if rule.missing %}<p class="notice warning">Не заполнено: {{rule.missing|join(', ')}}. Пока это так, цены не считаются.</p>{% endif %}
+
+<section class="panel"><h3>Кто пишет цену</h3>
+<p>{{owners[row.owner]}}{% if row.owner_at %} · {{row.owner_name or '—'}}, {{row.owner_at|msk}}{% endif %}{% if row.owner_note %}<br>{{row.owner_note}}{% endif %}</p>
+{% if rule.is_supplier %}<p>Паспорт канала: {% if row.channel_id %}{{row.writer_mode}}; тип цены {{price_types.get(row.channel_price_type, 'не указан')}}; НДС {{'включён' if row.channel_vat_included else 'не указан' if row.channel_vat_included is none else 'не включён'}}{% else %}нет{% endif %}. <a href="/publisher/channels">Каналы поставщиков</a></p>{% endif %}
+{% if may.manage %}<details><summary>Изменить владельца</summary><form method="post" action="/publisher/prices/rules/{{rule.id}}/owner">{{m.csrf()}}
+<label>Владелец <select name="owner">{% for k, label in owners.items() %}<option value="{{k}}"{% if k==row.owner %} selected{% endif %}>{{label}}</option>{% endfor %}</select></label>
+<label>Кто и как проверил <textarea name="note" rows="3" maxlength="1000"></textarea></label>
+<p><label><input type="checkbox" name="confirmed" value="1"> Прежний импорт больше не пишет BASE этих товаров. SKU сам его не отключает.</label></p><button>Сохранить владельца</button></form></details>{% endif %}</section>
+
+<section class="panel"><h3>Правило</h3>
+<form method="post" action="/publisher/prices/rules/{{rule.id}}/settings">{{m.csrf()}}<fieldset{% if not may.manage %} disabled{% endif %}>
+<label>Название <input name="title" value="{{rule.title}}" maxlength="200"></label>
+<label>Режим <select name="mode">{% for k, label in modes.items() %}<option value="{{k}}"{% if k==rule.mode %} selected{% endif %}>{{label}}</option>{% endfor %}</select></label>
+{% if rule.is_supplier %}
+<label>Нужный тип цены <select name="price_type">{% for k in ('RRP','retail') %}<option value="{{k}}"{% if k==p.price_type %} selected{% endif %}>{{price_types[k]}}</option>{% endfor %}</select></label>
+<label>Коэффициент <input name="markup" value="{{'%g'|format(p.markup|float)}}" required></label>
+<label>Ставка НДС, % <input name="vat_rate" value="{{'%g'|format(p.vat_rate|float * 100)}}" required></label>
+<label>Округление, ₽ <input name="rounding" value="{{'%g'|format(p.rounding|float)}}" required></label>
+<p><label><input type="checkbox" name="allow_fx" value="1"{% if rule.allow_fx %} checked{% endif %}> Пересчитывать USD, EUR, CNY по курсу ЦБ</label></p>
+<label>Возраст курса, дней <input name="max_fx_age_days" value="{{p.max_fx_age_days}}" required></label>
+{% else %}
+<label>Тип цены в прайсе <select name="source_price_type"><option value="">не указан</option>{% for k, label in price_types.items() %}<option value="{{k}}"{% if k==rule.source_price_type %} selected{% endif %}>{{label}}</option>{% endfor %}</select></label>
+<label>НДС в цене <select name="source_vat_included"><option value="">не указан</option><option value="yes"{% if rule.source_vat_included is true %} selected{% endif %}>включён</option><option value="no"{% if rule.source_vat_included is false %} selected{% endif %}>не включён</option></select></label>
+{% endif %}
+<label>Срок свежести, часов <input name="freshness_hours" value="{{val('freshness_hours', rule.freshness_hours)}}"></label>
+<p><label><input type="checkbox" name="allow_partial" value="1"{% if rule.allow_partial %} checked{% endif %}> Разрешить строки из неполного сбора</label></p>
+<label>Отдельное подтверждение при изменении больше, % <input name="review_change_pct" value="{{val('review_change_pct', rule.review_change_pct)}}"></label>
+<label>Игнорировать изменения меньше, % (0 — не игнорировать) <input name="min_change_pct" value="{{'%g'|format(p.min_change_pct|float)}}" required></label>
+<label>Блокировать план, если меняется больше, % карточек <input name="max_changed_share" value="{{val('max_changed_share', rule.max_changed_share, 100)}}"></label>
+<label>Блокировать план, если строк стало меньше на, % <input name="max_rows_drop_share" value="{{val('max_rows_drop_share', rule.max_rows_drop_share, 100)}}"></label>
+<label>Записей за запуск, не больше <input name="max_items_per_run" value="{{val('max_items_per_run', rule.max_items_per_run)}}"></label>
+<label>План действует, минут <input name="plan_ttl_minutes" value="{{val('plan_ttl_minutes', rule.plan_ttl_minutes)}}"></label>
+<label>Проверка по расписанию <select name="schedule_kind">{% for k, label in schedules.items() %}<option value="{{k}}"{% if k==rule.schedule_kind %} selected{% endif %}>{{label}}</option>{% endfor %}</select></label>
+<label>Время, МСК <input name="schedule_time" value="{{rule.schedule_time or ''}}" placeholder="06:30"></label>
+</fieldset>
+<p><small>{% if not rule.approved %}Пороги подставлены из ТЗ как предложение. Они действуют только после сохранения. {% endif %}Сохранение создаёт новую версию правила: старые планы и разрешение автозаписи перестают действовать.</small></p>
+{% if may.manage %}<button>Сохранить и утвердить</button>{% endif %}</form></section>
+
+<section class="panel"><h3>Автозапись</h3>
+<p>Ручной пилот: {{'выполнен' if data.pilot else 'не выполнен'}} · проверенный откат: {{'есть' if data.rollback else 'нет'}} · разрешение: {% if data.auto %}до {{data.auto.expires_at|msk}}, не больше {{data.auto.max_items_per_day}} в сутки{% else %}нет{% endif %}</p>
+{% if data.auto and may.approve %}<form method="post" action="/publisher/prices/rules/{{rule.id}}/auto/revoke">{{m.csrf()}}<button class="secondary">Отозвать разрешение</button></form>{% endif %}
+{% if may.auto and rule.mode=='rest_auto' and data.pilot and data.rollback and not data.auto %}<form method="post" action="/publisher/prices/rules/{{rule.id}}/auto">{{m.csrf()}}
+<label>Записей в сутки <input name="max_per_day" required></label><label>Срок, дней <input name="days" value="30" required></label>
+<p><label><input type="checkbox" name="confirmed" value="1"> Разрешаю писать изменения в пределах порога {{rule.review_change_pct}}% без подтверждения</label></p><button>Разрешить автозапись</button></form>{% endif %}
+<p><small>Любая ошибка запуска, откат или смена правила отзывает разрешение.</small></p></section>
+
+<section class="panel" id="history"><h3>История</h3><div class="tablewrap"><table><thead><tr><th>План</th><th>Создан</th><th>Вид</th><th>Состояние</th><th>Запись</th></tr></thead><tbody>
+{% for x in data.plans %}<tr><td><a href="/publisher/prices/plans/{{x.id}}">№{{x.id}}</a></td><td>{{x.created_at|msk}}</td><td>{{'откат' if x.kind=='revert' else 'проверка по расписанию' if x.source=='schedule' else 'проверка'}}</td>
+<td>{{plan_status.get(x.status, x.status)}}{% if x.summary.refused %}: {{codes.text(x.summary.refused)}}{% endif %}</td>
+<td>{% if x.run_id %}<a href="/publisher/prices/runs/{{x.run_id}}">{{run_status.get(x.run_status, x.run_status)}}</a>: {{x.items_applied}} из {{x.items_total}}{% if x.stop_code %} · {{codes.text(x.stop_code)}}{% endif %}{% else %}—{% endif %}</td></tr>
+{% else %}<tr><td colspan="5">Проверок ещё не было.</td></tr>{% endfor %}</tbody></table></div></section>
+{% endblock %}

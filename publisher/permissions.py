@@ -10,6 +10,7 @@ PERMISSIONS = {
     "publisher.read": "Публикации: просмотр",
     "publisher.draft": "Публикации: черновики планов",
     "publisher.approve": "Публикации: утверждение планов",
+    "publisher.revert": "Публикации: откат записанных цен",
     "publisher.rules.manage": "Публикации: правила цены, наличия, плашек",
     "publisher.standing_rules.manage": "Публикации: постоянные правила",
     "publisher.mcp.manage": "Публикации: клиенты MCP",
@@ -19,5 +20,5 @@ PERMISSIONS = {
 
 # The agent (MCP client) can hold these and nothing else (ТЗ 10.1).  The database repeats it in a CHECK.
 AGENT_SCOPES = ("read", "draft", "review_note")
-NEVER_FOR_AGENT = ("publisher.approve", "publisher.rules.manage", "publisher.standing_rules.manage",
+NEVER_FOR_AGENT = ("publisher.approve", "publisher.revert", "publisher.rules.manage", "publisher.standing_rules.manage",
                    "publisher.mcp.manage", "channels.manage", "channels.upload", "apply", "revert")

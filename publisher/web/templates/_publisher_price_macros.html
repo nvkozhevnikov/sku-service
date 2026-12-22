@@ -1,0 +1,7 @@
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{csrf_token}}">{% endmacro %}
+{% macro rub(v) %}{% if v is none %}—{% else %}{{'{:,.2f}'.format(v).replace(',', ' ').replace('.', ',')}}{% endif %}{% endmacro %}
+{% macro when(v) %}{% if v %}{{v|msk}}{% else %}—{% endif %}{% endmacro %}
+{% macro kind(v) %}{{'ТП' if v=='offer' else 'товар' if v=='product' else ''}}{% endmacro %}
+{% macro notices(notice) %}{% if notice %}<p class="notice">{{ {'check':'Задача поставлена в очередь. Обновите страницу через минуту.','saved':'Сохранено.','created':'Профиль создан. Заполните настройки.',
+'stopped':'Профиль остановлен. Новых записей не будет.','approved':'План подтверждён. Запись поставлена в очередь.','cancelled':'План отменён.','target_on':'Цель включена.','target_off':'Цель выключена. Запись остановлена.',
+'reverted':'Всё уже возвращено или возвращается. Повторного отката нет.'}.get(notice, '') }}</p>{% endif %}{% endmacro %}

@@ -56,6 +56,7 @@ class Claims:
         self.by_id: dict[str, set[Claim]] = defaultdict(set)
         self.locks: dict[t.TargetRef, Lock] = {}
         self._prices: dict[str, dict[t.TargetRef, set[Decimal]]] = {}
+        self._no_rate: set[tuple[str, t.TargetRef]] = set()
 
     def load(self, refs: Iterable[t.TargetRef], parents: Mapping[t.TargetRef, str | None]) -> "Claims":
         refs = list(refs)
@@ -112,6 +113,8 @@ class Claims:
             if mine < other:
                 continue
             values = self._final_prices(claim.scope, ref)
+            if (claim.scope, ref) in self._no_rate:
+                return "SOURCE_CONFLICT", f"{claim.scope}: цена в другой валюте, курс для сравнения не загружен"
             if other < mine:
                 return ("LOWER_PRIORITY" if values else "PRIORITY_SOURCE_NO_PRICE"), claim.scope
             if values - {price}:
@@ -127,5 +130,7 @@ class Claims:
                 value, code, _ = final_price(candidate, rule, now=self.now, today=self.today, fx=self.fx)
                 if not code and value is not None:
                     found[candidate.ref].add(value)
+                elif code == "FX_STALE":
+                    self._no_rate.add((scope, candidate.ref))
             self._prices[scope] = found
         return self._prices[scope].get(ref, set())

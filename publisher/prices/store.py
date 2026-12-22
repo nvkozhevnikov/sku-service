@@ -333,6 +333,43 @@ class PanelStore(BaseStore):
             self._audit(q, user_id, "PUBLISHER_TARGET_ENABLED" if enabled else "PUBLISHER_TARGET_DISABLED", "publisher_target", target["id"],
                         {"enabled": target["enabled"]}, {"enabled": enabled})
 
+    def set_rate(self, rps: Decimal, user_id: int) -> None:
+        if not Decimal("0.1") <= rps <= 2:
+            raise PriceStageError("Частота запросов: от 0,1 до 2 в секунду")
+        with self.tx() as q:
+            target = self.target(q)
+            q.execute("UPDATE publisher.targets SET rate_limit_rps = %s, updated_at = now() WHERE id = %s", (rps, target["id"]))
+            self._audit(q, user_id, "PUBLISHER_TARGET_RATE", "publisher_target", target["id"], {"rps": target["rate_limit_rps"]}, {"rps": rps})
+
+    # ---- manual locks
+    def locks(self) -> list[dict]:
+        return self._all("""SELECT l.*, u.display_name AS author FROM publisher.product_locks l LEFT JOIN app_users u ON u.id = l.user_id
+                            WHERE l.target_id = (SELECT id FROM publisher.targets WHERE code = %s) ORDER BY l.id DESC LIMIT 500""", (TARGET,))
+
+    def lock(self, kind: str, ref_id: str, reason: str, user_id: int) -> None:
+        if kind not in (t.KIND_PRODUCT, t.KIND_OFFER) or not ref_id.isdigit() or not reason.strip():
+            raise PriceStageError("Запрет: вид (товар или ТП), числовой ID на сайте и причина")
+        with self.tx() as q:
+            q.execute("""INSERT INTO publisher.product_locks (target_id, target_ref_kind, target_ref_id, fields, reason, user_id) VALUES (%s, %s, %s, '{price}', %s, %s)
+                         ON CONFLICT (target_id, target_ref_kind, target_ref_id) DO UPDATE SET reason = EXCLUDED.reason, user_id = EXCLUDED.user_id,
+                           fields = CASE WHEN cardinality(product_locks.fields) = 0 OR 'price' = ANY(product_locks.fields) THEN product_locks.fields
+                                         ELSE array_append(product_locks.fields, 'price') END""",
+                      (self.target(q)["id"], kind, ref_id, reason.strip()[:500], user_id))
+            self._audit(q, user_id, "PRICE_LOCKED", "site_price", f"{kind}:{ref_id}", None, {"reason": reason.strip()[:500]})
+
+    def unlock(self, lock_id: int, user_id: int) -> None:
+        """Lift the price lock.  A lock on the whole card or on other fields is not touched here."""
+        with self.tx() as q:
+            q.execute("SELECT * FROM publisher.product_locks WHERE id = %s FOR UPDATE", (lock_id,))
+            row = q.fetchone()
+            if row is None or "price" not in row["fields"]:
+                raise PriceStageError("Здесь снимается только запрет на цену")
+            if row["fields"] == ["price"]:
+                q.execute("DELETE FROM publisher.product_locks WHERE id = %s", (lock_id,))
+            else:
+                q.execute("UPDATE publisher.product_locks SET fields = array_remove(fields, 'price') WHERE id = %s", (lock_id,))
+            self._audit(q, user_id, "PRICE_UNLOCKED", "site_price", f"{row['target_ref_kind']}:{row['target_ref_id']}", {"reason": row["reason"]}, None)
+
     # ---- queue
     def _queue(self, q, kind: str, user_id: int | None, *, rule_id=None, plan_id=None, run_id=None, args=None) -> int:
         q.execute("""INSERT INTO publisher.price_jobs (kind, price_rule_id, plan_id, run_id, args, requested_by) VALUES (%s, %s, %s, %s, %s, %s)
@@ -516,6 +553,7 @@ class PanelStore(BaseStore):
             approve_in_tx(q, new_plan, rule, ids, user_id=user_id, standing_id=None, now=now)
             q.execute("INSERT INTO publisher.plan_decisions (plan_id, filter, decision, user_id, at) VALUES (%s, %s, 'revert', %s, %s)",
                       (plan["id"], dumps({"items": chosen, "revert_plan": new_plan["id"]}), user_id, now))
+            self._revoke_auto(q, rule.id)             # otherwise the next scheduled run would write the rolled-back price again
             self._audit(q, user_id, "PRICE_REVERT_REQUESTED", "publisher_run", run_id, None, {"items": len(items), "plan": new_plan["id"]})
             return new_plan["id"]
 
@@ -531,10 +569,16 @@ class WorkerStore(BaseStore):
                          ON CONFLICT (component) DO UPDATE SET last_tick_at = EXCLUDED.last_tick_at, info = EXCLUDED.info""", (now, dumps(info)))
 
     def claim_job(self, now: datetime) -> dict | None:
-        with self.tx() as q:
-            q.execute("""UPDATE publisher.price_jobs SET status = 'running', started_at = %s, heartbeat_at = %s
-                         WHERE id = (SELECT id FROM publisher.price_jobs WHERE status = 'queued' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""", (now, now))
-            return q.fetchone()
+        import psycopg
+        try:
+            with self.tx() as q:
+                q.execute("""UPDATE publisher.price_jobs SET status = 'running', started_at = %s, heartbeat_at = %s
+                             WHERE id = (SELECT j.id FROM publisher.price_jobs j WHERE j.status = 'queued' AND (j.kind <> 'apply' OR NOT EXISTS (
+                                           SELECT 1 FROM publisher.price_jobs x WHERE x.kind = 'apply' AND x.status = 'running'))
+                                         ORDER BY j.id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *""", (now, now))
+                return q.fetchone()
+        except psycopg.errors.UniqueViolation:
+            return None                              # another worker took a write in the same moment: this one waits
 
     def heartbeat(self, job_id: int, now: datetime) -> None:
         with self.cursor() as q:

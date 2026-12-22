@@ -201,7 +201,11 @@ def test_panel_role_writes_plans_but_not_the_executor_state(roles):
     for table in ("published_state", "apply_runs", "media_assets"):
         assert not has(roles, "publisher_app", "INSERT", f"publisher.{table}"), table
         assert has(roles, "publisher_worker", "INSERT", f"publisher.{table}"), table
-    assert not has(roles, "publisher_worker", "INSERT", "publisher.plans") and has(roles, "publisher_worker", "UPDATE", "publisher.plans")
+    # E2.1: a price plan is a dry run against the live site, and only the executor may talk to the site: it saves the plan itself.
+    assert has(roles, "publisher_worker", "INSERT", "publisher.plans") and has(roles, "publisher_worker", "UPDATE", "publisher.plans")
+    for table in ("price_rules", "targets", "source_priority", "product_locks", "plan_decisions"):
+        assert not has(roles, "publisher_worker", "INSERT", f"publisher.{table}") and not has(roles, "publisher_worker", "UPDATE", f"publisher.{table}"), table
+    assert not has(roles, "publisher_app", "INSERT", "publisher.price_plan_rows") and not has(roles, "publisher_app", "INSERT", "publisher.worker_state")
     assert not has(roles, "publisher_worker", "INSERT", "publisher.standing_rules")
 
 

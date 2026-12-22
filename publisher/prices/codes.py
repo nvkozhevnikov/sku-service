@@ -70,6 +70,9 @@ PLAN_BLOCKERS = {
     "MASS_CHANGE": "меняется слишком большая доля сопоставленных позиций", "NO_SNAPSHOT": "нет готового снимка источника",
     "NO_PRICE_RULE": "не заполнены тип цены, НДС или пороги правила", "FX_UNAVAILABLE": "курс ЦБ не получен",
 }
+# What the schedule did with a plan in the automatic mode.
+AUTO_CODES = {"QUEUED": "зелёные пункты отправлены на запись", "NOTHING_TO_DO": "менять нечего",
+              "AUTO_LIMIT": "изменений больше предела: ничего не записано, план ждёт человека", "PERMISSION_EXPIRED": STOP_CODES["PERMISSION_EXPIRED"]}
 
 
 def bucket(code: str) -> str:
@@ -81,4 +84,4 @@ def text(code: str | None) -> str:
         return ""
     if code in ROW_CODES:
         return ROW_CODES[code][1]
-    return RESULT_CODES.get(code) or STOP_CODES.get(code) or PLAN_BLOCKERS.get(code) or code
+    return RESULT_CODES.get(code) or STOP_CODES.get(code) or PLAN_BLOCKERS.get(code) or AUTO_CODES.get(code) or code

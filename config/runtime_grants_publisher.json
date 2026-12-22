@@ -37,6 +37,7 @@
         "GRANT SELECT ON public.catalog_products, public.brands, public.catalog_product_identifiers, public.sterbrust_products, public.source_products, public.offers, public.product_media, public.product_properties, public.product_matches, public.review_cases TO publisher_app",
         "GRANT SELECT ON publisher.price_plan_rows, publisher.price_jobs, publisher.worker_state, publisher.apply_log_v TO publisher_app",
         "GRANT INSERT, UPDATE ON publisher.price_jobs TO publisher_app",
+        "GRANT DELETE ON publisher.product_locks TO publisher_app",
         "GRANT USAGE, SELECT ON SEQUENCE publisher.price_jobs_id_seq TO publisher_app"
       ]
     },
