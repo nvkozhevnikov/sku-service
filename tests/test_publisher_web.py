@@ -96,6 +96,7 @@ def make_client(monkeypatch, tmp_path, *, role="ADMIN", env=None, service="fake"
     fake = FakeService() if service == "fake" else service
     monkeypatch.setattr("publisher.web.build_channel_service", lambda ctx, switches: fake)
     monkeypatch.setattr("publisher.web.build_client_store", lambda ctx: CLIENTS[0])
+    monkeypatch.setattr("publisher.web.build_price_store", lambda ctx: None)
     user = {"id": 1, "username": "operator", "display_name": "QA", "role": role, "is_active": True, "password_hash": hash_password(PASSWORD)}
     if permissions is not None:
         user["permissions"] = permissions
@@ -170,6 +171,12 @@ def test_e1_path_rules_follow_the_publisher_permissions():
              ("/publisher/channels/7/upload", "POST", "channels.upload"),
              ("/publisher/clients", "GET", "publisher.mcp.manage"), ("/publisher/clients", "POST", "publisher.mcp.manage"),
              ("/publisher/clients/3/disable", "POST", "publisher.mcp.manage"),
+             ("/publisher/prices", "GET", "publisher.read"), ("/publisher/prices/plans/5/export", "GET", "publisher.read"),
+             ("/publisher/prices/connection/check", "POST", "publisher.draft"), ("/publisher/prices/rules/5/check", "POST", "publisher.draft"),
+             ("/publisher/prices/plans/5/approve", "POST", "publisher.approve"), ("/publisher/prices/rules/5/stop", "POST", "publisher.approve"),
+             ("/publisher/prices/runs/5/revert", "POST", "publisher.revert"), ("/publisher/prices/rules/5/auto", "POST", "publisher.standing_rules.manage"),
+             ("/publisher/prices/rules/5/settings", "POST", "publisher.rules.manage"), ("/publisher/prices/rules/5/owner", "POST", "publisher.rules.manage"),
+             ("/publisher/prices/plans/5/approve/x", "POST", "publisher.rules.manage"),
              ("/publisher/plans/1/approve", "POST", "accounts.admin")]       # a page that does not exist yet fails closed
     for path, method, permission in rules:
         assert request_permission(path, method) == permission, (path, method)

@@ -33,6 +33,13 @@
   {{section_link(active, 'prices', 'Прайсы поставщиков', '/prices')}}
 </div>
 {% endif %}
+{% if request.app.state.price_store %}
+<div class="workspace-collection-nav">
+  <p class="nav-caption">Публикации</p>
+  {{section_link(active, 'publisher_prices', 'Цены на сайте', '/publisher/prices')}}
+  {{section_link(active, 'publisher', 'Каналы поставщиков', '/publisher/channels')}}
+</div>
+{% endif %}
 <details class="workspace-nav-group"{% if active in ['products','review','automatic_matching','xml_export','preview'] %} open{% endif %}>
   <summary>Каталог и связи</summary>
   {{section_link(active, 'products', 'Товары и предложения', '/products')}}

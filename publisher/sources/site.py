@@ -24,7 +24,7 @@ from ..domain.types import KIND_OFFER, KIND_PRODUCT, TargetRef
 
 ALLOWED_METHODS = frozenset({"catalog.product.get", "catalog.product.list", "catalog.product.offer.list",
                              "catalog.price.list", "catalog.productProperty.list", "catalog.productPropertyEnum.list",
-                             "catalog.section.list"})
+                             "catalog.section.list", "catalog.priceType.list"})
 PRODUCT_IBLOCK, OFFER_IBLOCK = 48, 80
 BASE_PRICE_GROUP = 1
 CACHE_TTL_SECONDS = 600

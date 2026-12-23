@@ -1,0 +1,26 @@
+{% extends 'base.html' %}{% import '_publisher_price_macros.html' as m with context %}
+{% block content %}
+<p><a href="/publisher/prices/rules/{{plan.rule.id}}">← {{plan.rule.title}}</a>{% if plan.kind!='revert' %} · <a href="/publisher/prices/plans/{{plan.id}}">план №{{plan.id}}</a>{% elif plan.reverts_run_id %} · <a href="/publisher/prices/runs/{{plan.reverts_run_id}}">исходная запись №{{plan.reverts_run_id}}</a>{% endif %}</p>
+<div class="pagehead"><div><span class="eyebrow">{{'ОТКАТ' if plan.kind=='revert' else 'ЗАПИСЬ ЦЕН'}}{% if run %} №{{run.id}}{% endif %}</span><h2>{{run_status.get(run.status, run.status) if run else plan_status.get(plan.status, plan.status)}}</h2>
+{% if run %}<p>Начата {{run.started_at|msk}}{% if run.finished_at %} · завершена {{run.finished_at|msk}}{% endif %}</p>{% endif %}</div></div>
+{{m.notices(notice)}}
+{% if plan.summary.refused %}<p class="notice error">Запись не началась: {{codes.text(plan.summary.refused)}}</p>{% endif %}
+{% if run %}{% if run.stop_code %}<p class="notice error">Запуск остановлен: {{codes.text(run.stop_code)}}</p>{% endif %}
+<section class="panel"><h3>Итог по карточкам</h3><div class="tablewrap"><table><tbody>
+<tr><td>Подтверждено к записи</td><td>{{run.items_total}}</td></tr><tr><td>Обновлено и проверено чтением</td><td>{{run.items_applied}}</td></tr>
+<tr><td>Без записи: цена уже нужная или до пункта не дошли</td><td>{{run.items_skipped}}</td></tr><tr><td>Пропущено: данные изменились после плана</td><td>{{run.items_stale}}</td></tr>
+<tr><td>Ошибка</td><td>{{run.items_failed}}</td></tr><tr><td>Результат неизвестен</td><td>{{run.items_uncertain}}</td></tr></tbody></table></div>
+{% if run.items_uncertain and may.approve and run.status!='running' %}<form method="post" action="/publisher/prices/runs/{{run.id}}/reconcile">{{m.csrf()}}<button>Сверить чтением</button></form>{% endif %}</section>{% endif %}
+{% set can = may.revert and run and run.status!='running' and plan.kind!='revert' and run.items_applied %}
+<section class="panel"><h3>Карточки</h3><form method="post" action="/publisher/prices/runs/{{run.id if run else 0}}/revert">{{m.csrf()}}
+<div class="tablewrap"><table><thead><tr>{% if can %}<th></th>{% endif %}<th>Карточка</th><th>ID цены</th><th>Была, ₽</th><th>Новая, ₽</th><th>Прочитано после записи, ₽</th><th>Результат</th></tr></thead><tbody>
+{% for i in items if i.decision=='approved' %}<tr>{% if can %}<td>{% if i.result_code=='APPLIED_VERIFIED' and not i.reverted %}<input type="checkbox" name="item_{{i.id}}" value="1" aria-label="Выбрать {{i.target_ref_id}}">{% endif %}</td>{% endif %}
+<td>{{m.kind(i.target_ref_kind)}} {{i.target_ref_id}}{% if i.evidence.parent_id %}<br><small>товар {{i.evidence.parent_id}}</small>{% endif %}</td><td>{{i.evidence.base.id}}</td>
+<td>{{i.old_value}}</td><td>{{i.new_value}}</td><td>{{i.confirmed_price or '—'}}</td><td>{{codes.text(i.result_code) or 'ждёт'}}{% if i.reverted %}<br><small>возвращена прежняя цена</small>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+{% if can %}<h3>Откат</h3><p>Откат возвращает прежнюю цену BASE. Если цену уже поменял кто-то другой, откат её не трогает. Автозапись профиля при откате отключается.</p>
+<p><label><input type="radio" name="which" value="selected" checked> Только отмеченные</label></p><p><label><input type="radio" name="which" value="all"> Все записанные этим запуском</label></p>
+<p><label><input type="checkbox" name="confirmed" value="1"> Подтверждаю возврат прежних цен</label></p><button class="secondary">Вернуть прежние цены</button>{% endif %}</form></section>
+<details><summary>Журнал ({{journal|length}})</summary><div class="tablewrap"><table><thead><tr><th>Время</th><th>Карточка</th><th>Событие</th><th>Код</th><th>Попытка</th><th>До</th><th>После</th><th>Ответ сайта</th></tr></thead><tbody>
+{% for l in journal %}<tr><td>{{l.at|msk}}</td><td>{{m.kind(l.target_ref_kind)}} {{l.target_ref_id}}</td><td>{{l.event}}</td><td>{{l.code}}</td><td>{{l.attempt or ''}}</td><td>{{(l.before or {}).price or ''}}</td><td>{{(l.after or {}).price or ''}}</td>
+<td>{% if l.response %}{{l.response.http_status or ''}} {{l.response.error or l.response.detail or l.response.kind or ''}}{% endif %}</td></tr>{% endfor %}</tbody></table></div></details>
+{% endblock %}

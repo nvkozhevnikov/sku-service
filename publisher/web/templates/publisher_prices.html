@@ -1,0 +1,59 @@
+{% extends 'base.html' %}{% import '_publisher_price_macros.html' as m with context %}
+{% block content %}
+{% set c = data.connection %}{% set t = data.target %}
+<div class="pagehead"><div><span class="eyebrow">ПУБЛИКАЦИИ</span><h2>Цены на сайте</h2>
+<p>SKU меняет только цену BASE у существующих карточек и ТП с доказанной связью. Проверка цен ничего не пишет на сайт.</p></div></div>
+{{m.notices(notice)}}
+{% if not data.worker.alive %}<p class="notice warning">Исполнитель цен не отвечает{% if data.worker.at %} с {{data.worker.at|msk}}{% endif %}. Задачи подождут в очереди.</p>{% endif %}
+
+<section class="panel"><h3>Подключение: Стербруст (Bitrix)</h3>
+<div class="tablewrap"><table><tbody>
+<tr><th>Состояние</th><td>{% if not c %}ещё не проверяли{% elif c.status in ('queued','running') %}проверка {{job_status[c.status]}}{% elif c.status=='succeeded' and c.result.ok %}чтение работает{% else %}<strong>ошибка</strong>{% if c.error_code %}: {{codes.text(c.error_code)}}{% endif %}{% endif %}</td></tr>
+<tr><th>Последняя успешная проверка</th><td>{{m.when(c.last_ok_at if c else none)}}</td></tr>
+<tr><th>Тип цены BASE</th><td>{% if c and c.result.base_type %}подтверждён, ID {{c.result.base_type}}{% else %}не подтверждён{% endif %}</td></tr>
+<tr><th>Методы</th><td>{% if c %}{% for name, ok in (c.result.methods or {}).items() %}{{name}} — {{'доступен' if ok else 'нет ответа' if ok is none else 'недоступен'}}<br>{% endfor %}{% else %}—{% endif %}</td></tr>
+<tr><th>Вебхук записи</th><td>{% if c and c.result.write_ready %}метод записи доступен; право записи проверяет только пилот{% else %}не готов{% endif %}</td></tr>
+<tr><th>Запись на сервере</th><td>{{'разрешена переключателем' if write_on else 'выключена переключателем'}}{% if data.worker.info.auto %}, автозапись разрешена{% endif %}</td></tr>
+<tr><th>Цель</th><td>{{'включена' if t.enabled else 'выключена'}} · {{t.base_url}} · до {{t.rate_limit_rps}} запр./с</td></tr>
+</tbody></table></div>
+{% if c %}{% for p in c.result.problems or [] %}<p class="notice warning">{{p.code}}: {{p.text}}</p>{% endfor %}{% endif %}
+<div class="actions">
+{% if may.draft %}<form method="post" action="/publisher/prices/connection/check">{{m.csrf()}}<button>Проверить подключение</button></form>{% endif %}
+{% if t.enabled and may.approve %}<form method="post" action="/publisher/prices/target/disable">{{m.csrf()}}<button class="secondary">Остановить всю запись</button></form>
+{% elif not t.enabled and may.manage %}<form method="post" action="/publisher/prices/target/enable">{{m.csrf()}}<button class="secondary">Включить цель</button></form>{% endif %}
+</div></section>
+
+<section class="panel"><h3>Профили</h3>
+<div class="tablewrap"><table><thead><tr><th>Поставщик, канал</th><th>Режим</th><th>Владелец цены</th><th>Данные источника</th><th>Последняя проверка</th><th>Последняя запись</th><th>Действия</th></tr></thead><tbody>
+{% for r in data.rules %}{% set rule = r.rule %}
+<tr><td><a href="/publisher/prices/rules/{{rule.id}}">{{rule.title}}</a><br><small>{{rule.scope}}</small></td>
+<td>{{modes[rule.mode]}}{% if rule.mode=='rest_auto' and not r.auto %}<br><small>разрешения автозаписи нет</small>{% endif %}</td>
+<td>{{owners[rule.effective_owner].split(' ')[0]}}</td>
+<td>{% if r.plan and r.plan.summary.snapshot_at %}{{r.plan.summary.snapshot_at|msk}}{% else %}—{% endif %}</td>
+<td>{% if r.busy %}{{job_status[r.busy.status]}}{% elif r.plan %}<a href="/publisher/prices/plans/{{r.plan.id}}">№{{r.plan.id}}</a>, {{r.plan.created_at|msk}}<br><small>готовы {{r.plan.summary.targets_ready}}, нужна связь {{r.plan.summary.buckets.needs_match}}</small>{% else %}—{% endif %}</td>
+<td>{% if r.run %}<a href="/publisher/prices/runs/{{r.run.id}}">{{run_status.get(r.run.status, r.run.status)}}</a>: {{r.run.items_applied}} из {{r.run.items_total}}<br><small>{{m.when(r.run.finished_at)}}</small>{% else %}—{% endif %}</td>
+<td>{% if may.draft and not r.busy %}<form method="post" action="/publisher/prices/rules/{{rule.id}}/check">{{m.csrf()}}<button>Проверить цены</button></form>{% endif %}
+{% if r.plan %}<a href="/publisher/prices/plans/{{r.plan.id}}?bucket=needs_match">Сопоставление</a> · {% endif %}
+<a href="/publisher/prices/rules/{{rule.id}}#history">История</a></td></tr>
+{% else %}<tr><td colspan="7">Профилей ещё нет.</td></tr>{% endfor %}
+</tbody></table></div></section>
+
+{% if may.manage %}
+<details><summary>Новый профиль</summary><article class="panel"><form method="post" action="/publisher/prices/rules">{{m.csrf()}}
+<label>Источник <select name="scope" required>{% for s in candidates %}<option value="{{s.scope}}">{{s.title}} ({{s.scope}})</option>{% endfor %}</select></label>
+<p><small>Новый профиль начинает в режиме «Внешний импорт» и ничего не пишет.</small></p><button>Создать</button></form></article></details>
+<details><summary>Приоритет источников и частота запросов</summary><article class="panel">
+<form method="post" action="/publisher/prices/priority">{{m.csrf()}}<label>Порядок: один источник в строке, первый важнее
+<textarea name="order" rows="6">{{data.priority|join('\n')}}</textarea></label>
+<p><small>Без списка прайс важнее парсера. Два равных источника с разной ценой дают конфликт, и цена не пишется.</small></p><button>Сохранить порядок</button></form>
+<form method="post" action="/publisher/prices/target/rate">{{m.csrf()}}<label>Запросов к сайту в секунду <input name="rps" value="{{t.rate_limit_rps}}" required></label><button>Сохранить частоту</button></form></article></details>
+{% endif %}
+<details><summary>Ручные запреты ({{locks|length}})</summary><article class="panel">
+<div class="tablewrap"><table><thead><tr><th>Карточка</th><th>Поля</th><th>Причина</th><th>Кто, когда</th><th></th></tr></thead><tbody>
+{% for l in locks %}<tr><td>{{m.kind(l.target_ref_kind)}} {{l.target_ref_id}}</td><td>{{l.fields|join(', ') or 'вся карточка'}}</td><td>{{l.reason}}</td><td>{{l.author or '—'}}, {{l.created_at|msk}}</td>
+<td>{% if may.manage and 'price' in l.fields %}<form method="post" action="/publisher/prices/locks/{{l.id}}/remove">{{m.csrf()}}<button class="secondary">Снять</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="5">Запретов нет.</td></tr>{% endfor %}</tbody></table></div>
+{% if may.manage %}<form method="post" action="/publisher/prices/locks">{{m.csrf()}}
+<label>Вид <select name="kind"><option value="product">товар</option><option value="offer">ТП</option></select></label>
+<label>ID на сайте <input name="ref_id" required pattern="[0-9]{1,12}"></label><label>Причина <input name="reason" required maxlength="500"></label><button>Запретить менять цену</button></form>{% endif %}</article></details>
+{% endblock %}

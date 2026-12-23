@@ -68,6 +68,37 @@ services:
       - ./runtime-secrets:/run/secrets:ro
       - ./deployment-contract.json:/run/config/deployment-contract.json:ro
       - ./runtime-data/competitor-data:/app/competitor-data
+  # Executor of the price stage (ADR-030): checks prices and, only with the write switches on, writes BASE.  Not started by default.
+  publisher-exec:
+    image: sterbrust-unified-release:local
+    network_mode: host
+    profiles: [publisher-exec]
+    restart: "no"
+    env_file: .env.release
+    environment:
+      PUBLISHER_ENABLED: ${PUBLISHER_ENABLED:-NO}
+      # Three separate consents to write.  Without them the executor only reads.
+      PUBLISHER_WRITE_ENABLE: ${PUBLISHER_WRITE_ENABLE:-NO}
+      PUBLISHER_TARGETS_ENABLED: ${PUBLISHER_TARGETS_ENABLED:-}
+      PUBLISHER_STANDING_RULES_ENABLED: ${PUBLISHER_STANDING_RULES_ENABLED:-NO}
+      # A login role in publisher_worker; the password is a file in runtime-secrets (0400, uid 10001), never a value here.
+      PUBLISHER_EXEC_DB_USER: ${PUBLISHER_EXEC_DB_USER:-publisher_exec}
+      PUBLISHER_EXEC_DB_HOST: ${PUBLISHER_EXEC_DB_HOST:-127.0.0.1}
+      PUBLISHER_EXEC_DB_PORT: ${PUBLISHER_EXEC_DB_PORT:-55461}
+      PUBLISHER_EXEC_DB_NAME: ${PUBLISHER_EXEC_DB_NAME:-}
+      PUBLISHER_EXEC_DB_PASSWORD_FILE: /run/secrets/publisher-exec-db.password
+      PUBLISHER_SITE_READ_WEBHOOK_FILE: ${PUBLISHER_SITE_READ_WEBHOOK_FILE:-}
+      # The write webhook is the file named in publisher.targets.secret_file (sterbrust_publisher_webhook) in this directory.
+      PUBLISHER_SECRETS_DIR: /run/secrets
+    command: ["python", "-m", "publisher.prices.worker"]
+    mem_limit: 512m
+    stop_grace_period: 90s
+    volumes:
+      - ./runtime-secrets:/run/secrets:ro
+      - ./deployment-contract.json:/run/config/deployment-contract.json:ro
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
   # MCP server of the publisher (ADR-028, ТЗ 5.2, stage Э1): reads SKU and the site, changes nothing.  Not started by default.
   # It listens on loopback.  For the NetBird address set PUBLISHER_MCP_HOST to the VM's NetBird address (check at deploy).
   publisher-mcp:

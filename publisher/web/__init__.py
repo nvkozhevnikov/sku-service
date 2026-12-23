@@ -40,6 +40,15 @@ def build_client_store(ctx):
     return ClientStore(db_config, connection_factory=getattr(ctx.store, "connection_factory", None))
 
 
+def build_price_store(ctx):
+    """Price stage on the panel database, or None when this panel has no PostgreSQL."""
+    db_config = getattr(getattr(ctx, "store", None), "config", None)
+    if db_config is None:
+        return None
+    from ..prices.store import PanelStore
+    return PanelStore(db_config, connection_factory=getattr(ctx.store, "connection_factory", None))
+
+
 def mount(app, ctx) -> None:
     switches = config.load()
     app.state.publisher_switches = switches
@@ -50,7 +59,10 @@ def mount(app, ctx) -> None:
     if switches.enabled:
         from .router import register
         app.state.client_store = build_client_store(ctx)
+        app.state.price_store = build_price_store(ctx)
         register(app, ctx, switches)
+        from .prices import register as register_prices
+        register_prices(app, ctx, switches)
     if switches.supply_channels_enabled and service is not None:
         from supply_channels.runtime import start_worker_thread
         app.state.channel_worker_stop = start_worker_thread(service)

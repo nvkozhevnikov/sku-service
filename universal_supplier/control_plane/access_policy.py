@@ -28,6 +28,7 @@ PERMISSIONS = {
     "publisher.read": "Публикации: просмотр",
     "publisher.draft": "Публикации: черновики планов",
     "publisher.approve": "Публикации: утверждение планов",
+    "publisher.revert": "Публикации: откат записанных цен",
     "publisher.rules.manage": "Публикации: правила цены, наличия, плашек",
     "publisher.standing_rules.manage": "Публикации: постоянные правила",
     "publisher.mcp.manage": "Публикации: клиенты MCP",
@@ -45,6 +46,15 @@ LEGACY_READ = frozenset(k for k in PERMISSIONS if k.endswith(".read") and not k.
 
 PRICE_PROCESS_ROUTE = re.compile(
     r"/prices/(?:[a-z][a-z0-9_-]{1,63}/(?:fetch|upload|test)|[a-z][a-z0-9_-]{1,63}/runs/[0-9]+/reprocess|brands/[0-9]+/(?:upload|fetch))")
+
+# Price stage of the publisher (ADR-030).  Settings, ownership, locks and the target need publisher.rules.manage: a new
+# write route under /publisher/prices is manage-only until it is listed here.
+PUBLISHER_PRICE_ROUTES = tuple((re.compile(f"/publisher/prices/(?:{pattern})"), permission) for pattern, permission in (
+    (r"connection/check|rules/[0-9]+/check|plans/[0-9]+/cancel", "publisher.draft"),
+    (r"plans/[0-9]+/approve|rules/[0-9]+/stop|rules/[0-9]+/auto/revoke|target/disable|runs/[0-9]+/reconcile|rows/[0-9]+/accept", "publisher.approve"),
+    (r"runs/[0-9]+/revert", "publisher.revert"),
+    (r"rules/[0-9]+/auto", "publisher.standing_rules.manage"),
+))
 
 
 def allowed(user, permission):
@@ -81,6 +91,10 @@ def request_permission(path, method):
             return "channels.upload"
         if path.startswith(("/publisher/channels", "/publisher/files/")):
             return "channels.manage" if write else "publisher.read"
+        if path == "/publisher/prices" or path.startswith("/publisher/prices/"):
+            if not write:
+                return "publisher.read"
+            return next((name for route, name in PUBLISHER_PRICE_ROUTES if route.fullmatch(path)), "publisher.rules.manage")
         return "accounts.admin" if write else "publisher.read"   # a new write page fails closed
     if path.startswith(("/competitor-monitoring", "/news", "/api/competitor-monitoring", "/cabinet/competitor-runs")):
         return "competitor.collect" if write else "competitor.read"
