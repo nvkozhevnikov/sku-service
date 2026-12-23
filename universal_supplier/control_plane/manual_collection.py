@@ -16,7 +16,7 @@ import subprocess
 from .supplier_automation import digest, settings_for, validate_settings, rate_for
 from .host_fetch import MANUAL_POLICIES, host_key, policy_digest
 from .rate_control import DomainRatePolicy
-from universal_supplier.adapters import cnc1_metalcraft, stanko_tech
+from universal_supplier.adapters import cnc1_metalcraft, stanko_tech, yumz
 from universal_supplier.adapters.ivstankomaster import CODE as IVSTANKOMASTER
 
 KIND = 'authenticated-manual-collection/v1'
@@ -27,6 +27,7 @@ MAX_MANUAL_HOURS = 24
 MANUAL_SOURCE_MINIMUMS = {
     IVSTANKOMASTER: 2, cnc1_metalcraft.CODE: cnc1_metalcraft.MIN_PAUSE,
     stanko_tech.CODE: stanko_tech.MIN_PAUSE,
+    yumz.CODE: yumz.MIN_PAUSE,
 }
 
 
@@ -188,6 +189,8 @@ class ManualRequest:
             require(rate['max_concurrency']==1, 'Для Ивстанкомастер нужен один поток')
         if code==cnc1_metalcraft.CODE:
             require(rate['max_concurrency']==1, 'Для CNC1 нужен один поток')
+        if code==yumz.CODE:
+            require(rate['max_concurrency']==1, 'Для ЮМЗ нужен один поток')
         if code==stanko_tech.CODE:
             require(rate['max_concurrency']==1, 'Для Станко-Тех нужен один поток')
         self.nonce=secrets.token_hex(16)

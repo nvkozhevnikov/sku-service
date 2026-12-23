@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 from .source_jobs import validate_url
 from universal_supplier.full_supplier_collection import ROOT_SITEMAPS, _safe_source_url
 from universal_supplier.ltt_uss_capture import SOURCE_HOSTS, safe_source_url, is_product_candidate
-from universal_supplier.adapters import cnc1_metalcraft, stanko_tech
+from universal_supplier.adapters import cnc1_metalcraft, stanko_tech, yumz
 from universal_supplier.adapters.kami import HOST as kami_host, BASE as kami_base
 from universal_supplier.adapters.ivstankomaster import (
     CODE as IVSTANKOMASTER, HOST as IV_HOST, BASE as IV_BASE, CATEGORY as IV_CATEGORY,
@@ -19,9 +19,10 @@ from universal_supplier.adapters.ivstankomaster import (
 HOSTS={**{k:urlsplit(v).hostname for k,v in ROOT_SITEMAPS.items()},
        **{k:next(iter(v)) for k,v in SOURCE_HOSTS.items()}, 'kami':kami_host,
        'partner_st':'partner-st.ru','optimum':'optimum.su', IVSTANKOMASTER:IV_HOST,
-       cnc1_metalcraft.CODE:cnc1_metalcraft.HOST, stanko_tech.CODE:stanko_tech.HOST}
+       cnc1_metalcraft.CODE:cnc1_metalcraft.HOST, stanko_tech.CODE:stanko_tech.HOST, yumz.CODE:yumz.HOST}
 
 def root_urls(code):
+    if code==yumz.CODE:return [yumz.BASE+yumz.ROOT]
     if code==stanko_tech.CODE:return [stanko_tech.BASE+stanko_tech.ROOT]
     if code==cnc1_metalcraft.CODE:return [cnc1_metalcraft.BASE+cnc1_metalcraft.ROOT]
     if code==IVSTANKOMASTER:return [IV_BASE+'/category']
@@ -29,6 +30,7 @@ def root_urls(code):
     return [ROOT_SITEMAPS.get(code,'https://'+HOSTS[code]+'/sitemap.xml')]
 
 def validate_node(code,url):
+    if code==yumz.CODE:return yumz.checked_url(url)
     if code==stanko_tech.CODE:return stanko_tech.checked_url(url)
     if code==cnc1_metalcraft.CODE:return cnc1_metalcraft.checked_url(url)
     if code==IVSTANKOMASTER:return checked_iv_url(url, IV_CATEGORY)
@@ -47,6 +49,7 @@ def validate_node(code,url):
 
 def decode_node(code,url,body):
     """Return (child discovery nodes, provisional product entries)."""
+    if code==yumz.CODE:return yumz.decode_catalog(url,body)
     if code==stanko_tech.CODE:return stanko_tech.decode_catalog(url,body)
     if code==cnc1_metalcraft.CODE:
         children,products,_=cnc1_metalcraft.decode_catalog(url,body)

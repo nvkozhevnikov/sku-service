@@ -69,6 +69,9 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
     elif code=='stanko_tech':
         from test_stanko_tech import URL,card
         body,url,charset,_=card().encode(),URL,'utf-8',None
+    elif code=='yumz':
+        from test_yumz import URL, CARD
+        body,url,charset,_=CARD.encode(),URL,'utf-8',None
     elif page is not None:
         body,url,charset=page
     else:body,url,charset,_=saved_case(code)
@@ -144,7 +147,9 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
                 if target==CATEGORY:
                     return HttpResponse(target,200,'text/html',listing().encode())
             if target in root_urls(code):
-                if code=='kami':
+                if code=='yumz':
+                    content=f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>{url}</loc></url></urlset>'
+                elif code=='kami':
                     content=f'<div class="productCard"><a class="productCard__name" href="{url}">Machine</a></div>'
                 elif code=='ivstankomaster':
                     content=f'<a href="{url}">Machine</a>'
@@ -171,7 +176,7 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
     return run,job,backend,calls,url
 
 
-@pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster','cnc1_metalcraft','stanko_tech'))
+@pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster','cnc1_metalcraft','stanko_tech','yumz'))
 def test_manual_catalogue_products_retry_transient_http_with_actual_adapter(code):
     run,_,backend,calls,url=setup(code,'DISCOVERY',new_search=True,
                                  rate_options={'max_attempts':2},first_product_status=502)
@@ -184,7 +189,7 @@ def test_manual_catalogue_products_retry_transient_http_with_actual_adapter(code
     assert not result['matching_applied'] and not result['deactivation_allowed']
 
 
-@pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster','cnc1_metalcraft','stanko_tech'))
+@pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster','cnc1_metalcraft','stanko_tech','yumz'))
 def test_manual_new_search_uses_real_adapter_after_discovery(code):
     robots='User-agent: *\nAllow: /\n'
     if code=='stanko_tech':
