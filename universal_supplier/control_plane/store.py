@@ -94,8 +94,8 @@ def product_where(filters: ProductFilters) -> tuple[str, list[Any]]:
     if filters.media in {"complete", "missing"}:
         clauses.append("media.image_count>0" if filters.media == "complete" else "media.image_count=0")
     if filters.search:
-        clauses.append("(sp.external_id ILIKE %s OR sp.sku ILIKE %s OR sp.name ILIKE %s OR pid.own_model ILIKE %s OR pid.reference_model ILIKE %s OR pid.best_sterbrust_id ILIKE %s)")
-        params.extend([like_contains(filters.search)] * 6)
+        clauses.append("(sp.external_id ILIKE %s OR sp.sku ILIKE %s OR sp.name ILIKE %s OR sp.brand_raw ILIKE %s OR pid.own_model ILIKE %s OR pid.reference_model ILIKE %s OR pid.best_sterbrust_id ILIKE %s)")
+        params.extend([like_contains(filters.search)] * 7)
     issue={
         "without_price":"o.price IS NULL","zero_price":"o.price=0","without_currency":"o.currency IS NULL",
         "without_sku":"nullif(btrim(sp.sku),'') IS NULL","without_brand":"nullif(btrim(sp.brand_raw),'') IS NULL",
@@ -140,6 +140,23 @@ DASHBOARD_SQL = """SELECT s.id,s.code,s.name,s.enabled,s.base_url,s.rate_setting
                     ORDER BY (status IN ('queued','running')) DESC,id DESC LIMIT 1) active ON true
                 LEFT JOIN supplier_schedules ss ON ss.supplier_id=s.id
                 ORDER BY s.name,s.id"""
+
+
+# The collection journal: runs, and jobs that never got a run.
+RUN_ENTRIES = """SELECT cr.id,cr.supplier_id,cr.started_at AS display_at,'run' AS entry_type,
+    cr.status,cr.status='running' AND EXISTS (
+        SELECT 1 FROM crawl_jobs j WHERE j.crawl_run_id=cr.id AND j.status='running'
+          AND j.lease_expires_at<now() AND j.settings_snapshot ? 'manual_collection'
+    ) AS manual_job_expired
+FROM crawl_runs cr
+UNION ALL
+SELECT j.id,j.supplier_id,coalesce(j.started_at,j.created_at),'job',j.status,
+    coalesce(j.status='running' AND j.lease_expires_at<now()
+             AND j.settings_snapshot ? 'manual_collection',false)
+FROM crawl_jobs j WHERE j.crawl_run_id IS NULL"""
+RUN_ENTRIES_WHERE = """FROM entries e JOIN suppliers s ON s.id=e.supplier_id
+                WHERE (%s='' OR s.code=%s)
+                  AND (%s='' OR CASE WHEN e.manual_job_expired THEN 'lease_expired' ELSE e.status END=%s)"""
 
 
 class PostgresControlPlaneStore:
@@ -420,7 +437,8 @@ class PostgresControlPlaneStore:
             return history
 
 
-    def runs(self, limit: int = 100, job_status=None) -> list[dict]:
+    def runs(self, limit: int | None = 100, job_status=None) -> list[dict]:
+        """Newest runs and jobs without a run; ``limit=None`` reads the whole journal."""
         with self._connect() as connection, connection.cursor() as cursor:
             if job_status in ('queued','running'):
                 cursor.execute("""SELECT j.*,s.name AS supplier_name,s.code AS supplier_code,'job' AS entry_type
@@ -448,22 +466,8 @@ class PostgresControlPlaneStore:
         # Sort narrow rows first. Read run metadata only for entries on the page.
         direction = "ASC" if oldest else "DESC"
         with self._connect() as connection, connection.cursor() as cursor:
-            cursor.execute(f"""WITH entries AS (
-                SELECT cr.id,cr.supplier_id,cr.started_at AS display_at,'run' AS entry_type,
-                    cr.status,cr.status='running' AND EXISTS (
-                        SELECT 1 FROM crawl_jobs j WHERE j.crawl_run_id=cr.id AND j.status='running'
-                          AND j.lease_expires_at<now() AND j.settings_snapshot ? 'manual_collection'
-                    ) AS manual_job_expired
-                FROM crawl_runs cr
-                UNION ALL
-                SELECT j.id,j.supplier_id,coalesce(j.started_at,j.created_at),'job',j.status,
-                    coalesce(j.status='running' AND j.lease_expires_at<now()
-                             AND j.settings_snapshot ? 'manual_collection',false)
-                FROM crawl_jobs j WHERE j.crawl_run_id IS NULL
-            ), page AS MATERIALIZED (
-                SELECT e.*,s.name AS supplier_name FROM entries e JOIN suppliers s ON s.id=e.supplier_id
-                WHERE (%s='' OR s.code=%s)
-                  AND (%s='' OR CASE WHEN e.manual_job_expired THEN 'lease_expired' ELSE e.status END=%s)
+            cursor.execute(f"""WITH entries AS ({RUN_ENTRIES}), page AS MATERIALIZED (
+                SELECT e.*,s.name AS supplier_name {RUN_ENTRIES_WHERE}
                 ORDER BY e.display_at {direction},e.entry_type,e.id {direction} LIMIT %s OFFSET %s
             )
             SELECT p.*,p.display_at AS started_at,cr.finished_at,cr.fetched_count,cr.metadata,
@@ -474,6 +478,12 @@ class PostgresControlPlaneStore:
             ORDER BY p.display_at {direction},p.entry_type,p.id {direction}""",
                            (supplier, supplier, status, status, limit, offset))
             return list(cursor.fetchall())
+
+    def filtered_runs_total(self, *, status, supplier) -> int:
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.execute(f"WITH entries AS ({RUN_ENTRIES}) SELECT count(*) AS total {RUN_ENTRIES_WHERE}",
+                           (supplier, supplier, status, status))
+            return cursor.fetchone()["total"]
 
     def matching_runs(self, limit=30) -> list[dict]:
         with self._connect() as connection, connection.cursor() as cursor:

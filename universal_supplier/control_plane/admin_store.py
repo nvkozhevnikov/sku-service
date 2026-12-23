@@ -160,6 +160,10 @@ def identity_snapshot(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+REVIEW_FROM = """review_cases rc JOIN source_products sp ON sp.id=rc.source_product_id JOIN suppliers s ON s.id=sp.supplier_id
+                 LEFT JOIN product_identity_decisions pid ON pid.source_product_id=sp.id"""
+
+
 class PostgresAdminStore:
     def __init__(self, config: PostgresConfig, *, connection_factory=None) -> None:
         self.config = config
@@ -383,7 +387,8 @@ class PostgresAdminStore:
             result["by_decision"] = {row["resolved_decision_class"]: row["count"] for row in q.fetchall()}
             return result
 
-    def review_cases(self, *, status: str = "", supplier: str = "", decision: str = "", assignee: str = "", brand: str = "", category: str = "", opened_from: str = "", opened_to: str = "", limit: int = 200) -> list[dict]:
+    @staticmethod
+    def _review_where(*, status: str = "", supplier: str = "", decision: str = "", assignee: str = "", brand: str = "", category: str = "", opened_from: str = "", opened_to: str = "") -> tuple[str, list[Any]]:
         clauses = ["1=1"]; params: list[Any] = []
         if status: clauses.append("rc.lifecycle_status=%s"); params.append(status)
         if supplier: clauses.append("s.code=%s"); params.append(supplier)
@@ -396,14 +401,46 @@ class PostgresAdminStore:
         opened_to_date = parse_filter_date(opened_to, "открыто по")
         if opened_from_date: clauses.append("rc.opened_at::date >= %s::date"); params.append(opened_from_date)
         if opened_to_date: clauses.append("rc.opened_at::date <= %s::date"); params.append(opened_to_date)
-        qtext = " AND ".join(clauses)
+        return " AND ".join(clauses), params
+
+    def review_cases(self, *, limit: int | None = None, offset: int = 0, **filters: str) -> list[dict]:
+        """The filtered queue in its working order; without ``limit`` the whole filtered set (exports)."""
+        where, params = self._review_where(**filters)
         with self._connect() as c, c.cursor() as q:
-            q.execute(f"""SELECT rc.*,sp.external_id,sp.name,sp.brand_raw,sp.sku,s.code AS supplier_code,s.name AS supplier_name,u.display_name AS assignee_name
-                          FROM review_cases rc JOIN source_products sp ON sp.id=rc.source_product_id JOIN suppliers s ON s.id=sp.supplier_id
-                           LEFT JOIN app_users u ON u.id=rc.assigned_to_user_id
-                           LEFT JOIN product_identity_decisions pid ON pid.source_product_id=sp.id WHERE {qtext}
-                          ORDER BY CASE WHEN rc.lifecycle_status='RESOLVED' THEN 1 ELSE 0 END,rc.priority_rank,rc.updated_at,rc.id LIMIT %s""", (*params, limit))
-            return list(q.fetchall())
+            return self._review_rows(q, where, params, limit, offset)
+
+    @staticmethod
+    def _review_rows(q, where: str, params: list[Any], limit: int | None, offset: int) -> list[dict]:
+        q.execute(f"""SELECT rc.*,sp.external_id,sp.name,sp.brand_raw,sp.sku,s.code AS supplier_code,s.name AS supplier_name,u.display_name AS assignee_name
+                      FROM {REVIEW_FROM} LEFT JOIN app_users u ON u.id=rc.assigned_to_user_id WHERE {where}
+                      ORDER BY CASE WHEN rc.lifecycle_status='RESOLVED' THEN 1 ELSE 0 END,rc.priority_rank,rc.updated_at,rc.id
+                      LIMIT %s OFFSET %s""", (*params, limit, offset))
+        return list(q.fetchall())
+
+    def review_page(self, *, page: int, page_size: int, **filters: str) -> dict:
+        """One page and the exact total of the same filtered set; a page past the end becomes the last one."""
+        where, params = self._review_where(**filters)
+        with self._connect() as c, c.cursor() as q:
+            q.execute(f"SELECT count(*) AS total FROM {REVIEW_FROM} WHERE {where}", params)
+            total = q.fetchone()["total"]
+            pages = max(1, (total + page_size - 1) // page_size); page = min(page, pages)
+            rows = self._review_rows(q, where, params, page_size, (page - 1) * page_size)
+        return {"items": rows, "total": total, "page": page, "pages": pages, "page_size": page_size}
+
+    def next_review_case(self, case_id: int, **filters: str) -> int | None:
+        """The case after ``case_id`` in the same filtered queue, else the first one; call it before the
+        decision, because a decision moves the case.  Unless the filter names a status, only cases that wait
+        for a decision count."""
+        status = filters.get("status", "")
+        if status == "RESOLVED": return None
+        where, params = self._review_where(**filters)
+        if not status: where += " AND rc.lifecycle_status IN ('OPEN','ASSIGNED','REOPENED_SOURCE_CHANGED')"
+        with self._connect() as c, c.cursor() as q:
+            q.execute(f"""SELECT rc.id FROM {REVIEW_FROM} LEFT JOIN review_cases cur ON cur.id=%s WHERE {where} AND rc.id<>%s
+                          ORDER BY coalesce((rc.priority_rank,rc.updated_at,rc.id)>(cur.priority_rank,cur.updated_at,cur.id),false) DESC,
+                                   rc.priority_rank,rc.updated_at,rc.id LIMIT 1""", (case_id, *params, case_id))
+            row = q.fetchone()
+        return int(row["id"]) if row else None
 
     def review_case(self, case_id: int) -> dict | None:
         with self._connect() as c, c.cursor() as q:
@@ -571,6 +608,14 @@ class PostgresAdminStore:
         return result
 
 
+def _memory_scope(cases: list[dict], filters: dict[str, str]) -> list[dict]:
+    """Status, supplier, reason and brand filters for the in-memory double."""
+    keys = {"status": "lifecycle_status", "supplier": "supplier_code", "decision": "automatic_decision"}
+    brand = filters.get("brand", "").lower()
+    return [c for c in cases if all(not filters.get(k) or c.get(field) == filters[k] for k, field in keys.items())
+            and brand in str(c.get("brand_raw") or "").lower()]
+
+
 class InMemoryAdminStore:
     """Security/review QA double; never used by the production app factory."""
     def __init__(self, users: list[dict] | None = None, cases: list[dict] | None = None) -> None:
@@ -610,7 +655,15 @@ class InMemoryAdminStore:
     def generate_review_cases(self): return {"inserted":0,"unchanged":len(self._cases),"reopened":0}
     def review_counts(self):
         return {"open":sum(c.get("lifecycle_status")!="RESOLVED" for c in self._cases),"resolved":sum(c.get("lifecycle_status")=="RESOLVED" for c in self._cases),"postponed":sum(c.get("lifecycle_status")=="POSTPONED" for c in self._cases),"reopened":sum(c.get("lifecycle_status")=="REOPENED_SOURCE_CHANGED" for c in self._cases),"conflicts":sum(c.get("lifecycle_status")!="RESOLVED" and c.get("automatic_decision")=="CONFLICT" for c in self._cases),"new_candidates":sum(c.get("lifecycle_status")!="RESOLVED" and c.get("automatic_decision")=="SAFE_NEW_PRODUCT_CANDIDATE" for c in self._cases),"by_decision":{}}
-    def review_cases(self,**filters): return self._cases
+    def review_cases(self,*,limit=None,offset=0,**filters): return _memory_scope(self._cases,filters)[offset:None if limit is None else offset+limit]
+    def review_page(self,*,page,page_size,**filters):
+        rows=self.review_cases(**filters); pages=max(1,(len(rows)+page_size-1)//page_size); page=min(page,pages)
+        return {"items":rows[(page-1)*page_size:page*page_size],"total":len(rows),"page":page,"pages":pages,"page_size":page_size}
+    def next_review_case(self,case_id,**filters):
+        if filters.get("status")=="RESOLVED": return None
+        rows=[c["id"] for c in self.review_cases(**filters) if c["id"]==case_id or filters.get("status") or c.get("lifecycle_status") in {"OPEN","ASSIGNED","REOPENED_SOURCE_CHANGED"}]
+        at=rows.index(case_id) if case_id in rows else -1
+        return next(iter(rows[at+1:]+rows[:max(at,0)]),None)
     def review_case(self,case_id):
         item=next((deepcopy(c) for c in self._cases if c["id"]==case_id),None)
         if item is not None:

@@ -10,6 +10,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from ..collection_diagnostics import journal_rows, stop_summary
 from ..collection_filters import COLLECTION_STATUSES, RUN_PAGE_SIZE, date_key, run_status, select_suppliers, supplier_filter
+from ..list_query import with_query
 from ..presentation import run_collection_progress
 from ..web import is_id, MUTATING_ROLES, safe_http_url
 
@@ -47,19 +48,20 @@ def register(app, ctx) -> None:
                       reverse=order == "newest")
             status = legacy_status
             page = 1
-            has_next = False
+            offset, total, has_next = 0, len(rows), False
         elif not getattr(type(store), "read_only", False) and callable(getattr(type(store), "filtered_runs", None)):
             rows = store.filtered_runs(status=status, supplier=supplier, oldest=order == "oldest",
-                                       limit=RUN_PAGE_SIZE + 1, offset=offset)
-            has_next = len(rows) > RUN_PAGE_SIZE
-            rows = rows[:RUN_PAGE_SIZE]
+                                       limit=RUN_PAGE_SIZE, offset=offset)
+            total = store.filtered_runs_total(status=status, supplier=supplier)
+            has_next = total > offset + RUN_PAGE_SIZE
         else:
             rows = [row for row in store.runs()
                     if (not status or status == run_status(row))
                     and (not supplier or supplier == row.get("supplier_code"))]
             rows.sort(key=lambda row: date_key(row.get("started_at") or row.get("created_at")),
                       reverse=order == "newest")
-            has_next = len(rows) > offset + RUN_PAGE_SIZE
+            total = len(rows)
+            has_next = total > offset + RUN_PAGE_SIZE
             rows = rows[offset:offset + RUN_PAGE_SIZE]
         selection = {"status": status, "supplier": supplier, "order": order}
         if job_id:
@@ -72,7 +74,9 @@ def register(app, ctx) -> None:
             request, runs=rows, active="runs", job_id=job_id, run_filters=selection,
             collection_statuses=COLLECTION_STATUSES, supplier_options=select_suppliers(store),
             page=page, previous_page=page_url(page - 1) if page > 1 else None,
-            next_page=page_url(page + 1) if has_next else None))
+            next_page=page_url(page + 1) if has_next else None,
+            export_query=with_query("", {"status": status, "supplier": supplier, "order": order}),
+            total=total, first_row=offset + 1 if rows else 0, last_row=offset + len(rows) if rows else 0))
         if requested_order in ("oldest", "newest"):
             response.set_cookie("runs_order", order, max_age=31536000, httponly=True,
                                 secure=request.url.scheme == "https", samesite="lax", path="/runs")
