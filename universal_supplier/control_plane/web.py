@@ -200,7 +200,7 @@ def create_app(*, store=None, queue=None, admin_store=None, stage6e_service=None
                session_secret: str | None = None, auth_required: bool | None = None,
                commercial_qa_service=None, competitor_service=None, competitor_collection=None,
                release_dispatch=None,cabinet_service=None,content_studio_options=None,manual_launcher=None,
-               price_list_service=None) -> FastAPI:
+               price_list_service=None, site_catalog_service=None) -> FastAPI:
     injected = store is not None; config = None
     if store is None:
         if os.environ.get("CONTROL_PLANE_DEMO_SNAPSHOT") == "YES":
@@ -235,6 +235,11 @@ def create_app(*, store=None, queue=None, admin_store=None, stage6e_service=None
     app.state.price_list_service = price_list_service
     if price_list_service is not None and price_lists_runtime.schedule_enabled():
         app.state.price_list_scheduler_stop = price_lists_runtime.start_scheduler_thread(price_list_service)
+    from universal_supplier.site_catalog import service as site_catalog
+    if site_catalog_service is None and site_catalog.enabled() and hasattr(store, "config"):
+        site_catalog_service = site_catalog.build_service(store.config, getattr(store, "connection_factory", None))
+    if site_catalog_service is not None and site_catalog.schedule_enabled():
+        app.state.site_catalog_scheduler_stop = site_catalog.start_scheduler_thread(site_catalog_service)
     app.state.competitor_monitoring_available = competitor_service is not None
     login_throttle = app.state.login_throttle = PostgresLoginThrottle(admin_store.config,connection_factory=getattr(admin_store,'connection_factory',None)) if isinstance(admin_store, PostgresAdminStore) else LoginThrottle()
     app.mount("/static", StaticFiles(directory=PACKAGE / "static"), name="static")
@@ -288,6 +293,7 @@ def create_app(*, store=None, queue=None, admin_store=None, stage6e_service=None
             "final_rc_available": bool(os.environ.get("FINAL_RC_ARTIFACTS_DIR")),
             "monitoring_available": competitor_service is not None,
             "price_lists_available": price_list_service is not None,
+            "site_catalog_available": site_catalog_service is not None,
             "cabinet_available":cabinet_service is not None,
             "release_replay_available": release_dispatch is not None,
             "control_plane_read_only": read_only_source,
@@ -482,11 +488,11 @@ def create_app(*, store=None, queue=None, admin_store=None, stage6e_service=None
         context=context, current_user=current_user, guard=guard, login_throttle=login_throttle,
         manual_launcher=manual_launcher, page_error=page_error, preview_root=preview_root, queue=queue,
         signer=signer, stage6e_service=stage6e_service, store=store, templates=templates,
-        xml_service=xml_service, price_list_service=price_list_service,
+        xml_service=xml_service, price_list_service=price_list_service, site_catalog_service=site_catalog_service,
     )
-    from .routes import products, suppliers, commercial_qa, runs, scheduler, previews, settings, exports, parser_tools, users, prices, publisher_mount
+    from .routes import products, suppliers, commercial_qa, runs, scheduler, previews, settings, exports, parser_tools, users, site_catalog as site_catalog_routes, prices, publisher_mount
     # products must run first: it publishes ctx.filtered_review_cases for exports.
-    for group in (products, suppliers, commercial_qa, runs, scheduler, previews, settings, exports, parser_tools, users, prices, publisher_mount):
+    for group in (products, suppliers, commercial_qa, runs, scheduler, previews, settings, exports, parser_tools, users, site_catalog_routes, prices, publisher_mount):
         group.register(app, ctx)
 
     def final_release_store():

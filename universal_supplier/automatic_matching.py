@@ -13,6 +13,7 @@ from functools import lru_cache
 
 from sterbrust_matching.matching import match_product
 from sterbrust_matching.product_identity import classify_model_role, REFERENCE_MODEL
+from .link_checks import TARGET_GONE
 from .matching_service import RegistryContext, _candidate, _source, match_cards, nonidentifying_model
 from .matching_input import observed_series_parent
 from .pinned import TARGET_HOST, TARGET_PORT, UNIFIED_RC_DATABASE
@@ -97,7 +98,8 @@ def plan_card(card, registry: RegistryContext, existing=None, *, active=True,
         return {**base, "bucket": "REVIEW", "reason": "UNSTABLE_SOURCE_IDENTITY"}
     card = hydrate_card(card, registry)
     if target and target not in registry.products:
-        return {**base, "bucket": "REVIEW", "reason": "EXISTING_TARGET_NOT_IN_ACTIVE_REGISTRY"}
+        # The site card is gone or switched off.  The link stays, but a person has to see it.
+        return {**base, "bucket": "CONFLICT", "reason": TARGET_GONE, "write_action": "PRESERVE_EXISTING"}
     if target:
         result = match_product(_source(card), [], existing_link=_candidate(registry.products[target]),
             existing_link_origin=existing.get("origin_match_method", ""),

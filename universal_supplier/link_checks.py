@@ -12,6 +12,7 @@ import json
 from dataclasses import asdict, is_dataclass
 
 CONFIRMED, REVIEW, CONFLICT = "CONFIRMED", "REVIEW", "CONFLICT"
+TARGET_GONE = "EXISTING_TARGET_NOT_IN_ACTIVE_REGISTRY"      # the linked site card is switched off or deleted
 OUTCOMES = {"AUTO": CONFIRMED, "REVIEW": REVIEW, "CONFLICT": CONFLICT}      # planner bucket -> stored outcome
 
 

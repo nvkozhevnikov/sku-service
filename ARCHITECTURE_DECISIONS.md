@@ -196,3 +196,15 @@ Accepted for development 2026-12-22 (ТЗ E2.1). The first writing stage of the 
 **Engine edit (changes the engine fingerprint once).** `universal_supplier/control_plane/access_policy.py`: the permission `publisher.revert` and the path rules of `/publisher/prices`. The navigation template also changed; templates are not part of the fingerprint.
 
 **Not verified on the live site:** `catalog.priceType.list`, `method.get`, `catalog.price.update`, the webhook rights, and whether the site recalculates other price types when BASE changes. The executor compares the other price records before and after and stops if one moved.
+
+## ADR-031 — The site catalogue is refreshed as a whole, compared first and loaded in one transaction
+
+Accepted for development 2026-12-24. Code: `universal_supplier/site_catalog/`, `routes/site_catalog.py`. Guide: [docs/SITE_CATALOG.md](docs/SITE_CATALOG.md). No migration: `sterbrust_snapshot_runs` (006) holds the runs.
+
+1. **Read by ID, not by page.** The ID list comes first and is checked against the site's total; cards are then asked for by ID. A card added or deleted during a 20-minute read cannot shift the pages.
+2. **Compare, then load.** The snapshot waits in a file whose SHA-256 is in the run. A person sees the difference. Hard checks refuse a snapshot that looks broken.
+3. **Nothing is deleted.** A gone card becomes `active=false`, a lost supplier article too. A saved link to a gone card stays and becomes a `CONFLICT` link check: it is queued and the price publisher does not use it. Before, the planner found such links but stored nothing.
+4. **`N` is an unset checkbox.** It is not stored as a property value.
+5. **One web process is assumed**, as for the price-list scheduler; the database lock still allows only one refresh.
+
+**Engine edits (change the engine fingerprint once):** `automatic_matching.py`, `link_checks.py`, `control_plane/{web,access_policy,admin_store}.py`, `price_lists/site_reader.py` (one more `*.list` method), the new package and route.

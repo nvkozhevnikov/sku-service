@@ -30,7 +30,7 @@ PATH_VALUES = {"supplier_id": "1", "case_id": "1", "rule_id": "1", "mapping_id":
                "brand_id": "1", "action": "save"}
 PARALLEL_COLLECTION_ROUTES = {"/suppliers/manual-parallel", "/suppliers/manual-parallel/resume"}
 ADMIN_ONLY = {
-    "/roles", "/users", "/users/{user_id}/profile", "/users/{user_id}/reset-password",
+    "/site-catalog/{run_id}/load", "/roles", "/users", "/users/{user_id}/profile", "/users/{user_id}/reset-password",
     '/suppliers/{supplier_id}/parsing','/suppliers/{supplier_id}/parsing/approve-host',
     *PARALLEL_COLLECTION_ROUTES,
     "/suppliers/{supplier_id}/enabled", "/suppliers/{supplier_id}/data-quality-policy",

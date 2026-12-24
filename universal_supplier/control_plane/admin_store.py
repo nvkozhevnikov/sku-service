@@ -15,7 +15,7 @@ from typing import Any
 
 from universal_supplier.postgres import PostgresConfig
 from universal_supplier.effective_identity import effective_identity_mapping_sql
-from universal_supplier.link_checks import link_conflict_sql
+from universal_supplier.link_checks import TARGET_GONE, link_conflict_sql
 from sterbrust_matching.normalization import normalize_brand, normalize_model, normalize_model_strict, normalized_name
 from sterbrust_matching.product_identity import classify_product_kind
 from .security import AuthUser, normalize_username
@@ -109,10 +109,14 @@ def plan_link_conflict_sync(*, lifecycle: str | None, shown_check_id: object, ch
 
 def link_conflict_explanation(row: dict[str, Any]) -> dict[str, Any]:
     """The case text of a contradicted link: which product is saved, what disagrees and what stopped."""
+    summary = (f"Карточка Sterbrust {row['link_target']} выключена или удалена на сайте. Связь не изменена, но цены по ней не "
+               "записываются. Выберите другой товар или подтвердите, что связь нужна."
+               if row["link_reason"] == TARGET_GONE else
+               f"Сохранённая связь с товаром Sterbrust {row['link_target']} противоречит свежим данным. Связь не изменена, "
+               "но цены по ней не записываются. Подтвердите этот товар или выберите другой.")
     return {**explanation_for({**row, "conflicts": row["link_conflicts"], "decision_reason": row["link_reason"],
                                "rule_version": row["link_policy"], "decision": "CONFLICT"}),
-            "summary": f"Сохранённая связь с товаром Sterbrust {row['link_target']} противоречит свежим данным. Связь не изменена, "
-                       "но цены по ней не записываются. Подтвердите этот товар или выберите другой.",
+            "summary": summary,
             "link_check": {"id": row["link_check_id"], "sterbrust_product_id": row["link_target"]},
             "proposal_policy": "Предложен товар, с которым карточка связана сейчас."}
 

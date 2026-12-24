@@ -1,0 +1,56 @@
+{% extends 'base.html' %}
+{% block content %}
+{% set m = run.metadata if run else {} %}{% set r = m.get('report') %}{% set working = m.get('stage') in ['READING','APPLYING'] %}
+{% if working %}<meta http-equiv="refresh" content="15">{% endif %}
+<div class="pagehead"><div><span class="eyebrow">КАТАЛОГ И СВЯЗИ</span><h2>Каталог сайта</h2>
+<p>SKU хранит копию карточек сайта и сопоставляет с ней товары поставщиков. Сайт только читается.</p></div>
+{% if can_read and not working %}<form method="post" action="/site-catalog/read"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button>Обновить каталог сайта</button></form>{% endif %}</div>
+<section class="panel"><h3>Копия в SKU</h3>
+<table><tbody>
+<tr><th>Дата снимка</th><td>{% if summary.synced_at %}{{summary.synced_at|msk}}{% else %}каталог не загружен{% endif %}</td></tr>
+<tr><th>Карточек</th><td>{{summary.total}}, из них активных {{summary.active}}</td></tr>
+<tr><th>Расписание</th><td>{{'включено: ночью, без предупреждений загружается само' if schedule else 'выключено'}}</td></tr>
+</tbody></table></section>
+{% if run %}
+<section class="panel"><h3>Снимок №{{run.id}}: {{stage_labels.get(m.stage, m.stage)}}</h3>
+{% if working %}
+<p role="status">{% if m.get('progress') and m.progress.total %}Готово {{m.progress.done}} из {{m.progress.total}}.{% else %}Читаем список карточек, разделов и свойств.{% endif %} Чтение сайта занимает 20–30 минут. Страница обновляется сама.</p>
+{% endif %}
+{% if m.get('error') %}<p class="notice error">{{m.error}}</p>{% endif %}
+{% for text in m.get('blockers') or [] %}<p class="notice error">{{text}} Загрузить такой снимок нельзя.</p>{% endfor %}
+{% for text in m.get('warnings') or [] %}<p class="notice warning">{{text}}</p>{% endfor %}
+{% if r %}{% set c = r.counts %}
+<div class="tablewrap"><table><thead><tr><th>Что изменится</th><th>Карточек</th></tr></thead><tbody>
+<tr><td>Прочитано с сайта</td><td>{{c.read}}, активных {{c.active}} (в SKU было {{r.before.active}})</td></tr>
+<tr><td>Новые</td><td>{{c.new}}</td></tr>
+<tr><td>Снова активны</td><td>{{c.restored}}</td></tr>
+<tr><td>Выключены на сайте</td><td>{{c.switched_off}}</td></tr>
+<tr><td>Нет на сайте — станут неактивными</td><td>{{c.gone}}</td></tr>
+<tr><td>Изменились основные поля</td><td>{{c.changed_key_fields}}{% for f,label in field_labels.items() if r.fields[f] %} · {{label|lower}} {{r.fields[f]}}{% endfor %}</td></tr>
+<tr><td>Изменились любые данные</td><td>{{c.changed}}</td></tr>
+<tr><td>Без изменений</td><td>{{c.unchanged}}</td></tr>
+<tr><td>Сохранённые связи с пропавшими карточками</td><td>{{c.linked_lost}} — связи останутся и уйдут на проверку</td></tr>
+<tr><td>Связанные карточки, у которых изменились основные поля</td><td>{{c.linked_changed}} — проверит следующий сбор поставщика</td></tr>
+</tbody></table></div>
+{% for key,label in [('linked_lost','Пропали, но связаны с товаром поставщика'),('lost','Станут неактивными'),('new','Новые')] if r.samples[key] %}
+<details><summary>{{label}}: примеры</summary><table><thead><tr><th>ID</th><th>Название</th><th></th></tr></thead><tbody>
+{% for s in r.samples[key] %}<tr><td>{{s.id}}</td><td>{{s.name}}</td><td>{{s.reason or ''}}{% if s.links %} · связей {{s.links}}{% endif %}{% if s.active is defined and not s.active %}неактивна{% endif %}</td></tr>{% endfor %}
+</tbody></table></details>{% endfor %}
+{% if r.samples.changed %}<details><summary>Изменились основные поля: примеры</summary><table><thead><tr><th>ID</th><th>Поле</th><th>В SKU</th><th>На сайте</th></tr></thead><tbody>
+{% for s in r.samples.changed %}{% for f in s.fields %}<tr><td>{{s.id}}</td><td>{{f.label}}</td><td>{{f.old or '—'}}</td><td>{{f.new or '—'}}</td></tr>{% endfor %}{% endfor %}
+</tbody></table></details>{% endif %}
+{% endif %}
+{% if m.get('applied') %}<p>Записано карточек: {{m.applied.written}}. Без изменений: {{m.applied.unchanged}}. Создано новых: {{m.applied.created}}. Стали неактивными, потому что их нет на сайте: {{m.applied.gone}}.</p>{% endif %}
+{% if m.get('link_checks') and m.link_checks.get('error') %}<p class="notice warning">{{m.link_checks.error}}</p>{% endif %}
+{% if m.stage=='READY' %}
+{% if can_apply %}<form method="post" action="/site-catalog/{{run.id}}/load"><input type="hidden" name="csrf_token" value="{{csrf_token}}">
+<label><input type="checkbox" name="confirm" value="true" required> Я проверил разницу. Загрузить снимок в SKU</label> <button>Загрузить каталог</button></form>
+<p>Загрузка идёт одной операцией. При ошибке останется прежний каталог. Снимок действует {{max_age}} часа.</p>
+{% else %}<p>Загрузить снимок может администратор.</p>{% endif %}{% endif %}
+{% if can_read and m.stage in ['READY','READING'] %}<form method="post" action="/site-catalog/{{run.id}}/cancel"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="secondary">Отменить</button></form>{% endif %}
+</section>
+{% if runs|length > 1 %}<section class="panel"><h3>История</h3><div class="tablewrap"><table><thead><tr><th>№</th><th>Начало</th><th>Запуск</th><th>Состояние</th><th>Карточек</th></tr></thead><tbody>
+{% for item in runs %}<tr><td>{{item.id}}</td><td>{{item.started_at|msk}}</td><td>{{'по расписанию' if item.metadata.trigger=='schedule' else 'вручную'}}</td><td>{{stage_labels.get(item.metadata.stage, item.metadata.stage)}}</td><td>{{item.discovered_count}}</td></tr>{% endfor %}
+</tbody></table></div></section>{% endif %}
+{% endif %}
+{% endblock %}
