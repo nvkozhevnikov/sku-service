@@ -96,6 +96,11 @@ def request_permission(path, method):
                 return "publisher.read"
             return next((name for route, name in PUBLISHER_PRICE_ROUTES if route.fullmatch(path)), "publisher.rules.manage")
         return "accounts.admin" if write else "publisher.read"   # a new write page fails closed
+    if path == "/site-catalog" or path.startswith("/site-catalog/"):
+        if not write:
+            return "catalog.read"
+        # Reading the site and dropping a snapshot change nothing in the catalog.  Loading it does: administrators only.
+        return "supplier.manage" if re.fullmatch(r"/site-catalog/(?:read|[0-9]+/cancel)", path) else "accounts.admin"
     if path.startswith(("/competitor-monitoring", "/news", "/api/competitor-monitoring", "/cabinet/competitor-runs")):
         return "competitor.collect" if write else "competitor.read"
     # Section exports carry the permission of the section they export, not xml.read.

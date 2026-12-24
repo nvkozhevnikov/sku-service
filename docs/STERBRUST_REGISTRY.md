@@ -1,5 +1,7 @@
 # Sterbrust registry
 
+The registry is refreshed from the panel since ADR-032: see [SITE_CATALOG.md](SITE_CATALOG.md). The text below describes the first snapshot.
+
 Primary source is the Sterbrust Bitrix REST API, iblock 48. The completed 2026-09-01 snapshot used only HTTP GET and the allowlisted methods `catalog.product.list`, `catalog.productProperty.list`, and `catalog.section.list`. POST, PUT, PATCH, DELETE, webhooks that write, imports, and admin changes were not used.
 
 The API uses `start` pagination with 50 products per page and reports `total`. The main `select[]=*` bulk response supplies 949 product fields, including dynamic `property<ID>` values, so no per-product detail requests were needed. Bitrix omits hidden properties 1272 and 1273 from the wildcard; a second compact paginated bulk pass selected only those identity fields. All passes independently returned 59,427 unique IDs.

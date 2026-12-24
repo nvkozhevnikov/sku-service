@@ -210,3 +210,15 @@ Accepted for development 2026-12-24. Extends ADR-030; migration 035.
 **Engine edit (changes the engine fingerprint once):** `universal_supplier/price_lists/parse.py`, `merge.py`, `output.py`.
 
 **Needed on the site before use:** the limiter `Sterbrust\Rest\PublisherUser` lets the write webhook change BASE only. It must also allow types 3 and 4.
+
+## ADR-032 — The site catalogue is refreshed as a whole, compared first and loaded in one transaction
+
+Accepted for development 2026-12-24. Code: `universal_supplier/site_catalog/`, `routes/site_catalog.py`. Guide: [docs/SITE_CATALOG.md](docs/SITE_CATALOG.md). No migration: `sterbrust_snapshot_runs` (006) holds the runs.
+
+1. **Read by ID, not by page.** The ID list comes first and is checked against the site's total; cards are then asked for by ID. A card added or deleted during a 20-minute read cannot shift the pages.
+2. **Compare, then load.** The snapshot waits in a file whose SHA-256 is in the run. A person sees the difference. Hard checks refuse a snapshot that looks broken.
+3. **Nothing is deleted.** A gone card becomes `active=false`, a lost supplier article too. A saved link to a gone card stays and becomes a `CONFLICT` link check: it is queued and the price publisher does not use it. Before, the planner found such links but stored nothing.
+4. **`N` is an unset checkbox.** It is not stored as a property value.
+5. **One web process is assumed**, as for the price-list scheduler; the database lock still allows only one refresh.
+
+**Engine edits (change the engine fingerprint once):** `automatic_matching.py`, `link_checks.py`, `control_plane/{web,access_policy,admin_store}.py`, `price_lists/site_reader.py` (one more `*.list` method), the new package and route.

@@ -40,11 +40,12 @@
   {{section_link(active, 'publisher', 'Каналы поставщиков', '/publisher/channels')}}
 </div>
 {% endif %}
-<details class="workspace-nav-group"{% if active in ['products','review','automatic_matching','xml_export','preview'] %} open{% endif %}>
+<details class="workspace-nav-group"{% if active in ['products','review','automatic_matching','xml_export','preview','site_catalog'] %} open{% endif %}>
   <summary>Каталог и связи</summary>
   {{section_link(active, 'products', 'Товары и предложения', '/products')}}
   {{section_link(active, 'review', 'Требует проверки', '/review')}}
   {{section_link(active, 'automatic_matching', 'Автосопоставление', '/automatic-matching')}}
+  {% if site_catalog_available %}{{section_link(active, 'site_catalog', 'Каталог сайта', '/site-catalog')}}{% endif %}
   {{section_link(active, 'xml_export', 'XML-выгрузка', '/exports/xml')}}
 </details>
 <details class="workspace-nav-group"{% if active in ['scheduler','data_quality','properties','rules','live11','commercial_qa','release_jobs','rc_final'] %} open{% endif %}>
