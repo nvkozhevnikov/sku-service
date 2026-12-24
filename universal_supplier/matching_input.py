@@ -6,10 +6,11 @@ existing conservative title inference. No supplier IDs or model exceptions.
 """
 from dataclasses import replace
 from typing import Mapping
+from urllib.parse import urlsplit
 
 from sterbrust_matching.matching import Product
 from sterbrust_matching.normalization import brand_evidenced_by_name
-from sterbrust_matching.product_identity import classify_model_role, identity_properties, own_model_for_identity
+from sterbrust_matching.product_identity import OWN_MODEL, classify_model_role, identity_properties, own_model_for_identity
 from .models import CategoryNode, ProductCard
 
 
@@ -24,20 +25,47 @@ def matching_category(card: Mapping) -> str:
         enrichment.get('source_category') or content.get('source_category') or '')
 
 
+def observed_series_parent(card: Mapping) -> bool:
+    """A card whose every column is a separate product directly below its own URL.
+
+    Such a card has no execution of its own. The proof is the stored variant
+    URLs, never the ID prefix: many plain product cards have the same prefix.
+    """
+    raw = card.get('raw_data') or {}
+    variants = raw.get('variant_evidence') or []
+    if raw.get('card_kind') != 'MULTI_VARIANT_WITH_EXPLICIT_IDENTITIES' or len(variants) < 2:
+        return False
+    own = urlsplit(str(card.get('canonical_url') or ''))
+    parent = own.path.rstrip('/')
+    if not own.hostname or not parent:
+        return False
+    children = [urlsplit(str(v.get('url') or '')) for v in variants]
+    return all(c.hostname == own.hostname and c.path.rstrip('/').rpartition('/')[0] == parent for c in children)
+
+
 def matching_product(card: Mapping) -> Product:
     """The one source-side Product for candidate matching and identity materialization.
 
-    Model: the exact own-model title span (keeps attached plus/decimal); only when
-    the title has none, the stored raw model through the same role classifier.
+    Model: first the model that the source prints in the product's own column, when
+    its parser marked it as observed. A title span alone often loses the execution
+    ("FL-21" for "FL-21 Double"). Otherwise the exact own-model title span (keeps
+    attached plus/decimal); only when the title has none, the stored raw model through the same role classifier.
     Brand, product kind and category fall back to persisted evidence; nothing is
     invented when evidence is absent.
     """
     _, enrichment, identity, _ = _evidence(card)
     name = str(card.get('name') or '')
     category = matching_category(card)
-    model = own_model_for_identity(name, category)
-    if not model:
-        stored_model = str(identity.get('raw_model') or enrichment.get('model_raw') or '')
+    stored_model = str(identity.get('raw_model') or enrichment.get('model_raw') or '').strip()
+    series = observed_series_parent(card)
+    model = ''
+    if (stored_model and identity.get('model_status') == 'SOURCE_MODEL_OBSERVED'
+            # An accessory's column may name the machine it fits: not its own model.
+            and classify_model_role(name, category, stored_model).role == OWN_MODEL):
+        model = stored_model
+    if not model and not series:
+        model = own_model_for_identity(name, category)
+    if not model and not series:
         model = classify_model_role(name, category, stored_model).own_model if stored_model else ''
     kind = enrichment.get('product_kind') or {}
     kind = kind.get('product_kind', '') if isinstance(kind, dict) else kind
