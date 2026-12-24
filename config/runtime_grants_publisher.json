@@ -5,7 +5,8 @@
     "028_publisher.sql",
     "029_supply_channels.sql",
     "031_publisher_price_settings.sql",
-    "032_publisher_prices.sql"
+    "032_publisher_prices.sql",
+    "034_existing_link_checks.sql"
   ],
   "notes": [
     "The migrations grant only when the role exists. The database owner creates the roles first (RUNBOOK.md 6.3).",
@@ -38,7 +39,8 @@
         "GRANT SELECT ON publisher.price_plan_rows, publisher.price_jobs, publisher.worker_state, publisher.apply_log_v TO publisher_app",
         "GRANT INSERT, UPDATE ON publisher.price_jobs TO publisher_app",
         "GRANT DELETE ON publisher.product_locks TO publisher_app",
-        "GRANT USAGE, SELECT ON SEQUENCE publisher.price_jobs_id_seq TO publisher_app"
+        "GRANT USAGE, SELECT ON SEQUENCE publisher.price_jobs_id_seq TO publisher_app",
+        "GRANT SELECT ON public.existing_link_checks TO publisher_app"
       ]
     },
     "publisher_worker": {
@@ -57,7 +59,8 @@
         "GRANT USAGE, SELECT ON SEQUENCE publisher.price_jobs_id_seq, publisher.price_plan_rows_id_seq TO publisher_worker",
         "GRANT USAGE ON SCHEMA supply_channels TO publisher_worker",
         "GRANT SELECT ON supply_channels.supplier_channels, supply_channels.source_files TO publisher_worker",
-        "GRANT SELECT ON public.suppliers, public.source_products, public.offers, public.offer_commercial_observations, public.crawl_runs, public.product_matches, public.product_identity_decisions, public.sterbrust_products, public.review_cases, public.review_decisions, public.candidate_rejections, public.price_profiles, public.price_runs, public.price_run_rows, public.price_run_generic_rows, public.price_match_links, public.price_brands TO publisher_worker"
+        "GRANT SELECT ON public.suppliers, public.source_products, public.offers, public.offer_commercial_observations, public.crawl_runs, public.product_matches, public.product_identity_decisions, public.sterbrust_products, public.review_cases, public.review_decisions, public.candidate_rejections, public.price_profiles, public.price_runs, public.price_run_rows, public.price_run_generic_rows, public.price_match_links, public.price_brands TO publisher_worker",
+        "GRANT SELECT ON public.existing_link_checks TO publisher_worker"
       ]
     },
     "channels_worker": {

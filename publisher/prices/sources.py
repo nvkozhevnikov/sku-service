@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Mapping
 
+from universal_supplier.link_checks import link_conflict_sql
+
 from ..domain import types as t
 from ..domain.policies import RELIABLE_STATUSES, STATUS_CONFLICT
 from .model import Candidate, money, not_exact
@@ -39,6 +41,7 @@ SELECT sp.id, sp.external_id, sp.sku, sp.name, sp.brand_raw, coalesce(sp.canonic
   pm.conflicts <> '{}'::jsonb AS match_conflicts,
   pid.decision AS identity_decision, pid.best_sterbrust_id, pid.own_model,
   rc.id AS case_id, rc.lifecycle_status AS case_status, rc.proposed_sterbrust_id, rc.priority_reason, rc.automatic_decision,
+  lk.id AS link_conflict_id,
   rd.id AS decision_id, rd.decision_class, rd.sterbrust_product_id AS decided_site_id,
   coalesce(site.items, '[]'::json) AS site_items, coalesce(rej.ids, '{}') AS rejected_ids,
   coalesce(ofr.items, '[]'::json) AS offers,
@@ -47,6 +50,7 @@ FROM source_products sp JOIN suppliers s ON s.id = sp.supplier_id
 LEFT JOIN product_matches pm ON pm.source_product_id = sp.id AND pm.is_current
 LEFT JOIN product_identity_decisions pid ON pid.source_product_id = sp.id
 LEFT JOIN review_cases rc ON rc.source_product_id = sp.id
+LEFT JOIN LATERAL {link_conflict} lk ON true
 LEFT JOIN LATERAL (SELECT d.id, d.decision_class, d.sterbrust_product_id FROM review_decisions d
                    WHERE d.review_case_id = rc.id AND d.source_product_id = sp.id AND d.decision_class <> 'POSTPONED'
                    ORDER BY d.created_at DESC, d.id DESC LIMIT 1) rd ON true
@@ -62,7 +66,7 @@ LEFT JOIN LATERAL (SELECT b.price_state, b.price, b.currency, b.observed_at, b.p
                    WHERE b.source_product_id = sp.id ORDER BY b.observed_at DESC, b.id DESC LIMIT 1) obs ON true
 WHERE s.code = %(code)s AND sp.active {ids}
 ORDER BY sp.id
-"""
+""".replace("{link_conflict}", link_conflict_sql("sp.id", "sp.catalog_product_id"))
 
 
 def _time(value: Any) -> datetime | None:
@@ -72,6 +76,8 @@ def _time(value: Any) -> datetime | None:
 def supplier_link(row: Mapping[str, Any]) -> tuple[str, str | None, str]:
     """``(match_code, site product id, how)``: '' only for a link the acting matching policy proves (effective_identity)."""
     site = {item["id"]: item for item in row["site_items"]}
+    if row.get("link_conflict_id") and row["decision_class"] not in ("MANUAL_CONFIRMED_NEW", "MANUAL_ACCESSORY"):
+        return "MATCH_AMBIGUOUS", None, "EXISTING_LINK_CONFLICT"   # a fresh check contradicts the saved link
     if row["case_status"] == "REOPENED_SOURCE_CHANGED":
         return "MATCH_AMBIGUOUS", None, "REOPENED"           # the card changed after the decision
     if row["decision_class"] == "MANUAL_CONFIRMED":
@@ -191,7 +197,7 @@ class SupplierSource:
             currency=currency, price_code=problem, observed_at=at, complete=complete, ref=t.TargetRef(t.KIND_PRODUCT, target) if target else None,
             match_code=code, match_status=how, candidates=tuple(hints),
             review_url=f"/review/{row['case_id']}" if row["case_id"] else "/automatic-matching",
-            evidence={**evidence, "run": run_id, "match_id": row["match_id"], "decision_id": row["decision_id"]})
+            evidence={**evidence, "run": run_id, "match_id": row["match_id"], "link_conflict_id": row.get("link_conflict_id"), "decision_id": row["decision_id"]})
 
 
 PRICE_RUN_SQL = """

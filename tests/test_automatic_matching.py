@@ -187,6 +187,8 @@ def test_shared_runtime_preview_and_authorized_apply_use_identical_plans(monkeyp
     monkeypatch.setattr('universal_supplier.identity_service._load_cards',lambda c,s,**kw:
         ([card(external_id='old'),card(external_id='new'),card(external_id='not-in-batch')],{('partner_st','old'):1,('partner_st','new'):2}))
     monkeypatch.setattr(service,'_materialize_decision',lambda c,s,card:None)
+    checked=[]
+    monkeypatch.setattr('universal_supplier.link_checks.record_link_check',lambda c,s,plan,**kw:checked.append((s,plan['preserved_sterbrust_product_id'])))
     monkeypatch.setattr('universal_supplier.control_plane.admin_store.PostgresAdminStore',
         lambda c:SimpleNamespace(generate_review_cases=lambda s,source_ids: {'count':len(source_ids)}))
     monkeypatch.delenv('STERBRUST_RC_MATCHING_APPLY_APPROVED',raising=False)
@@ -195,6 +197,7 @@ def test_shared_runtime_preview_and_authorized_apply_use_identical_plans(monkeyp
     assert result['total']==2 and result['by_source']['partner_st']['AUTO']==2
     assert result['matching_applied'] is apply
     assert len(calls)==int(apply)
+    assert checked==([(1,'1')] if apply else [])      # a saved link is only re-checked, and a preview stores nothing
     if apply:assert calls[0]['source_external_id']=='new'
 
 

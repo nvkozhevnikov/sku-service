@@ -15,6 +15,7 @@ from typing import Any
 
 from universal_supplier.postgres import PostgresConfig
 from universal_supplier.effective_identity import effective_identity_mapping_sql
+from universal_supplier.link_checks import link_conflict_sql
 from sterbrust_matching.normalization import normalize_brand, normalize_model, normalize_model_strict, normalized_name
 from sterbrust_matching.product_identity import classify_product_kind
 from .security import AuthUser, normalize_username
@@ -29,6 +30,7 @@ FINAL_MANUAL_DECISIONS = {"MANUAL_CONFIRMED", "MANUAL_CONFIRMED_NEW", "MANUAL_AC
 CONFIRMED_IDENTITY_DECISIONS = {"EXACT_EXISTING", "HIGH_CONFIDENCE_EXISTING"}
 SYNCED_EXISTING_IDENTITY = "SYNCED_EXISTING_IDENTITY"
 BULK_DECISIONS = {"postpone": "POSTPONED", "mark_reviewed": "MARKED_REVIEWED"}
+OPERATOR_NON_LINK_DECISIONS = {"MANUAL_CONFIRMED_NEW", "MANUAL_ACCESSORY"}
 _DIGITS_RE = re.compile(r"[0-9]+")
 
 
@@ -94,6 +96,25 @@ def plan_review_sync(
     if not fingerprint_changed and current == proposal:
         return "unchanged"
     return "refresh_open"
+
+
+def plan_link_conflict_sync(*, lifecycle: str | None, shown_check_id: object, check_id: int, fingerprint_changed: bool) -> str:
+    """Queue action for a saved link that a fresh check contradicts and no operator has answered yet."""
+    if lifecycle is None:
+        return "insert"
+    if lifecycle == "RESOLVED":
+        return "reopen"
+    return "unchanged" if shown_check_id == check_id and not fingerprint_changed else "refresh_open"
+
+
+def link_conflict_explanation(row: dict[str, Any]) -> dict[str, Any]:
+    """The case text of a contradicted link: which product is saved, what disagrees and what stopped."""
+    return {**explanation_for({**row, "conflicts": row["link_conflicts"], "decision_reason": row["link_reason"],
+                               "rule_version": row["link_policy"], "decision": "CONFLICT"}),
+            "summary": f"Сохранённая связь с товаром Sterbrust {row['link_target']} противоречит свежим данным. Связь не изменена, "
+                       "но цены по ней не записываются. Подтвердите этот товар или выберите другой.",
+            "link_check": {"id": row["link_check_id"], "sterbrust_product_id": row["link_target"]},
+            "proposal_policy": "Предложен товар, с которым карточка связана сейчас."}
 
 
 def canonical_fingerprint(snapshot: dict[str, Any]) -> str:
@@ -284,18 +305,20 @@ class PostgresAdminStore:
         with self._connect() as c, c.transaction(), c.cursor() as q:
             q.execute(f"""SELECT sp.id AS source_product_id,s.code AS supplier,sp.external_id,sp.sku,sp.brand_raw,
                                  pid.decision,pid.own_model,pid.reference_model,pid.product_kind,pid.best_sterbrust_id,
-                                 pid.decision_reason,pid.conflicts,pid.identity_characteristics,pid.rule_version
+                                 pid.decision_reason,pid.conflicts,pid.identity_characteristics,pid.rule_version,
+                                 lk.id AS link_check_id,lk.sterbrust_product_id AS link_target,lk.reason AS link_reason,
+                                 lk.conflicts AS link_conflicts,lk.policy_version AS link_policy,lk.answered AS link_answered
                          FROM source_products sp JOIN suppliers s ON s.id=sp.supplier_id
-                         JOIN product_identity_decisions pid ON pid.source_product_id=sp.id
-                         {where} ORDER BY sp.id""", params)
+                         LEFT JOIN product_identity_decisions pid ON pid.source_product_id=sp.id
+                         LEFT JOIN LATERAL {link_conflict_sql('sp.id','sp.catalog_product_id')} lk ON true
+                         {where} AND (pid.source_product_id IS NOT NULL
+                                      OR EXISTS (SELECT 1 FROM existing_link_checks e WHERE e.source_product_id=sp.id AND e.outcome='CONFLICT'))
+                         ORDER BY sp.id""", params)
             for row in q.fetchall():
                 row = dict(row)
                 snapshot = identity_snapshot(row)
                 fingerprint = canonical_fingerprint(snapshot)
-                priority, reason = priority_for(row["decision"])
-                explanation = explanation_for(row)
-                proposal = review_proposal_id(row["decision"], row.get("best_sterbrust_id"))
-                q.execute("SELECT id,lifecycle_status,source_identity_fingerprint,proposed_sterbrust_id,resolved_decision_class FROM review_cases WHERE source_product_id=%s FOR UPDATE", (row["source_product_id"],))
+                q.execute("SELECT id,lifecycle_status,source_identity_fingerprint,proposed_sterbrust_id,resolved_decision_class,explanation FROM review_cases WHERE source_product_id=%s FOR UPDATE", (row["source_product_id"],))
                 current = q.fetchone()
                 human_class = human_id = None
                 if current is not None:
@@ -307,13 +330,32 @@ class PostgresAdminStore:
                     if human:
                         human_class = human["decision_class"]
                         human_id = human["sterbrust_product_id"]
-                action = plan_review_sync(
+                shown = ((current or {}).get("explanation") or {}).get("link_check")
+                changed = current is not None and current["source_identity_fingerprint"] != fingerprint
+                held = row["link_check_id"] is not None and not row["link_answered"] and human_class not in OPERATOR_NON_LINK_DECISIONS
+                if held:
+                    row["decision"] = "CONFLICT"
+                elif row["decision"] is None:
+                    # Only the link check knows this card.  Without a hold there is nothing to decide.
+                    if shown is None:
+                        continue
+                    row["decision"], row["best_sterbrust_id"] = "EXACT_EXISTING", shown["sterbrust_product_id"]
+                priority, reason = priority_for(row["decision"])
+                explanation = link_conflict_explanation(row) if held else explanation_for(row)
+                proposal = row["link_target"] if held else review_proposal_id(row["decision"], row.get("best_sterbrust_id"))
+                action = plan_link_conflict_sync(
+                    lifecycle=None if current is None else current["lifecycle_status"], shown_check_id=(shown or {}).get("id"),
+                    check_id=row["link_check_id"], fingerprint_changed=changed,
+                ) if held else plan_review_sync(
                     lifecycle=None if current is None else current["lifecycle_status"],
                     current_proposed=None if current is None else current.get("proposed_sterbrust_id"),
                     decision=row["decision"], best_id=row.get("best_sterbrust_id"),
-                    fingerprint_changed=current is not None and current["source_identity_fingerprint"] != fingerprint,
+                    fingerprint_changed=changed,
                     human_decision_class=human_class, human_sterbrust_id=None if human_id is None else str(human_id),
                 )
+                if shown and not held and action == "unchanged" and current["lifecycle_status"] != "RESOLVED":
+                    # The contradiction is gone: give the case back to the decision that stood before it.
+                    action = "restore_manual" if human_class in FINAL_MANUAL_DECISIONS else "refresh_open"
                 if action == "skip":
                     continue
                 if action == "unchanged":
@@ -366,7 +408,7 @@ class PostgresAdminStore:
                 if action == "reopen":
                     self._audit(q, None, "REVIEW_REQUIRED_SOURCE_CHANGED", "review_case", current["id"], before,
                                 {"source_identity_fingerprint": fingerprint, "lifecycle_status": lifecycle},
-                                "Материально изменились идентификационные признаки")
+                                "Свежая проверка противоречит сохранённой связи" if held else "Материально изменились идентификационные признаки")
                     reopened += 1
                 else:
                     unchanged += 1
@@ -456,6 +498,8 @@ class PostgresAdminStore:
                          LEFT JOIN sterbrust_products sp ON sp.sterbrust_product_id=rd.sterbrust_product_id
                          WHERE rd.review_case_id=%s ORDER BY rd.created_at DESC,rd.id DESC""", (case_id,))
             item["history"] = list(q.fetchall())
+            if (item.get("explanation") or {}).get("link_check"):
+                item["conflicts"], item["rule_version"] = item["explanation"]["conflicts"], item["explanation"]["rule_version"]
             q.execute("""SELECT cr.*,u.display_name,sp.name AS candidate_name FROM candidate_rejections cr JOIN app_users u ON u.id=cr.user_id
                          JOIN sterbrust_products sp ON sp.sterbrust_product_id=cr.sterbrust_product_id
                          WHERE cr.review_case_id=%s ORDER BY cr.created_at DESC,cr.id DESC""", (case_id,))
@@ -555,7 +599,10 @@ class PostgresAdminStore:
                 q.execute("SELECT supplier_id,catalog_product_id FROM source_products WHERE id=%s FOR UPDATE", (case["source_product_id"],)); source = q.fetchone()
                 if source['catalog_product_id'] is not None and source['catalog_product_id']!=catalog_id:
                     q.execute(f"SELECT {effective_identity_mapping_sql('sp.id','sp.catalog_product_id')} AS accepted FROM source_products sp WHERE sp.id=%s",(case['source_product_id'],))
-                    if q.fetchone()['accepted']:raise ValueError('Нельзя создать противоречивое ручное сопоставление')
+                    accepted = q.fetchone()['accepted']
+                    q.execute(f"SELECT EXISTS (SELECT 1 FROM {link_conflict_sql('sp.id','sp.catalog_product_id')} lk) AS held FROM source_products sp WHERE sp.id=%s",(case['source_product_id'],))
+                    # A link that a fresh check contradicts may be corrected here: the operator sees both products.
+                    if accepted and not q.fetchone()['held']:raise ValueError('Нельзя создать противоречивое ручное сопоставление')
                     # Explicit new confirmation may replace an ineffective stale
                     # reference after actual supersession; not automatic repair.
                 q.execute(f"SELECT sp.id FROM source_products sp WHERE sp.supplier_id=%s AND sp.catalog_product_id=%s AND sp.id<>%s AND {effective_identity_mapping_sql('sp.id','sp.catalog_product_id')} LIMIT 1", (source["supplier_id"], catalog_id, case["source_product_id"]))
