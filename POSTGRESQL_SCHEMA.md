@@ -32,6 +32,10 @@ Apply files in `migrations/` by numeric order. `schema.sql` is a concatenated co
 
 Migrations 024–033 are described in their own files. `034_existing_link_checks.sql` — append-only `existing_link_checks`: results of re-checking saved links.
 
+## Reading price, availability and the site product
+
+The product list, the card, CSV/XLSX/XML exports, quality counts and filters read these values only through `universal_supplier/control_plane/product_projection.py`. Do not select them from `offers` directly: passive suppliers keep the current offer with `active=false`. `product_identity_decisions.best_sterbrust_id` is a candidate; the confirmed product is `confirmed_sterbrust_id` of the projection.
+
 ## Schemas
 
 - `public` — everything above except migration 020, plus `schema_migrations` (written by the runner).

@@ -1,0 +1,1 @@
+{% if p.confirmed_sterbrust_id %}{{p.confirmed_sterbrust_id}}{% if p.link_conflict %}<br><small>противоречит свежим данным</small>{% endif %}{% else %}нет подтверждённого{% endif %}{% if p.candidate_sterbrust_id %}<br><small>кандидат {{p.candidate_sterbrust_id}}</small>{% endif %}

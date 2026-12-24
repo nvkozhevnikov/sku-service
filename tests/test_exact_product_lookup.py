@@ -46,7 +46,7 @@ def test_exact_projection_ignores_display_pagination(page_size):
     assert params == ['partner_st', '300', 2, 0]
 
 
-@pytest.mark.parametrize('supplier,budget', [('partner_st', 6), ('kami', 7)])
+@pytest.mark.parametrize('supplier,budget', [('partner_st', 6), ('kami', 6)])
 def test_detail_has_constant_query_budget_not_neighbour_scan(supplier, budget):
     c = QueryConnection([{'id': 6, 'external_id': '300'}])
     result = store(c).product(supplier, '300')
