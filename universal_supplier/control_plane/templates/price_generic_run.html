@@ -18,9 +18,9 @@
 
 {% set g = {'': 'Все', 'matched':'Сопоставлено', 'not_found':'Не найдено', 'review':'На проверку', 'skipped':'Не обновляем', 'not_in_price':'Нет в прайсе'} %}
 <div class="wz-counts" role="list">
-{% for key, label in g.items() if key %}<a role="listitem" class="{{'current' if selected==key}}" href="?status={{key}}"><strong>{{sts.get('group_' ~ key, 0)}}</strong>{{label}}</a>{% endfor %}
-<a role="listitem" class="{{'current' if selected=='import'}}" href="?status=import"><strong>{{sts.import_products|default(0)}} / {{sts.import_offers|default(0)}}</strong>В файле импорта: товары / ТП</a></div>
-<p>Фильтр: {% for key, label in g.items() %}<a class="wz-badge {{'ok' if selected==key}}" href="?status={{key}}">{{label}}</a> {% endfor %}<a class="wz-badge {{'ok' if selected=='import'}}" href="?status=import">Готовые к импорту</a></p>
+{% for key, label in g.items() if key %}<a role="listitem" class="{{'current' if selected==key}}" href="{{group_url(key)}}"><strong>{{sts.get('group_' ~ key, 0)}}</strong>{{label}}</a>{% endfor %}
+<a role="listitem" class="{{'current' if selected=='import'}}" href="{{group_url('import')}}"><strong>{{sts.import_products|default(0)}} / {{sts.import_offers|default(0)}}</strong>В файле импорта: товары / ТП</a></div>
+<p>Фильтр: {% for key, label in g.items() %}<a class="wz-badge {{'ok' if selected==key}}" href="{{group_url(key)}}">{{label}}</a> {% endfor %}<a class="wz-badge {{'ok' if selected=='import'}}" href="{{group_url('import')}}">Готовые к импорту</a></p>
 {% set flag_names = {'LINK_REQUIRED':'Нужна связь','DUPLICATE_KEY_DIFFERENT':'Дубликат кода','KEY_EMPTY':'Пустой код','IN_REPAIR':'Ремонт','ZERO_STOCK':'Нулевой остаток','PROMO':'Акция'} %}
 {% if p.link_mode or sts.flag_IN_REPAIR or sts.flag_ZERO_STOCK or sts.flag_PROMO %}<p class="wz-hint">Отдельные счётчики (строка может входить в несколько): {% for key, label in flag_names.items() %}{{label}} — <strong>{{sts.get('flag_' ~ key, 0)}}</strong>{% if not loop.last %} · {% endif %}{% endfor %}.
 {% if p.link_mode %} <a href="/prices/{{code}}/links?run={{run.id}}">Нужна связь: открыть список с подсказками по модели (точных подсказок {{sts.get('hint_single', 0)}}, приблизительных {{sts.get('hint_close', 0)}})</a>.{% endif %}</p>{% endif %}
@@ -36,7 +36,7 @@
 <td>{{row_labels.get(r.status, r.status)}}</td>
 <td>{% if r.source_row %}лист «{{r.sheet}}», строка {{r.source_row}}{% endif %}{% for c in r.reasons %}<br>{{reason_labels.get(c, c)}}{% endfor %}{% for c in r.warnings %}<br><em>{{warning_labels.get(c, c)}}</em>{% endfor %}{% if v._dups %}<br>повтор в строках: {{v._dups|join(', ')}}{% endif %}{% if v._control %}<br>на сайте: {{v._control}}{% endif %}</td></tr>
 {% else %}<tr><td colspan="9">В этой группе строк нет.</td></tr>{% endfor %}</tbody></table></div>
-{% if rows_total > rows|length %}<p class="wz-hint">Показано {{rows|length}} из {{rows_total}}. Полный список — в отчёте.</p>{% endif %}
+{% include '_pager.html' %}
 <div class="wz-actions">{% if files.kda and run.status=='READY' %}<a class="button" href="/prices/{{code}}/runs/{{run.id}}/files/kda">Скачать XLSX для импорта{% if not sm.kda_profiles_confirmed %} (На проверку){% endif %}</a>{% endif %}
 {% if files.report %}<a class="button secondary" href="/prices/{{code}}/runs/{{run.id}}/files/report">Скачать отчёт</a>{% endif %}
 {% if files.source %}<a class="button secondary" href="/prices/{{code}}/runs/{{run.id}}/files/source">Скачать исходник</a>{% endif %}</div>

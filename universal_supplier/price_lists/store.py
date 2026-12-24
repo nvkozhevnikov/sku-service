@@ -140,6 +140,21 @@ class RunStart:
     profile: PriceProfile
 
 
+# «По запросу при цене на сайте»: a view of the KAMI rows, not a status.
+ON_REQUEST = "ON_REQUEST"
+RUN_ROWS_WHERE = f"""run_id=%s AND (%s='' OR status=%s
+    OR (%s='{ON_REQUEST}' AND status='NO_PRICE' AND coalesce(site_price,0)<>0))"""
+
+
+def _statuses(status: str | tuple[str, ...] | None) -> tuple[str, ...] | None:
+    return (status,) if isinstance(status, str) else status
+
+
+def _generic_where(run_id: int, status: str | tuple[str, ...] | None) -> tuple[str, tuple]:
+    wanted = _statuses(status)
+    return ("run_id=%s", (run_id,)) if wanted is None else ("run_id=%s AND status=ANY(%s)", (run_id, list(wanted)))
+
+
 class InMemoryPriceListStore:
     def __init__(self, suppliers: dict[str, int] | None = None, supplier_items: dict[str, list[SupplierItem]] | None = None):
         self.suppliers = suppliers or {"kami": 1}
@@ -359,9 +374,21 @@ class InMemoryPriceListStore:
     def add_generic_rows(self, run_id: int, rows: list[dict]) -> None:
         self.generic_rows_by_run[run_id] = [dict(r) for r in rows]
 
-    def generic_rows(self, run_id: int, status: str | None = None, limit: int = 5000) -> list[dict]:
-        rows = [dict(r) for r in self.generic_rows_by_run.get(run_id, []) if status is None or r["status"] == status]
-        return rows[:limit]
+    def generic_rows(self, run_id: int, status: str | tuple[str, ...] | None = None, limit: int | None = None, offset: int = 0) -> list[dict]:
+        wanted = _statuses(status)
+        rows = [dict(r) for r in self.generic_rows_by_run.get(run_id, []) if wanted is None or r["status"] in wanted]
+        return rows[offset:None if limit is None else offset + limit]
+
+    def generic_row_count(self, run_id: int, status: str | tuple[str, ...] | None = None) -> int:
+        return len(self.generic_rows(run_id, status))
+
+    def listed_cards(self, run_id: int) -> set[str]:
+        out = set()
+        for r in self.generic_rows(run_id):
+            if r["status"] != "NOT_IN_PRICE":
+                out |= {f"{r['target_kind']}:{r['target_id']}"} if r.get("target_id") and r.get("target_kind") else set()
+                out |= set((r.get("values") or {}).get("_candidates", []))
+        return out
 
     def add_snapshot(self, taken_at, property_ids, counts, items_body: bytes, meta_body: bytes, storage) -> int:
         sid = self._next("snapshot")
@@ -375,8 +402,13 @@ class InMemoryPriceListStore:
     def latest_snapshot(self) -> dict | None:
         return dict(self.snapshots[max(self.snapshots)]) if self.snapshots else None
 
-    def run_rows(self, run_id: int, limit: int = 1000) -> list[dict]:
-        return [dict(r) for r in self.rows.get(run_id, [])][:limit]
+    def run_rows(self, run_id: int, view: str = "", limit: int | None = None, offset: int = 0) -> list[dict]:
+        rows = [dict(r) for r in self.rows.get(run_id, []) if not view or r["status"] == view
+                or (view == ON_REQUEST and r["status"] == "NO_PRICE" and r.get("site_price"))]
+        return rows[offset:None if limit is None else offset + limit]
+
+    def run_row_count(self, run_id: int, view: str = "") -> int:
+        return len(self.run_rows(run_id, view))
 
     def has_run(self, profile_id: int, trigger: str, run_date) -> bool:
         return any(r["profile_id"] == profile_id and r["trigger"] == trigger and r["run_date"] == run_date
@@ -530,10 +562,17 @@ class PostgresPriceListStore:
                          ORDER BY id DESC LIMIT 1""", (profile_id, list(statuses), list(exclude_triggers)))
             return q.fetchone()
 
-    def run_rows(self, run_id: int, limit: int = 1000) -> list[dict]:
+    def run_rows(self, run_id: int, view: str = "", limit: int | None = None, offset: int = 0) -> list[dict]:
+        """Rows of a KAMI run; ``view`` is a row status or ON_REQUEST. Without ``limit`` all of them."""
         with self._connect() as c, c.cursor() as q:
-            q.execute("SELECT * FROM price_run_rows WHERE run_id=%s ORDER BY id LIMIT %s", (run_id, limit))
+            q.execute(f"SELECT * FROM price_run_rows WHERE {RUN_ROWS_WHERE} ORDER BY id LIMIT %s OFFSET %s",
+                      (run_id, view, view, view, limit, offset))
             return list(q.fetchall())
+
+    def run_row_count(self, run_id: int, view: str = "") -> int:
+        with self._connect() as c, c.cursor() as q:
+            q.execute(f"SELECT count(*) AS total FROM price_run_rows WHERE {RUN_ROWS_WHERE}", (run_id, view, view, view))
+            return q.fetchone()["total"]
 
     def has_run(self, profile_id: int, trigger: str, run_date) -> bool:
         with self._connect() as c, c.cursor() as q:
@@ -695,13 +734,27 @@ class PostgresPriceListStore:
                           [{**r, "run_id": run_id, "values": _json(r["values"]), "source_values": _json(r["source_values"]),
                             "reasons": _json(r["reasons"]), "warnings": _json(r["warnings"])} for r in rows])
 
-    def generic_rows(self, run_id: int, status: str | None = None, limit: int = 5000) -> list[dict]:
+    def generic_rows(self, run_id: int, status: str | tuple[str, ...] | None = None, limit: int | None = None, offset: int = 0) -> list[dict]:
+        """Rows of a wizard run with one of the statuses; without ``limit`` all of them."""
+        where, params = _generic_where(run_id, status)
         with self._connect() as c, c.cursor() as q:
-            if status is None:
-                q.execute("SELECT * FROM price_run_generic_rows WHERE run_id=%s ORDER BY id LIMIT %s", (run_id, limit))
-            else:
-                q.execute("SELECT * FROM price_run_generic_rows WHERE run_id=%s AND status=%s ORDER BY id LIMIT %s", (run_id, status, limit))
+            q.execute(f"SELECT * FROM price_run_generic_rows WHERE {where} ORDER BY id LIMIT %s OFFSET %s", (*params, limit, offset))
             return list(q.fetchall())
+
+    def generic_row_count(self, run_id: int, status: str | tuple[str, ...] | None = None) -> int:
+        where, params = _generic_where(run_id, status)
+        with self._connect() as c, c.cursor() as q:
+            q.execute(f"SELECT count(*) AS total FROM price_run_generic_rows WHERE {where}", params)
+            return q.fetchone()["total"]
+
+    def listed_cards(self, run_id: int) -> set[str]:
+        """``kind:id`` of every site card that the price list of the run names: targets and candidates."""
+        with self._connect() as c, c.cursor() as q:
+            q.execute("""SELECT target_kind || ':' || target_id AS ref FROM price_run_generic_rows
+                         WHERE run_id=%s AND status<>'NOT_IN_PRICE' AND target_id IS NOT NULL AND target_kind IS NOT NULL
+                         UNION SELECT jsonb_array_elements_text("values"->'_candidates') FROM price_run_generic_rows
+                         WHERE run_id=%s AND status<>'NOT_IN_PRICE' AND jsonb_typeof("values"->'_candidates')='array'""", (run_id, run_id))
+            return {row["ref"] for row in q.fetchall()}
 
     def add_snapshot(self, taken_at, property_ids, counts, items_body: bytes, meta_body: bytes, storage) -> int:
         # One transaction: if a file cannot be written the row is rolled back (rc_runtime has no DELETE right).

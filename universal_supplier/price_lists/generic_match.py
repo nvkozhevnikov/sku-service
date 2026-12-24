@@ -463,19 +463,12 @@ def resolve_shared_targets(rows: list[MatchedRow]) -> None:
                 item.reasons.append("TARGET_SHARED")
 
 
-def not_in_price(matcher: Matcher, covered: set[tuple[str, int]], limit: int = 5000) -> list[CatalogItem]:
+def not_in_price(matcher: Matcher, covered: set[tuple[str, int]]) -> list[CatalogItem]:
     """Site cards of the brand and scope that no profile of the brand lists (information only).
     Without a brand restriction the list would be the whole catalog, so it is empty."""
     if matcher._brand is None:
         return []
-    out = []
-    for item in matcher.snapshot.items:
-        if (item.kind, item.id) in covered or not matcher.in_scope(item):
-            continue
-        out.append(item)
-        if len(out) >= limit:
-            break
-    return out
+    return [item for item in matcher.snapshot.items if (item.kind, item.id) not in covered and matcher.in_scope(item)]
 
 
 def counters(rows: list[MatchedRow], not_in: list[CatalogItem]) -> dict:

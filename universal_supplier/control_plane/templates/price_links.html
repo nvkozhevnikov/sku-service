@@ -27,10 +27,9 @@
 <details{% if removed %} open{% endif %}><summary>Сохранённые связи: {{saved|length}}</summary>
 <p class="wz-hint">Снятая связь не удаляется из истории. Если у двух кодов с разными ценами одна карточка, снимите лишнюю связь: иначе обе строки остаются «На проверку».</p>
 <div class="tablewrap"><table class="wz-table"><thead><tr><th>Код</th><th>Карточка на сайте</th><th>Когда подтверждена</th><th></th></tr></thead><tbody>
-{% for l in saved[:500] %}<tr><td>{{l.key}}</td>
+{% for l in saved %}<tr><td>{{l.key}}</td>
 <td>{{'ТП' if l.kind=='offer' else 'товар'}} {{l.id}}{% if l.name %} — {{l.name}}{% endif %}{% if not l.known %} <em>(в снимке сайта карточки нет: строка пойдёт «На проверку»)</em>{% elif not l.active %} <em>(неактивна)</em>{% endif %}</td>
 <td>{{l.confirmed_at|msk if l.confirmed_at else '—'}}</td>
 <td>{% if can_manage %}<form method="post" action="/prices/{{code}}/links/remove" style="margin:0"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="key" value="{{l.key}}"><button class="secondary">Снять связь</button></form>{% endif %}</td></tr>
-{% else %}<tr><td colspan="4">Связей пока нет.</td></tr>{% endfor %}</tbody></table></div>
-{% if saved|length > 500 %}<p class="wz-hint">Показано 500 из {{saved|length}}.</p>{% endif %}</details>
+{% else %}<tr><td colspan="4">Связей пока нет.</td></tr>{% endfor %}</tbody></table></div></details>
 {% endblock %}

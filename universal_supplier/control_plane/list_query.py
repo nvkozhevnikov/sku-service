@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 
 PAGE_SIZES = (25, 50, 100)
 DEFAULT_PAGE_SIZE = 50
+PRICE_PAGE_SIZE = 500
 REVIEW_FILTERS = ("status", "supplier", "decision", "assignee", "brand", "category", "opened_from", "opened_to")
 QUALITY_ISSUES = {
     "without_price": "Без цены", "zero_price": "Нулевая цена", "without_currency": "Без валюты",
@@ -47,9 +48,19 @@ def review_scope(query) -> dict:
 def pager(path: str, scope: dict, *, page: int, pages: int, page_size: int, total: int, shown: int) -> dict:
     """Links and the «shown X–Y of N» numbers for ``_pager.html``."""
     def link(number):
-        return with_query(path, scope, {"page": number, "page_size": page_size})
+        return with_query(path, scope, {"page": number, "page_size": page_size if page_size in PAGE_SIZES else None})
 
     start = (page - 1) * page_size + 1 if shown else 0
     return {"page": page, "pages": pages, "total": total, "start": start, "end": start + shown - 1 if shown else 0,
             "first": link(1) if page > 1 else None, "previous": link(page - 1) if page > 1 else None,
             "next": link(page + 1) if page < pages else None, "last": link(pages) if page < pages else None}
+
+
+def price_rows_page(request, scope: dict, count, read) -> dict:
+    """One page of price-list run rows: ``count()`` is the exact total, ``read(limit, offset)`` reads the page.
+    A bad page number is the first page, a page past the end is the last one."""
+    raw = request.query_params.get("page", "")
+    page = max(1, int(raw)) if raw.isascii() and raw.isdecimal() and len(raw) <= 6 else 1
+    total = count(); pages = max(1, -(-total // PRICE_PAGE_SIZE)); page = min(page, pages)
+    rows = read(limit=PRICE_PAGE_SIZE, offset=(page - 1) * PRICE_PAGE_SIZE) if total else []
+    return {"rows": rows, "pager": pager(request.url.path, scope, page=page, pages=pages, page_size=PRICE_PAGE_SIZE, total=total, shown=len(rows))}
