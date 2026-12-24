@@ -5,8 +5,8 @@
   <div class="pagehead collection-head">
     <div><h2>Сбор и запуски</h2><p>Результаты, прогресс и причины остановок</p></div>
     <div class="actions">
-      <a class="button secondary" href="/exports/runs.xlsx">Excel</a>
-      <a class="button secondary" href="/exports/runs.csv">CSV</a>
+      <a class="button secondary" href="/exports/runs.xlsx{{export_query}}">Excel</a>
+      <a class="button secondary" href="/exports/runs.csv{{export_query}}">CSV</a>
     </div>
   </div>
   {% set listed_job_ids=runs|selectattr('entry_type','equalto','job')|map(attribute='id')|map('string')|list %}
@@ -92,13 +92,11 @@
       </tbody>
     </table>
   </div>
-  {% if previous_page or next_page %}
   <nav class="actions collection-page-nav" aria-label="Страницы истории сборов">
     {% if previous_page %}<a href="{{previous_page}}">Назад</a>{% endif %}
-    <span>Страница {{page}}</span>
+    <span>Показано {{first_row}}–{{last_row}} из {{total}} · страница {{page}}</span>
     {% if next_page %}<a href="{{next_page}}">Дальше</a>{% endif %}
   </nav>
-  {% endif %}
 </div>
 <script type="module" src="{{url_for('static',path='collection-filters.js')}}?v=20261203" nonce="{{csp_nonce}}"></script>
 <script type="module" src="{{url_for('static',path='collection-progress.js')}}?v=20261203" nonce="{{csp_nonce}}"></script>

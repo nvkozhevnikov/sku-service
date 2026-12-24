@@ -9,7 +9,7 @@ import tempfile
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from universal_supplier.stage6e import csv_bytes, safe_export_filename, xlsx_bytes
-from ..collection_filters import select_suppliers
+from ..collection_filters import COLLECTION_STATUSES, journal_rows_for_export, select_suppliers, supplier_filter
 from ..store import MAX_PAGE
 from ..web import filters_from_request, is_id, LOGGER, optional_int
 
@@ -114,11 +114,15 @@ def register(app, ctx) -> None:
         user=guard(request)
         if entity=="review": rows=filtered_review_cases(request)
         elif entity=="suppliers": rows=store.suppliers()
-        elif entity=="runs": rows=store.runs()
+        elif entity=="runs":
+            q=request.query_params; status=q.get("status","")
+            rows=journal_rows_for_export(store,status=status if status in COLLECTION_STATUSES else "",supplier=supplier_filter(q.get("supplier")),order=q.get("order",""))
         elif entity=="quality": rows=stage6e_service.quality()
         elif entity=="properties": rows=stage6e_service.property_dashboard()["mappings"]
         else: raise HTTPException(404,"Неизвестный раздел экспорта")
-        keys=list(rows[0]) if rows else ["status"]; forbidden={"password_hash","session_secret","proxy_credentials","csrf_secret","signing_secret"}
+        # Runs and jobs without a run have different fields: the header must not depend on which one is first.
+        first=[next((r for r in rows if r.get("entry_type")==kind),{}) for kind in ("run","job")] if entity=="runs" else rows[:1]
+        keys=list(dict.fromkeys(key for row in first or rows[:1] for key in row)) or ["status"]; forbidden={"password_hash","session_secret","proxy_credentials","csrf_secret","signing_secret"}
         columns=tuple((key,key) for key in keys if key not in forbidden)
         admin_store.audit(user.id or None,"EXPORT_CREATED",entity,extension,None,{"rows":len(rows),"filters":dict(request.query_params)})
         if extension=="csv": body=csv_bytes(rows,columns); media="text/csv; charset=utf-8"

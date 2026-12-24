@@ -41,6 +41,17 @@ def run_status(row):
     return "lease_expired" if status == "running" and row.get("manual_job_expired") else status
 
 
+def journal_rows_for_export(store, *, status="", supplier="", order=""):
+    """The whole filtered journal in the order of the page (newest first when no order is given)."""
+    rows = [row for row in store.runs(limit=None)
+            if (not status or status == run_status(row)) and (not supplier or supplier == row.get("supplier_code"))]
+    newest = order != "oldest"
+    rows.sort(key=lambda row: int(row.get("id") or 0), reverse=newest)
+    rows.sort(key=lambda row: str(row.get("entry_type") or ""))
+    rows.sort(key=lambda row: date_key(row.get("started_at") or row.get("created_at")), reverse=newest)
+    return rows
+
+
 def supplier_filter(value):
     return value if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", value or "") else ""
 

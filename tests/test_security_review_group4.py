@@ -269,7 +269,7 @@ def test_like_patterns_are_escaped():
     assert escape_like("50%_a\\b") == "50\\%\\_a\\\\b"
     assert like_contains("10%") == "%10\\%%"
     where, params = product_where(ProductFilters(search="_", category="%"))
-    assert params == ["%\\%%", *["%\\_%"] * 6]
+    assert params == ["%\\%%", *["%\\_%"] * 7]
 
 
 def test_integrity_errors_become_russian_value_errors():
