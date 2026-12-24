@@ -7,6 +7,7 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
+from publisher.prices import codes
 from publisher_prices_support import leaked, scratch, w  # noqa: F401 - fixtures
 from test_automation_admin import PASSWORD, Store as PanelStub
 from universal_supplier.control_plane.admin_store import InMemoryAdminStore
@@ -63,7 +64,9 @@ def test_the_whole_path_of_the_administrator_through_the_pages(w, login):
     assert post(client, page + "/owner", csrf, owner="sku_rest", note="Проверили импорт в KDA").status_code == 409       # no tick
     assert post(client, page + "/owner", csrf, owner="sku_rest", note="Проверили импорт в KDA", confirmed="1").status_code == 303
     assert post(client, page + "/settings", csrf, **{**FORM, "freshness_hours": "много"}).status_code == 409
-    assert post(client, page + "/settings", csrf, **FORM).status_code == 303
+    assert post(client, page + "/settings", csrf, **{**FORM, "regional_3": "1", "regional_4": "1"}).status_code == 303
+    assert client.get(page).text.count('" value="1" checked') == 2 and w.panel.rule(rule)["rule"].regional_groups == (3, 4)
+    assert post(client, page + "/settings", csrf, **FORM).status_code == 303 and w.panel.rule(rule)["rule"].regional_groups == ()
     assert post(client, page + "/check", csrf).status_code == 303
     plan = w.work()["plan_id"]
     url = f"/publisher/prices/plans/{plan}"
@@ -92,6 +95,20 @@ def test_the_whole_path_of_the_administrator_through_the_pages(w, login):
     assert len(csv.splitlines()) == 2 and jump["sku"] in csv
     for page_url in ("/publisher/prices", page, url, f"/publisher/prices/runs/{run}"):
         assert not leaked(client.get(page_url).text), page_url
+
+
+def test_regional_prices_are_shown_on_the_plan_and_the_run(w, login):
+    s = w.supplier(); card = w.card(s, "1100", site="1000"); w.site.price(card["site"], 3, "950"); w.site.price(card["site"], 4, "1000")
+    plan = w.check(w.rule(s, regional_groups=[3, 4]))
+    client = login(role="ADMIN")
+    text = client.get(f"/publisher/prices/plans/{plan['id']}").text
+    assert "MSK: 950,00" in text and "SPB: 1 000,00" in text and "и MSK, SPB" in text and codes.text("REGIONAL_DIFFERS") in text
+    lines = client.get(f"/publisher/prices/plans/{plan['id']}/export?sheet=changes").content.decode("utf-8-sig").splitlines()
+    assert dict(zip(lines[0].split(";"), lines[1].split(";")))["MSK на сайте"] == "950.00"
+    w.site.script = ["ok", "error200"]
+    run = w.write(plan, [i["id"] for i in w.panel.items(plan["id"])])["run"]
+    text = client.get(f"/publisher/prices/runs/{run['id']}").text
+    assert codes.text("PARTIAL") in text and "MSK: 1100.00" in text and "Вернуть прежние цены" in text and 'name="item_' in text
 
 
 def test_supplier_text_is_never_a_formula_or_markup(w, login):

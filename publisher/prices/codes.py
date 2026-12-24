@@ -4,7 +4,7 @@ from __future__ import annotations
 NEEDS, BLOCKED, UNCHANGED, REVIEW, READY = "needs_match", "blocked", "unchanged", "review", "ready"
 BUCKETS = (NEEDS, BLOCKED, UNCHANGED, REVIEW, READY)
 BUCKET_LABELS = {NEEDS: "Требуют сопоставления", BLOCKED: "Исключены по другой причине", UNCHANGED: "Цена не изменилась",
-                 REVIEW: "Изменение выше порога: отдельное подтверждение", READY: "Готовы к изменению"}
+                 REVIEW: "Нужно отдельное подтверждение", READY: "Готовы к изменению"}
 
 # code -> (bucket, text)
 ROW_CODES: dict[str, tuple[str, str]] = {
@@ -23,6 +23,7 @@ ROW_CODES: dict[str, tuple[str, str]] = {
     "MANUAL_LOCK": (BLOCKED, "ручной запрет на карточку"),
     "SITE_DRIFT": (BLOCKED, "цену на сайте изменил кто-то другой после нашей записи"),
     "UNCERTAIN_PENDING": (BLOCKED, "прошлая запись по этой карточке не сверена"),
+    "DUPLICATE_DIFFERENT_MODELS": (BLOCKED, "под одним артикулом в прайсе стоят разные станки: уточните артикул у поставщика"),
     "NO_PRICE": (BLOCKED, "в источнике нет годной цены"),
     "PRICE_NOT_EXACT": (BLOCKED, "цена «от», диапазон или «по запросу»"),
     "STALE_SOURCE": (BLOCKED, "наблюдение цены старше срока свежести"),
@@ -33,9 +34,11 @@ ROW_CODES: dict[str, tuple[str, str]] = {
     "MISSING_BASE_PRICE": (BLOCKED, "на сайте нет записи цены BASE"),
     "AMBIGUOUS_BASE_PRICE": (BLOCKED, "на сайте несколько записей BASE или диапазон количества"),
     "SITE_CURRENCY": (BLOCKED, "цена на сайте не в рублях"),
+    "AMBIGUOUS_REGIONAL_PRICE": (BLOCKED, "запись MSK или SPB неоднозначна: несколько записей, диапазон или не рубли"),
     "SKIP_UNCHANGED": (UNCHANGED, "цена совпадает"),
     "BELOW_NOISE": (UNCHANGED, "изменение меньше порога, который выбрал оператор"),
     "THRESHOLD_REVIEW": (REVIEW, "изменение больше порога"),
+    "REGIONAL_DIFFERS": (REVIEW, "MSK или SPB сейчас не равны BASE: после записи все цены станут одинаковыми"),
     "READY": (READY, "готово к изменению"),
 }
 
@@ -44,6 +47,7 @@ RESULT_CODES = {
     "APPLIED_VERIFIED": "записано и проверено чтением", "ALREADY_APPLIED": "на сайте уже нужная цена",
     "STALE_SITE": "цена на сайте изменилась после плана", "STALE_PLAN": "источник, связь или правило изменились после плана",
     "REST_ERROR": "сайт отказал", "UNCERTAIN": "результат записи неизвестен: нужна сверка", "NOT_APPLIED": "сверка: запись не прошла",
+    "PARTIAL": "записана только часть цен карточки: верните прежние цены или проверьте цены заново",
     "NOT_ATTEMPTED": "до пункта не дошли: запуск остановлен", "NOT_SELECTED": "не выбран при подтверждении",
     "TARGET_BUSY": "карточку сейчас меняет другой запуск", "SIDE_EFFECT": "вместе с BASE изменилась другая цена: запуск остановлен",
     "ROLLBACK_CONFLICT": "цену уже поменял кто-то другой: откат не выполнен", "MISSING_BASE_PRICE": "записи BASE нет",
@@ -62,7 +66,7 @@ STOP_CODES = {
     "SECRET_SAME_AS_READ": "вебхук записи совпадает с вебхуком чтения", "BASE_TYPE_UNCONFIRMED": "тип цены BASE не подтверждён",
     "PERMISSION_EXPIRED": "разрешение автозаписи не действует", "AUTH_ERROR": "сайт отказал в правах", "RATE_LIMIT": "сайт ограничил частоту",
     "SITE_UNAVAILABLE": "сайт недоступен", "TOO_MANY_ERRORS": "ошибок подряд больше предела", "UNCERTAIN": "результат записи неизвестен",
-    "SIDE_EFFECT": "изменилась другая цена", "INTERRUPTED": "исполнитель был прерван", "INTERNAL": "внутренняя ошибка",
+    "SIDE_EFFECT": "изменилась другая цена", "PARTIAL": "карточка записана не полностью", "INTERRUPTED": "исполнитель был прерван", "INTERNAL": "внутренняя ошибка",
 }
 # Whole-plan blockers: a plan with one of them cannot be approved.
 PLAN_BLOCKERS = {

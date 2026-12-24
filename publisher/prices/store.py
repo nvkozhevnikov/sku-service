@@ -16,7 +16,7 @@ from ..domain.rules import value_hash
 from ..domain.thresholds import DEFAULT
 from . import codes
 from .builder import BuiltPlan, item_key
-from .model import FINAL_PRICE_TYPES, REST_MODES, SCOPE_RE, RuleSettings, fingerprint, rule_from_row
+from .model import FINAL_PRICE_TYPES, REGIONAL_GROUPS, REST_MODES, SCOPE_RE, RuleSettings, fingerprint, rule_from_row
 
 TARGET = "sterbrust_bitrix"
 RUNNING_LEASE = timedelta(minutes=10)
@@ -131,7 +131,7 @@ def approve_in_tx(q, plan: Mapping[str, Any], rule: RuleSettings, item_ids: Sequ
 
 RULE_FIELDS = ("title", "mode", "price_type", "source_price_type", "source_vat_included", "markup", "dealer_markup", "vat_rate", "rounding",
                "min_change_pct", "max_fx_age_days", "allow_fx", "allow_partial", "freshness_hours", "review_change_pct", "max_changed_share",
-               "max_rows_drop_share", "max_items_per_run", "plan_ttl_minutes", "schedule_kind", "schedule_time")
+               "max_rows_drop_share", "max_items_per_run", "plan_ttl_minutes", "schedule_kind", "schedule_time", "regional_groups")
 ROW_FILTERS = {"bucket": "r.bucket = %({p})s", "code": "r.code = %({p})s", "brand": "r.brand = %({p})s", "kind": "r.target_kind = %({p})s",
                "result": "i.result_code = %({p})s", "match": "r.match_status = %({p})s"}
 
@@ -223,6 +223,8 @@ class PanelStore(BaseStore):
         unknown = set(values) - set(RULE_FIELDS)
         if unknown:
             raise PriceStageError(f"Неизвестные поля: {', '.join(sorted(unknown))}")
+        if set(values.get("regional_groups", ())) - set(REGIONAL_GROUPS):
+            raise PriceStageError("Вместе с BASE можно менять только MSK и SPB")
         with self.tx() as q:
             before = self._rule_row(q, rule_id, lock=True)
             if before is None:
@@ -527,7 +529,8 @@ class PanelStore(BaseStore):
                 raise PriceStageError("Откатить можно только завершённый запуск записи цен")
             q.execute("""SELECT i.*, EXISTS (SELECT 1 FROM publisher.plan_items x WHERE x.reverts_item_id = i.id
                                 AND x.apply_state IN ('pending', 'applying', 'applied', 'uncertain')) AS taken
-                         FROM publisher.plan_items i WHERE i.plan_id = %s AND i.apply_state = 'applied' AND i.result_code = 'APPLIED_VERIFIED' ORDER BY i.id""", (plan["id"],))
+                         FROM publisher.plan_items i WHERE i.plan_id = %s AND ((i.apply_state = 'applied' AND i.result_code = 'APPLIED_VERIFIED')
+                                OR (i.apply_state = 'failed' AND i.result_code = 'PARTIAL')) ORDER BY i.id""", (plan["id"],))
             applied = {i["id"]: i for i in q.fetchall()}
             chosen = list(applied) if item_ids is None else list(dict.fromkeys(item_ids))
             if not chosen or any(i not in applied for i in chosen):
@@ -544,6 +547,8 @@ class PanelStore(BaseStore):
             ids = []
             for item in items:
                 evidence = {k: item["evidence"].get(k) for k in ("base", "parent_id", "scope", "brand")}
+                if item["evidence"].get("regional"):         # every record goes back to its own previous price
+                    evidence["regional"] = [{**r, "price": r["new"], "new": r["price"]} for r in item["evidence"]["regional"]]
                 q.execute("""INSERT INTO publisher.plan_items (plan_id, target_ref_kind, target_ref_id, field_key, old_value, new_value, evidence, readiness, idempotency_key, reverts_item_id)
                              VALUES (%s, %s, %s, 'price', %s, %s, %s, 'green', %s, %s) RETURNING id""",
                           (new_plan["id"], item["target_ref_kind"], item["target_ref_id"], dumps(item["new_value"]), dumps(item["old_value"]), dumps(evidence),
@@ -626,13 +631,14 @@ class WorkerStore(BaseStore):
                 ids.append(q.fetchone()["id"])
             with q.copy("""COPY publisher.price_plan_rows (plan_id, row_no, item_id, bucket, code, detail, is_duplicate, source_product_id, source_ref, article, model, name, brand,
                              source_url, source_price, source_currency, observed_at, match_status, review_url, candidates, target_kind, target_id, target_name, target_url,
-                             old_price, new_price, change_pct) FROM STDIN""") as copy:
+                             old_price, new_price, change_pct, regional) FROM STDIN""") as copy:
                 for number, row in enumerate(built.rows, 1):
                     c = row.candidate
                     copy.write_row([_plain(v) for v in (
                         plan["id"], number, None if row.item is None else ids[row.item], row.bucket, row.code, row.detail, row.duplicate, c.source_product_id, c.source_ref,
                         c.article, c.model, c.name, c.brand, c.source_url, c.price, c.currency, c.observed_at, c.match_status, c.review_url, dumps(list(c.candidates)),
-                        c.ref.kind if c.ref else None, c.ref.id if c.ref else None, row.target_name, row.target_url, row.old, row.new, row.pct)])
+                        c.ref.kind if c.ref else None, c.ref.id if c.ref else None, row.target_name, row.target_url, row.old, row.new, row.pct,
+                        dumps(row.regional_view))])
             return plan
 
     # ---- runs

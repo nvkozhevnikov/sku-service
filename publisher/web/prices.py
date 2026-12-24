@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..domain.thresholds import DEFAULT
 from ..prices import codes, export
+from ..prices.model import REGIONAL_GROUPS
 from ..prices.store import ROW_FILTERS, PriceStageError
 
 PAGE = 100
@@ -76,7 +77,8 @@ def settings_from_form(values, *, supplier: bool) -> dict:
         "max_rows_drop_share": None if share["max_rows_drop_share"] is None else share["max_rows_drop_share"] / 100,
         "max_items_per_run": _bounded(values, "max_items_per_run", "Записей за запуск", 1, 5000, whole=True),
         "plan_ttl_minutes": _bounded(values, "plan_ttl_minutes", "Срок плана, минут", 5, 1440, whole=True),
-        "schedule_kind": _choice(values, "schedule_kind", "Расписание", SCHEDULES), "schedule_time": time_text or None}
+        "schedule_kind": _choice(values, "schedule_kind", "Расписание", SCHEDULES), "schedule_time": time_text or None,
+        "regional_groups": [group for group in REGIONAL_GROUPS if values.get(f"regional_{group}") == "1"]}
     if result["schedule_kind"] == "daily" and not time_text:
         raise PriceStageError("Время расписания: заполните поле")
     if supplier:                                 # a price list is already converted, taxed and rounded by its own module
@@ -111,7 +113,7 @@ def register(app, ctx, switches) -> None:
             ("draft", "draft"), ("approve", "approve"), ("revert", "revert"), ("manage", "rules.manage"), ("auto", "standing_rules.manage"))}
         may["match"] = allowed(user, "matching.read")
         return templates.TemplateResponse(request, name, context(
-            request, active="publisher_prices", may=may, codes=codes, modes=MODES, owners=OWNERS, price_types=PRICE_TYPES, schedules=SCHEDULES,
+            request, active="publisher_prices", may=may, codes=codes, modes=MODES, owners=OWNERS, price_types=PRICE_TYPES, regional_names=REGIONAL_GROUPS, schedules=SCHEDULES,
             plan_status=PLAN_STATUS, job_status=JOB_STATUS, run_status=RUN_STATUS, first_run=DEFAULT.first_run_items,
             notice=request.query_params.get("notice", ""), **values), status_code=status_code)
 

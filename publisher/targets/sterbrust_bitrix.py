@@ -1,6 +1,7 @@
 """Target «sterbrust.com»: the BASE price of an existing product or offer, over REST (ТЗ E2.1 §3, §4, §7).
 
-One field, one method, existing price records only.  ``snapshot_before`` reads the card live and remembers it, ``validate``
+One field, one method, existing price records only.  When the rule says so, the regional records (MSK, SPB) of the same
+card follow BASE: ``parts`` splits a plan item into its price records.  ``snapshot_before`` reads the card live and remembers it, ``validate``
 judges that reading, ``apply`` sends one update, ``verify`` reads the truth back.  Nothing here decides whether a price is
 allowed: that is the executor's work.
 """
@@ -21,8 +22,20 @@ class CardState:
     rows: tuple[PriceRow, ...]                   # every price record of the card
     parent_rows: tuple[PriceRow, ...]            # and of its parent, for an offer
 
-    def others(self, base_id: int) -> set[tuple]:
-        return {r.signature for r in (*self.rows, *self.parent_rows) if r.id != base_id}
+    def others(self, planned: set[int]) -> set[tuple]:
+        return {r.signature for r in (*self.rows, *self.parent_rows) if r.id not in planned}
+
+
+def parts(item: t.PlanItem) -> list[t.PlanItem]:
+    """The price records of an item, each as an item of its own: regional first, BASE last.
+
+    The order matters: when the site refuses a regional record, BASE has not been touched yet.
+    """
+    return [*(t.PlanItem(item.ref, t.PRICE, r["price"], r["new"], {"base": r}) for r in item.evidence.get("regional") or ()), item]
+
+
+def record_id(part: t.PlanItem) -> int:
+    return part.evidence["base"]["id"]
 
 
 class SterbrustBitrix:
@@ -70,10 +83,16 @@ class SterbrustBitrix:
         planned = item.evidence["base"]
         if (base.id, base.group_id) != (planned["id"], planned["group"]):
             return [t.Problem("AMBIGUOUS_BASE_PRICE", "на сайте другая запись BASE, чем в плане")]
+        for part in parts(item)[:-1]:
+            row, _ = base_row(list(state.rows), part.evidence["base"]["group"])
+            if row is None or row.id != record_id(part):
+                return [t.Problem("AMBIGUOUS_REGIONAL_PRICE", "на сайте другая запись MSK или SPB, чем в плане")]
+        if any(r.group_id in (item.evidence.get("regional_missing") or ()) for r in state.rows):
+            return [t.Problem("AMBIGUOUS_REGIONAL_PRICE", "после плана появилась новая запись MSK или SPB")]
         return []
 
     def price_before(self, item: t.PlanItem) -> Decimal:
-        return base_row(list(self.before[item.ref].rows), self.base_group)[0].price
+        return base_row(list(self.before[item.ref].rows), item.evidence["base"]["group"])[0].price
 
     def apply(self, items: list[t.PlanItem]) -> list[t.ApplyResult]:
         results = []
@@ -87,16 +106,17 @@ class SterbrustBitrix:
     def verify(self, items: list[t.PlanItem]) -> list[t.VerifyResult]:
         """``actual`` is the price record as it is now, or None when the record is not the one that was written."""
         results = []
+        rows = self.reader.price_rows({item.ref.id for item in items})
         for item in items:
-            base, _ = base_row(self.reader.price_rows([item.ref.id])[item.ref.id], self.base_group)
-            actual = base.price if base and base.id == item.evidence["base"]["id"] else None
+            row, _ = base_row(rows[item.ref.id], item.evidence["base"]["group"])
+            actual = row.price if row and row.id == record_id(item) else None
             results.append(t.VerifyResult(item.ref, t.PRICE, actual is not None and actual == Decimal(item.new_value), actual))
         return results
 
     def side_effects(self, item: t.PlanItem) -> tuple[list, list]:
         """Other price records of the card and its parent that moved: ``(before, after)``, both empty when nothing did."""
-        base_id = item.evidence["base"]["id"]
-        old, new = self.before[item.ref].others(base_id), self.look(item.ref).others(base_id)
+        planned = {record_id(part) for part in parts(item)}
+        old, new = self.before[item.ref].others(planned), self.look(item.ref).others(planned)
         return sorted(old - new, key=str), sorted(new - old, key=str)
 
     def revert(self, log: t.ApplyLogEntry) -> t.ApplyResult:

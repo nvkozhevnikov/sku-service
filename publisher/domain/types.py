@@ -16,8 +16,9 @@ FieldKind = str
 MANUAL_EDIT, FOREIGN_WRITER, LOCKED, SOURCE_CONFLICT = "manual_edit", "foreign_writer", "locked", "source_conflict"
 BIG_DELTA, BELOW_COST, PRICE_ON_REQUEST, NEW_ENUM_VALUE = "big_delta", "below_cost", "price_on_request", "new_enum_value"
 QUANTITY_APPROX, STALE = "quantity_approx", "stale"
+REGIONAL_DIFFERS = "regional_differs"              # a regional price was not equal to BASE before the change
 # Flags that need a person to approve the item one by one; no standing rule may cover them (ТЗ 11.1.3).
-SINGLE_APPROVAL_FLAGS = frozenset({BIG_DELTA, MANUAL_EDIT, FOREIGN_WRITER, NEW_ENUM_VALUE, SOURCE_CONFLICT, PRICE_ON_REQUEST})
+SINGLE_APPROVAL_FLAGS = frozenset({BIG_DELTA, MANUAL_EDIT, FOREIGN_WRITER, NEW_ENUM_VALUE, SOURCE_CONFLICT, PRICE_ON_REQUEST, REGIONAL_DIFFERS})
 # Flags that forbid applying the item at all.
 BLOCKING_FLAGS = frozenset({BELOW_COST, LOCKED})
 

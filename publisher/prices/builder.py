@@ -15,8 +15,8 @@ from ..domain.rules import value_hash
 from ..domain.thresholds import DEFAULT
 from . import codes
 from .claims import Claims
-from .model import Candidate, RuleSettings, change_pct, final_price, fingerprint, price_text
-from .site import PriceReader, base_row, element_problem
+from .model import REGIONAL_GROUPS, Candidate, RuleSettings, change_pct, final_price, fingerprint, price_text
+from .site import PriceReader, PriceRow, base_row, element_problem, regional_rows
 from .sources import Snapshot
 
 
@@ -33,6 +33,11 @@ class Row:
     target_url: str = ""
     item: int | None = None                      # index in ``BuiltPlan.items``
     evidence: dict = field(default_factory=dict)
+    regional: list[PriceRow] = field(default_factory=list)      # existing MSK / SPB records the rule keeps equal to BASE
+
+    @property
+    def regional_view(self) -> list[dict]:
+        return [{"group": r.group_id, "name": REGIONAL_GROUPS[r.group_id], "price": price_text(r.price)} for r in self.regional]
 
     @property
     def bucket(self) -> str:
@@ -129,6 +134,7 @@ def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSe
             row.old = base.price
             row.evidence["base"] = {"id": base.id, "group": base.group_id, "price": str(base.price), "currency": base.currency}
             row.evidence["parent_id"] = element.parent_id
+        row.regional, regional_problem, where = regional_rows(prices.get(c.ref.id, []), rule.regional_groups)
         value, code, evidence = final_price(c, rule, now=now, today=today, fx=fx)
         row.evidence["price"] = evidence
         row.new = value
@@ -137,6 +143,8 @@ def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSe
         elif problem or code:
             row.code = problem or code
             row.detail = ", ".join(evidence.get("missing", ())) if code == "NO_PRICE_RULE" and not problem else ""
+        elif regional_problem:
+            row.code, row.detail = regional_problem, where
         if not row.code:
             by_ref[c.ref].append(row)
 
@@ -156,25 +164,37 @@ def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSe
             code, detail = "SITE_DRIFT", f"мы записали {published[ref]}"
         pct = change_pct(lead.old, lead.new)
         if not code:
-            if lead.new == lead.old:
+            # BASE and its regional records are judged together: the largest change of the card decides
+            pcts = [pct, *(change_pct(r.price, lead.new) for r in lead.regional)]
+            biggest = None if None in pcts else max(map(abs, pcts))
+            differs = any(r.price != lead.old for r in lead.regional)
+            if lead.new == lead.old and not differs:
                 code = "SKIP_UNCHANGED"
-            elif pct is not None and abs(pct) < rule.price.min_change_pct:
+            elif biggest is not None and biggest < rule.price.min_change_pct:
                 code = "BELOW_NOISE"
-            elif pct is None or abs(pct) > rule.review_change_pct:
+            elif biggest is None or biggest > rule.review_change_pct:
                 code = "THRESHOLD_REVIEW"
+                detail = codes.text("REGIONAL_DIFFERS") if differs else ""
+            elif differs:
+                code = "REGIONAL_DIFFERS"
             else:
                 code = "READY"
         for number, row in enumerate(group):
             row.code, row.detail, row.pct, row.duplicate = code, detail, pct, number > 0
-        if code in ("READY", "THRESHOLD_REVIEW"):
+        if code in ("READY", "THRESHOLD_REVIEW", "REGIONAL_DIFFERS"):
             evidence = {
                 "scope": rule.scope, "rule_version": rule.version, "snapshot": snapshot.ref,
                 "sources": [{"ref": r.candidate.source_ref, "fingerprint": r.candidate.fingerprint, "article": r.candidate.article} for r in group],
                 "observed_at": lead.candidate.observed_at.isoformat(), "brand": lead.candidate.brand, "price": lead.evidence["price"],
                 "base": lead.evidence["base"], "parent_id": lead.evidence["parent_id"], "change_pct": None if pct is None else str(pct),
                 "fx": fx_evidence.get(lead.candidate.currency), "link": dict(lead.candidate.evidence), "match": lead.candidate.match_status}
-            items.append(Item(ref, price_text(lead.old), price_text(lead.new), "green" if code == "READY" else "yellow",
-                              () if code == "READY" else (t.BIG_DELTA,), evidence, fingerprint(lead.evidence["base"], snapshot.ref)))
+            if rule.regional_groups:
+                evidence["regional"] = [{"id": r.id, "group": r.group_id, "price": price_text(r.price), "currency": r.currency, "new": price_text(lead.new)}
+                                        for r in lead.regional]
+                evidence["regional_missing"] = sorted(set(rule.regional_groups) - {r.group_id for r in lead.regional})
+            flags = {"READY": (), "THRESHOLD_REVIEW": (t.BIG_DELTA,), "REGIONAL_DIFFERS": (t.REGIONAL_DIFFERS,)}[code]
+            items.append(Item(ref, price_text(lead.old), price_text(lead.new), "green" if code == "READY" else "yellow", flags, evidence,
+                              fingerprint(lead.evidence["base"], snapshot.ref, *evidence.get("regional", ()))))
             for row in group:
                 row.item = len(items) - 1
 
