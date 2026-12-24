@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import zipfile
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -13,7 +14,7 @@ from universal_supplier.price_lists import fx
 from universal_supplier.price_lists.merge import (CONFLICT, NEW_CANDIDATE, NO_CHANGE, NO_PRICE, NOT_IN_PRICE,
                                                   PARENT_WITH_OFFERS, PRICE_ONLY, UPDATE, SiteItem, SupplierItem,
                                                   disappeared, merge)
-from universal_supplier.price_lists.output import KDA_OFFER_HEADER, KDA_PRODUCT_HEADER, build_kda, build_summary
+from universal_supplier.price_lists.output import KDA_OFFER_HEADER, KDA_PRODUCT_HEADER, build_kda, build_summary, kda_rows
 from universal_supplier.price_lists.parse import (AMBIGUOUS, INVALID, NO_PRICE as P_NO_PRICE, VALID, ZERO_PRICE,
                                                   BatchBlocked, article_key, parse_price, parse_qty, parse_sheets)
 from universal_supplier.price_lists.profile import KAMI_PROFILE, PriceProfile, normalize_sheet_name
@@ -185,6 +186,30 @@ def test_duplicates_take_the_higher_valid_price_and_keep_known_stock():
     assert records["ЛО100001"].hidden_only and "HIDDEN_ROW" in records["ЛО100001"].warnings
     assert records["МТ200001"].price_state == P_NO_PRICE and records["МТ200002"].price_state == P_NO_PRICE
     assert records["МТ200003"].price_state == ZERO_PRICE
+
+
+@pytest.mark.parametrize("first,second,same", [
+    # rows of the KAMI price list: one machine described in two ways stays one machine
+    ("CUT-500CSAF Ленточнопильный станок (TOPWAY)", "CUT-500CSAF (Аналог METALTEC BS500CZ) Ленточнопильный станок", True),
+    ("CUT-330CHA (ChenLong) станок", "CUT-330CHA Станок ленточнопильный полуавтомат", True),
+    ("KD700ZL станок (май 2026)", "KD700ZL станок", True),
+    ("Станок CUT-430 CHA", "СUT-430CHА ленточный станок", True),                 # Cyrillic С and А, a space, a leading word
+    ("Гидравлический пресс", "PBC 135-3200-6VL пресс", True),                    # a row without a model proves nothing
+    ("PBC 135-3200-6VL гидравлический пресс", "PBC 170-3200-6VR гидравлический пресс", False),
+    ("KD700ZL станок", "KD700ZL PRO станок", False)])
+def test_two_machines_under_one_article_stop_the_card(first, second, same):
+    sheets = {"Листообработка": ([HEADER, [None, "ЛО 512689", first, 427545, 1, 0], [None, "ЛО 512689", second, 468000, None, None]], ()),
+              "ТФГ": ([HEADER], ()), "Отрезные станки": ([HEADER], ())}
+    records = parse(kami_book(sheets)).records
+    result = merge(records, [SiteItem("product", 148806, "ЛО 512689", price=Decimal("400000"), currency="RUB")], [],
+                   None, replace(KAMI_PROFILE, price_currency="RUB"))
+    row = result.rows[0]
+    assert ("DUPLICATE_DIFFERENT_MODELS" in row.warnings) is not same
+    if same:
+        assert row.status == UPDATE and row.price_rub == Decimal("468000") and kda_rows(result)[0]
+    else:
+        assert row.status == CONFLICT and row.reasons == ["DUPLICATE_DIFFERENT_MODELS"] and row.price_rub is None
+        assert row.target.id == 148806 and kda_rows(result) == ([], [])
 
 
 def test_reordered_sheets_and_columns_give_the_same_records():

@@ -13,7 +13,7 @@ from universal_supplier.price_lists.site_reader import SiteReadError, _int, _val
 
 from ..domain import types as t
 from ..sources.site import OFFER_IBLOCK, PRODUCT_IBLOCK, SiteClient
-from .model import MAX_PRICE
+from .model import MAX_PRICE, REGIONAL_GROUPS
 
 EXPECTED_BASE_GROUP = 1
 CHUNK, PAGE, MAX_PAGES = 50, 50, 200
@@ -141,6 +141,18 @@ def base_row(rows: list[PriceRow], base_group: int) -> tuple[PriceRow | None, st
     if base[0].currency != "RUB":
         return None, "SITE_CURRENCY"
     return base[0], ""
+
+
+def regional_rows(rows: list[PriceRow], groups: Iterable[int]) -> tuple[list[PriceRow], str, str]:
+    """The writable regional rows of a card: ``(rows, code, detail)``.  A type without a row is left out, it is never created."""
+    found = []
+    for group in groups:
+        row, problem = base_row(rows, group)
+        if row:
+            found.append(row)
+        elif problem != "MISSING_BASE_PRICE":
+            return [], "AMBIGUOUS_REGIONAL_PRICE", REGIONAL_GROUPS[group]
+    return found, "", ""
 
 
 def element_problem(element: Element | None, ref: t.TargetRef, parent_id: str | None) -> str:

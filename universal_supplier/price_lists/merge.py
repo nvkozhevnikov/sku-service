@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from .fx import FxRate, convert, round_price
-from .parse import VALID, ZERO_PRICE, ArticleRecord, article_key
+from .parse import DIFFERENT_MODELS, VALID, ZERO_PRICE, ArticleRecord, article_key
 from .profile import PriceProfile
 
 UPDATE = "UPDATE"
@@ -197,7 +197,12 @@ def merge(records: list[ArticleRecord], site_items: list[SiteItem], supplier_ite
                 blockers.append(("SITE_CURRENCY_NOT_RUB", f"{record.article}: {target.kind} {target.id} {target.currency}"))
             if not target.active:
                 row.warnings.append("TARGET_INACTIVE")
-            if row.price_rub is None:
+            if DIFFERENT_MODELS in record.warnings:
+                # Which machine the site card sells is unknown: neither price is safe.  The card stays in the report.
+                status = CONFLICT
+                row.price_exact = row.price_rub = None
+                row.reasons.append(DIFFERENT_MODELS)
+            elif row.price_rub is None:
                 status = NO_PRICE
                 row.reasons.append(record.price_state)
             else:

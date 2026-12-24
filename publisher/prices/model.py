@@ -17,6 +17,7 @@ MAX_PRICE = Decimal("1000000000")
 SCOPE_RE = re.compile(r"^(supplier:[a-z][a-z0-9_]{0,63}|prices:[a-z][a-z0-9_-]{1,63})$")
 REST_MODES = ("rest_manual", "rest_auto")
 FINAL_PRICE_TYPES = ("RRP", "retail")
+REGIONAL_GROUPS = {3: "MSK", 4: "SPB"}           # price types of the site that a rule may keep equal to BASE
 # «от 1000», «1000–2000», «по запросу», «договорная»: text that is not one exact price
 NOT_EXACT = re.compile(r"(^|[^а-яёa-z])(от|до|from)(?=[\s\d])|запрос|договор|уточня|звоните|\d\s*(?:-|–|—|\.\.+)\s*\d", re.I)
 
@@ -105,6 +106,7 @@ class RuleSettings:
     schedule_kind: str
     schedule_time: str | None
     approved: bool
+    regional_groups: tuple[int, ...] = ()        # price types written together with BASE
     writer_mode: str | None = None               # supplier channel passport; None = no passport or a price list
 
     @property
@@ -149,7 +151,8 @@ class RuleSettings:
                 "rounding": str(p.rounding), "min_change_pct": str(p.min_change_pct), "allow_fx": self.allow_fx,
                 "allow_partial": self.allow_partial, "freshness_hours": self.freshness_hours,
                 "review_change_pct": str(self.review_change_pct), "max_changed_share": str(self.max_changed_share),
-                "max_rows_drop_share": str(self.max_rows_drop_share), "max_items_per_run": self.max_items_per_run}
+                "max_rows_drop_share": str(self.max_rows_drop_share), "max_items_per_run": self.max_items_per_run,
+                "regional_groups": list(self.regional_groups)}
 
 
 def rule_from_row(row: Mapping[str, Any]) -> RuleSettings:
@@ -166,6 +169,7 @@ def rule_from_row(row: Mapping[str, Any]) -> RuleSettings:
         freshness_hours=row["freshness_hours"], review_change_pct=row["review_change_pct"], max_changed_share=row["max_changed_share"],
         max_rows_drop_share=row["max_rows_drop_share"], max_items_per_run=row["max_items_per_run"], plan_ttl_minutes=row["plan_ttl_minutes"],
         schedule_kind=row["schedule_kind"], schedule_time=row["schedule_time"], approved=row["approved_at"] is not None,
+        regional_groups=tuple(sorted(row["regional_groups"])),
         writer_mode=row.get("writer_mode"))
 
 

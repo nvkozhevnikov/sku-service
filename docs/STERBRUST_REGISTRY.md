@@ -1,6 +1,6 @@
 # Sterbrust registry
 
-The registry is refreshed from the panel since ADR-031: see [SITE_CATALOG.md](SITE_CATALOG.md). The text below describes the first snapshot.
+The registry is refreshed from the panel since ADR-032: see [SITE_CATALOG.md](SITE_CATALOG.md). The text below describes the first snapshot.
 
 Primary source is the Sterbrust Bitrix REST API, iblock 48. The completed 2026-09-01 snapshot used only HTTP GET and the allowlisted methods `catalog.product.list`, `catalog.productProperty.list`, and `catalog.section.list`. POST, PUT, PATCH, DELETE, webhooks that write, imports, and admin changes were not used.
 

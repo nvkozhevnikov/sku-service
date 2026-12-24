@@ -19,7 +19,7 @@
 {% if may.manage %}<details><summary>Изменить владельца</summary><form method="post" action="/publisher/prices/rules/{{rule.id}}/owner">{{m.csrf()}}
 <label>Владелец <select name="owner">{% for k, label in owners.items() %}<option value="{{k}}"{% if k==row.owner %} selected{% endif %}>{{label}}</option>{% endfor %}</select></label>
 <label>Кто и как проверил <textarea name="note" rows="3" maxlength="1000"></textarea></label>
-<p><label><input type="checkbox" name="confirmed" value="1"> Прежний импорт больше не пишет BASE этих товаров. SKU сам его не отключает.</label></p><button>Сохранить владельца</button></form></details>{% endif %}</section>
+<p><label><input type="checkbox" name="confirmed" value="1"> Прежний импорт больше не пишет цены этих товаров. SKU сам его не отключает.</label></p><button>Сохранить владельца</button></form></details>{% endif %}</section>
 
 <section class="panel"><h3>Правило</h3>
 <form method="post" action="/publisher/prices/rules/{{rule.id}}/settings">{{m.csrf()}}<fieldset{% if not may.manage %} disabled{% endif %}>
@@ -36,6 +36,9 @@
 <label>Тип цены в прайсе <select name="source_price_type"><option value="">не указан</option>{% for k, label in price_types.items() %}<option value="{{k}}"{% if k==rule.source_price_type %} selected{% endif %}>{{label}}</option>{% endfor %}</select></label>
 <label>НДС в цене <select name="source_vat_included"><option value="">не указан</option><option value="yes"{% if rule.source_vat_included is true %} selected{% endif %}>включён</option><option value="no"{% if rule.source_vat_included is false %} selected{% endif %}>не включён</option></select></label>
 {% endif %}
+<p>Вместе с BASE менять региональные цены карточки:
+{% for id, name in regional_names.items() %}<label><input type="checkbox" name="regional_{{id}}" value="1"{% if id in rule.regional_groups %} checked{% endif %}> {{name}}</label> {% endfor %}<br>
+<small>Они получат ту же цену, что и BASE. Если записи MSK или SPB у карточки нет, SKU её не создаёт.</small></p>
 <label>Срок свежести, часов <input name="freshness_hours" value="{{val('freshness_hours', rule.freshness_hours)}}"></label>
 <p><label><input type="checkbox" name="allow_partial" value="1"{% if rule.allow_partial %} checked{% endif %}> Разрешить строки из неполного сбора</label></p>
 <label>Отдельное подтверждение при изменении больше, % <input name="review_change_pct" value="{{val('review_change_pct', rule.review_change_pct)}}"></label>
