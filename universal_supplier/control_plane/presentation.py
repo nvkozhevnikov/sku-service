@@ -260,7 +260,7 @@ def price_label(row):
     if state=='price_on_request':return 'По запросу'
     price=row.get('commercial_price')
     if price is None:price=row.get('price')
-    if price is None or state in ('missing','invalid'):return 'Цена не указана'
+    if price is None or state in ('missing','invalid'):return row.get('price_note') or 'Цена не указана'
     return f"{price} {row.get('commercial_currency') or row.get('currency') or ''}".strip()
 
 def duration_label(row):

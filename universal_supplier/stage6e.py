@@ -380,15 +380,17 @@ class BusinessRuleResolver:
 
 PRODUCT_COLUMNS = (
     ("supplier_name", "Поставщик"), ("external_id", "External ID"), ("article", "Артикул"),
-    ("sku", "SKU"), ("brand_raw", "Бренд"), ("model", "Модель"), ("name", "Название"),
+    ("sku", "SKU"), ("brand_raw", "Бренд"), ("own_model", "Модель"), ("name", "Название"),
     ("category", "Категория"), ("price", "Цена"), ("old_price", "Старая цена"),
     ("currency", "Валюта"), ("price_type", "Тип цены"), ("availability_normalized", "Наличие"),
     ("quantity", "Количество"), ("decision", "Статус сопоставления"),
-    ("best_sterbrust_id", "ID товара Sterbrust"), ("source_url", "URL поставщика"),
+    ("confirmed_sterbrust_id", "ID товара Sterbrust"), ("source_url", "URL поставщика"),
     ("description_text", "Описание"), ("property_count", "Количество характеристик"),
     ("image_count", "Количество изображений"), ("document_count", "Количество документов"),
     ("relation_count", "Количество связей"), ("last_seen_at", "Последнее обнаружение"),
     ("last_success_at", "Последнее успешное обновление"),
+    # Added at the end: files read by position keep working.
+    ("price_note", "Почему нет цены"), ("link_note", "Связь"), ("candidate_sterbrust_id", "Кандидат Sterbrust (не подтверждён)"),
 )
 
 
@@ -479,7 +481,7 @@ def product_workbook(rows: Iterable[Mapping[str, Any]], details: Mapping[str, It
         "Изображения": (id_columns + (("source_url", "URL"),("is_primary", "Основное")), details.get("images", ())),
         "Документы": (id_columns + (("source_url", "URL"),("document_type", "Тип")), details.get("documents", ())),
         "Связи": (id_columns + (("relation_type", "Тип связи"),("to_source_product_id", "Связанный Source product ID")), details.get("relations", ())),
-        "Сопоставление Sterbrust": (id_columns + (("sterbrust_product_id", "Sterbrust Product ID"),("decision", "Решение")), details.get("matches", ())),
+        "Сопоставление Sterbrust": (id_columns + (("confirmed_sterbrust_id", "Sterbrust Product ID"),("decision", "Решение"),("link_note", "Связь"),("candidate_sterbrust_id", "Кандидат (не подтверждён)")), details.get("matches", ())),
         "История решений": (id_columns + (("decision_class", "Решение"),("created_at", "Дата"),("user_id", "User ID")), details.get("decisions", ())),
     }
     return xlsx_bytes(sheets)
@@ -641,28 +643,30 @@ class PostgresStage6EService:
         return connect_postgres(self.config, autocommit=True, row_factory=psycopg.rows.dict_row)
 
     def quality(self) -> list[dict[str, Any]]:
-        query = """SELECT s.code AS supplier_code,s.name AS supplier_name,
+        """Counts of active cards; each number equals the product list opened from it."""
+        from .control_plane.product_projection import COMMERCIAL
+        query = f"""SELECT s.code AS supplier_code,s.name AS supplier_name,
           count(sp.id) AS total,count(sp.id) FILTER(WHERE sp.active) AS active,
-          count(sp.id) FILTER(WHERE o.price IS NULL) AS without_price,
-          count(sp.id) FILTER(WHERE o.price=0) AS zero_price,
-          count(sp.id) FILTER(WHERE o.currency IS NULL) AS without_currency,
-          count(sp.id) FILTER(WHERE nullif(btrim(sp.sku),'') IS NULL) AS without_sku,
-          count(sp.id) FILTER(WHERE nullif(btrim(sp.brand_raw),'') IS NULL) AS without_brand,
-          count(sp.id) FILTER(WHERE nullif(btrim(pid.own_model),'') IS NULL) AS without_model,
-          count(sp.id) FILTER(WHERE nullif(btrim(sp.description_text),'') IS NULL) AS without_description,
-          count(sp.id) FILTER(WHERE NOT EXISTS(SELECT 1 FROM product_properties p WHERE p.source_product_id=sp.id)) AS without_properties,
-          count(sp.id) FILTER(WHERE NOT EXISTS(SELECT 1 FROM product_media m WHERE m.source_product_id=sp.id AND m.media_type='image')) AS without_images,
-          count(sp.id) FILTER(WHERE NOT EXISTS(SELECT 1 FROM product_category_paths cp WHERE cp.source_product_id=sp.id AND cp.is_current)) AS without_category,
-          count(sp.id) FILTER(WHERE o.availability_normalized IS NULL OR o.availability_normalized='unknown') AS without_availability,
-          count(sp.id) FILTER(WHERE pid.decision IN ('REVIEW_EXISTING','INSUFFICIENT_IDENTITY')) AS review,
-          count(sp.id) FILTER(WHERE pid.decision='CONFLICT') AS conflicts,
-          count(sp.id) FILTER(WHERE pid.decision='SAFE_NEW_PRODUCT_CANDIDATE') AS safe_new,
+          count(sp.id) FILTER(WHERE sp.active AND o.price IS NULL) AS without_price,
+          count(sp.id) FILTER(WHERE sp.active AND o.price=0) AS zero_price,
+          count(sp.id) FILTER(WHERE sp.active AND o.currency IS NULL) AS without_currency,
+          count(sp.id) FILTER(WHERE sp.active AND nullif(btrim(sp.sku),'') IS NULL) AS without_sku,
+          count(sp.id) FILTER(WHERE sp.active AND nullif(btrim(sp.brand_raw),'') IS NULL) AS without_brand,
+          count(sp.id) FILTER(WHERE sp.active AND nullif(btrim(pid.own_model),'') IS NULL) AS without_model,
+          count(sp.id) FILTER(WHERE sp.active AND nullif(btrim(sp.description_text),'') IS NULL) AS without_description,
+          count(sp.id) FILTER(WHERE sp.active AND NOT EXISTS(SELECT 1 FROM product_properties p WHERE p.source_product_id=sp.id)) AS without_properties,
+          count(sp.id) FILTER(WHERE sp.active AND NOT EXISTS(SELECT 1 FROM product_media m WHERE m.source_product_id=sp.id AND m.media_type='image')) AS without_images,
+          count(sp.id) FILTER(WHERE sp.active AND NOT EXISTS(SELECT 1 FROM product_category_paths cp WHERE cp.source_product_id=sp.id AND cp.is_current)) AS without_category,
+          count(sp.id) FILTER(WHERE sp.active AND (o.availability_normalized IS NULL OR o.availability_normalized='unknown')) AS without_availability,
+          count(sp.id) FILTER(WHERE sp.active AND pid.decision IN ('REVIEW_EXISTING','INSUFFICIENT_IDENTITY')) AS review,
+          count(sp.id) FILTER(WHERE sp.active AND pid.decision='CONFLICT') AS conflicts,
+          count(sp.id) FILTER(WHERE sp.active AND pid.decision='SAFE_NEW_PRODUCT_CANDIDATE') AS safe_new,
           (SELECT count(*) FROM crawl_errors ce WHERE ce.supplier_id=s.id AND ce.created_at>now()-interval '30 days') AS parser_errors,
           (SELECT max(finished_at) FROM crawl_runs cr WHERE cr.supplier_id=s.id AND cr.status='succeeded') AS last_successful_crawl,
           latest.critical AS latest_quality_critical,latest.anomaly_codes AS latest_anomaly_codes,
           latest.created_at AS latest_quality_at
         FROM suppliers s LEFT JOIN source_products sp ON sp.supplier_id=s.id
-        LEFT JOIN LATERAL(SELECT price,currency,availability_normalized FROM offers WHERE source_product_id=sp.id AND active ORDER BY id LIMIT 1)o ON true
+        {COMMERCIAL}
         LEFT JOIN product_identity_decisions pid ON pid.source_product_id=sp.id
         LEFT JOIN LATERAL(SELECT critical,anomaly_codes,created_at FROM data_quality_snapshots
           WHERE supplier_id=s.id ORDER BY created_at DESC,id DESC LIMIT 1)latest ON true
@@ -903,6 +907,7 @@ class PostgresStage6EService:
         return {key: value for key, value in preview.items() if key != "supplier_code"}
 
     def preview(self, page: int = 1, page_size: int = 100) -> dict[str, Any]:
+        from .control_plane.product_projection import COMMERCIAL
         # All classes are scanned in bounded chunks; only one requested page is retained.
         page=max(1,int(page)); page_size=max(1,min(500,int(page_size)))
         with self._connect() as connection, connection.cursor() as cursor:
@@ -913,21 +918,20 @@ class PostgresStage6EService:
             cursor.execute("""SELECT DISTINCT ON(supplier_id) supplier_id,critical
               FROM data_quality_snapshots ORDER BY supplier_id,created_at DESC,id DESC""")
             anomaly={row["supplier_id"]:bool(row["critical"]) for row in cursor.fetchall()}
-            cursor.execute("""SELECT pid.source_product_id,pid.best_sterbrust_id,pid.decision,
-              src.supplier_id,src.external_id,src.name,src.brand_raw,src.description_text,
+            cursor.execute(f"""SELECT pid.source_product_id,pid.best_sterbrust_id,pid.decision,
+              sp.supplier_id,sp.external_id,sp.name,sp.brand_raw,sp.description_text,
               s.name AS supplier_name,coalesce(cat.category_path,'') AS category,
               o.price,o.availability_normalized,o.quantity,
               sb.name AS sterbrust_name,sb.brand_raw AS sterbrust_brand,sb.category_path AS sterbrust_category,
               sb.raw_data AS sterbrust_raw
-              FROM product_identity_decisions pid JOIN source_products src ON src.id=pid.source_product_id
-              JOIN suppliers s ON s.id=src.supplier_id
+              FROM product_identity_decisions pid JOIN source_products sp ON sp.id=pid.source_product_id
+              JOIN suppliers s ON s.id=sp.supplier_id
               LEFT JOIN sterbrust_products sb ON sb.sterbrust_product_id=pid.best_sterbrust_id
-              LEFT JOIN LATERAL(SELECT price,availability_normalized,quantity FROM offers
-                WHERE source_product_id=src.id AND active ORDER BY id LIMIT 1)o ON true
+              {COMMERCIAL}
               LEFT JOIN LATERAL(SELECT string_agg(node.raw_name,' / ' ORDER BY node.position) AS category_path
                 FROM product_category_paths path JOIN product_category_path_nodes node ON node.path_id=path.id
-                WHERE path.source_product_id=src.id AND path.is_current)cat ON true
-              ORDER BY s.name,src.id""")
+                WHERE path.source_product_id=sp.id AND path.is_current)cat ON true
+              ORDER BY s.name,sp.id""")
             summary={"price_changes":0,"availability_changes":0,"quantity_changes":0,"no_changes":0,
                      "blocked_by_conflict":0,"needs_review":0,"new_products":0,"accessories":0,
                      "excluded_by_rule":0,"missing_supplier_data":0,"anomaly_guard_blocked":0}

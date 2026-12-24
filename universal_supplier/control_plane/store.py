@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from universal_supplier.partner_pilot import connect_postgres
-from universal_supplier.effective_identity import effective_manual_mapping_sql,accepted_current_mapping_sql
 
 import csv
 from dataclasses import dataclass
@@ -15,6 +14,7 @@ from .heartbeat import read_components
 from .scheduler import next_occurrences
 from .sql_text import like_contains
 from .presentation import collection_issue_counts
+from .product_projection import COMMERCIAL, CONFIRMED_LINK, LINK_COLUMNS, LINK_NOTE
 
 LOGGER = logging.getLogger(__name__)
 
@@ -94,8 +94,8 @@ def product_where(filters: ProductFilters) -> tuple[str, list[Any]]:
     if filters.media in {"complete", "missing"}:
         clauses.append("media.image_count>0" if filters.media == "complete" else "media.image_count=0")
     if filters.search:
-        clauses.append("(sp.external_id ILIKE %s OR sp.sku ILIKE %s OR sp.name ILIKE %s OR sp.brand_raw ILIKE %s OR pid.own_model ILIKE %s OR pid.reference_model ILIKE %s OR pid.best_sterbrust_id ILIKE %s)")
-        params.extend([like_contains(filters.search)] * 7)
+        clauses.append("(sp.external_id ILIKE %s OR sp.sku ILIKE %s OR sp.name ILIKE %s OR sp.brand_raw ILIKE %s OR pid.own_model ILIKE %s OR pid.reference_model ILIKE %s OR pid.best_sterbrust_id ILIKE %s OR EXISTS (SELECT 1 FROM sterbrust_products sb WHERE sb.catalog_product_id=sp.catalog_product_id AND sb.sterbrust_product_id ILIKE %s))")
+        params.extend([like_contains(filters.search)] * 8)
     issue={
         "without_price":"o.price IS NULL","zero_price":"o.price=0","without_currency":"o.currency IS NULL",
         "without_sku":"nullif(btrim(sp.sku),'') IS NULL","without_brand":"nullif(btrim(sp.brand_raw),'') IS NULL",
@@ -231,13 +231,6 @@ class PostgresControlPlaneStore:
             params.append(exact_external_id)
         base = "FROM source_products sp JOIN suppliers s ON s.id=sp.supplier_id"
         identity = "LEFT JOIN product_identity_decisions pid ON pid.source_product_id=sp.id"
-        offer = """LEFT JOIN LATERAL (SELECT availability_normalized,price,quantity,currency FROM offers
-                WHERE source_product_id=sp.id AND (active OR s.code IN ('intervesp','beka_mak','beka_mak_tr','kami'))
-                ORDER BY active DESC,id LIMIT 1) o ON true"""
-        commercial = """LEFT JOIN LATERAL (SELECT price_state,price,currency,availability_normalized,observed_at
-                FROM offer_commercial_observations co WHERE co.source_product_id=sp.id
-                  AND COALESCE(co.region_code,'')=COALESCE(sp.raw_data->>'_commercial_projection_region','')
-                ORDER BY co.observed_at DESC,co.id DESC LIMIT 1) commercial ON true"""
         media = "LEFT JOIN LATERAL (SELECT count(*) AS image_count FROM product_media WHERE source_product_id=sp.id AND media_type='image') media ON true"
         properties = "LEFT JOIN LATERAL (SELECT count(*) AS property_count FROM product_properties WHERE source_product_id=sp.id) prop ON true"
         category = """LEFT JOIN LATERAL (
@@ -246,7 +239,7 @@ class PostgresControlPlaneStore:
                 WHERE path.source_product_id=sp.id AND path.is_current) cat ON true"""
         # WHERE contains only internal SQL fragments. Bind all filter values as parameters.
         filter_joins = " ".join(fragment for alias, fragment in (
-            ("pid.", identity), ("o.", offer), ("media.", media), ("prop.", properties), ("cat.", category)
+            ("pid.", identity), ("o.", COMMERCIAL), ("media.", media), ("prop.", properties), ("cat.", category)
         ) if alias in where)
         ordering = "s.code,coalesce(sp.brand_raw,''),sp.name,sp.id"
         with self._connect() as connection, connection.cursor() as cursor:
@@ -260,13 +253,10 @@ class PostgresControlPlaneStore:
                 SELECT sp.id,sp.external_id,sp.sku,sp.name,sp.brand_raw,sp.source_url,s.code AS supplier_code,s.name AS supplier_name,
                        pid.decision,pid.product_kind,pid.own_model,pid.reference_model,pid.best_sterbrust_id,
                        pid.decision_reason,coalesce(cat.category_path,'') AS category,
-                       coalesce(commercial.availability_normalized,o.availability_normalized) AS availability_normalized,
-                       CASE WHEN commercial.price_state IN ('price_on_request','missing') THEN NULL
-                            ELSE coalesce(commercial.price,o.price) END AS price,
-                       coalesce(commercial.currency,o.currency) AS currency,
-                       commercial.price_state,commercial.observed_at AS commercial_observed_at,
+                       {LINK_COLUMNS},
+                       o.availability_normalized,o.price,o.currency,o.price_state,o.price_note,o.observed_at AS commercial_observed_at,
                        o.quantity,coalesce(media.image_count,0) AS image_count
-                {base} JOIN page ON page.id=sp.id {identity} {offer} {commercial} {media} {category}
+                {base} JOIN page ON page.id=sp.id {identity} {CONFIRMED_LINK} {COMMERCIAL} {media} {category}
                 ORDER BY {ordering}""",
                 [*params, 2 if exact_external_id is not None else filters.page_size,
                  0 if exact_external_id is not None else (filters.page - 1) * filters.page_size])
@@ -291,32 +281,18 @@ class PostgresControlPlaneStore:
               pid.reference_model,pid.product_kind,coalesce(pid.decision,accepted.match_status) AS decision,
               coalesce(pid.decision_reason,accepted.match_method) AS decision_reason,
               CASE WHEN pid.decision = 'REVIEW_EXISTING' THEN pid.best_sterbrust_id END AS proposed_sterbrust_id,
-              coalesce(manual.sterbrust_product_id,accepted.sterbrust_product_id) AS confirmed_sterbrust_id,
-              CASE WHEN manual.sterbrust_product_id IS NOT NULL THEN 'MANUAL_CONFIRMED'
-                   WHEN accepted.sterbrust_product_id IS NOT NULL THEN 'AUTO_ACCEPTED' END AS confirmed_link_source,
+              {LINK_COLUMNS},{LINK_NOTE} AS link_note,
               coalesce(pid.conflicts,accepted.conflicts) AS conflicts,pid.identity_characteristics,
               coalesce(pid.rule_version,accepted.rule_version) AS rule_version,coalesce(pid.audited_at,accepted.accepted_at) AS audited_at,
               coalesce(cat.category_path,'') AS category,o.price,o.old_price,o.currency,o.price_type,
-              o.price_raw,o.price_source,o.availability_raw,o.availability_normalized,o.quantity,
+              o.price_note,o.price_raw,o.price_source,o.availability_raw,o.availability_normalized,o.quantity,
               coalesce(prop.property_count,0) AS property_count,
               coalesce(media.image_count,0) AS image_count,coalesce(media.document_count,0) AS document_count,
               coalesce(rel.relation_count,0) AS relation_count,coalesce(opt.option_count,0) AS option_count,sp.sku AS article
               FROM source_products sp JOIN suppliers s ON s.id=sp.supplier_id
               LEFT JOIN product_identity_decisions pid ON pid.source_product_id=sp.id
-              LEFT JOIN LATERAL(SELECT sb.sterbrust_product_id,pm.status AS match_status,pm.match_method,
-                pm.conflicts,pm.rule_version,coalesce(pm.accepted_at,pm.created_at) AS accepted_at
-                FROM product_matches pm JOIN sterbrust_products sb ON sb.catalog_product_id=pm.catalog_product_id AND sb.active
-                WHERE {accepted_current_mapping_sql('sp.id','sp.catalog_product_id','pm')}
-                ORDER BY coalesce(pm.accepted_at,pm.created_at) DESC,pm.id DESC LIMIT 1) accepted ON true
-              LEFT JOIN LATERAL(SELECT sb.sterbrust_product_id
-                FROM sterbrust_products sb WHERE sb.catalog_product_id=sp.catalog_product_id AND sb.active
-                  AND {effective_manual_mapping_sql('sp.id','sp.catalog_product_id')}
-                ORDER BY sb.sterbrust_product_id LIMIT 1) manual ON true
-              LEFT JOIN LATERAL(
-                SELECT availability_raw,availability_normalized,price,old_price,currency,price_type,price_raw,price_source,quantity
-                FROM offers WHERE source_product_id=sp.id AND (active OR s.code IN ('ivstankomaster','cnc1_metalcraft','stanko_tech','yumz'))
-                ORDER BY active DESC,id LIMIT 1
-              )o ON true
+              {CONFIRMED_LINK}
+              {COMMERCIAL}
               LEFT JOIN LATERAL(SELECT count(*) AS property_count FROM product_properties WHERE source_product_id=sp.id)prop ON true
               LEFT JOIN LATERAL(SELECT count(*) FILTER(WHERE media_type='image') AS image_count,count(*) FILTER(WHERE media_type='document') AS document_count FROM product_media WHERE source_product_id=sp.id)media ON true
               LEFT JOIN LATERAL(SELECT count(*) AS relation_count FROM source_product_relations WHERE from_source_product_id=sp.id)rel ON true
@@ -341,7 +317,7 @@ class PostgresControlPlaneStore:
             cursor.execute(base+",r.relation_type,r.to_source_product_id FROM source_product_relations r JOIN source_products sp ON sp.id=r.from_source_product_id JOIN suppliers s ON s.id=sp.supplier_id WHERE sp.id=ANY(%s) ORDER BY sp.id,r.id", (source_product_ids,)); empty["relations"]=list(cursor.fetchall())
             cursor.execute(base+",o.raw_name AS option_name,o.position AS option_position,v.raw_value,v.position,v.target_url,v.variant_internal_id,v.classification,v.is_selected FROM source_product_options o JOIN source_products sp ON sp.id=o.source_product_id JOIN suppliers s ON s.id=sp.supplier_id JOIN source_product_option_values v ON v.option_id=o.id WHERE sp.id=ANY(%s) ORDER BY sp.id,o.position,o.id,v.position,v.id", (source_product_ids,)); empty["options"]=list(cursor.fetchall())
             cursor.execute(base+",f.field_name,f.source_kind,f.source_path,f.observed_at,f.normalized_by FROM field_observations f JOIN source_products sp ON sp.id=f.source_product_id JOIN suppliers s ON s.id=sp.supplier_id WHERE sp.id=ANY(%s) ORDER BY sp.id,f.field_name", (source_product_ids,)); empty["provenance"]=list(cursor.fetchall())
-            cursor.execute(base+",pid.best_sterbrust_id AS sterbrust_product_id,pid.decision FROM product_identity_decisions pid JOIN source_products sp ON sp.id=pid.source_product_id JOIN suppliers s ON s.id=sp.supplier_id WHERE sp.id=ANY(%s) ORDER BY sp.id", (source_product_ids,)); empty["matches"]=list(cursor.fetchall())
+            cursor.execute(base+f",{LINK_COLUMNS},{LINK_NOTE} AS link_note,coalesce(pid.decision,accepted.match_status) AS decision FROM source_products sp JOIN suppliers s ON s.id=sp.supplier_id LEFT JOIN product_identity_decisions pid ON pid.source_product_id=sp.id {CONFIRMED_LINK} WHERE sp.id=ANY(%s) AND (pid.source_product_id IS NOT NULL OR sp.catalog_product_id IS NOT NULL) ORDER BY sp.id", (source_product_ids,)); empty["matches"]=list(cursor.fetchall())
             cursor.execute(base+",rd.decision_class,rd.created_at,rd.user_id FROM review_decisions rd JOIN source_products sp ON sp.id=rd.source_product_id JOIN suppliers s ON s.id=sp.supplier_id WHERE sp.id=ANY(%s) ORDER BY sp.id,rd.created_at,rd.id", (source_product_ids,)); empty["decisions"]=list(cursor.fetchall())
         return empty
 
@@ -394,19 +370,6 @@ class PostgresControlPlaneStore:
             item.update(cursor.fetchone())
             cursor.execute("SELECT field_name,observed_at,source_kind,source_path,normalized_by FROM field_observations WHERE source_product_id=%s ORDER BY field_name",(item["id"],))
             item["field_freshness"]=list(cursor.fetchall())
-            if supplier_code in {"intervesp", "beka_mak", "beka_mak_tr", "kami"}:
-                cursor.execute("""SELECT co.price_state AS commercial_price_state,
-                    co.price AS commercial_price,co.currency AS commercial_currency,
-                    co.availability_normalized AS commercial_availability,
-                    co.observed_at AS commercial_observed_at,co.capture_id AS commercial_capture_id
-                    FROM offer_commercial_observations co
-                    JOIN source_products sp ON sp.id=co.source_product_id
-                    WHERE sp.id=%s AND COALESCE(co.region_code,'')=
-                        COALESCE(sp.raw_data->>'_commercial_projection_region','')
-                    ORDER BY co.observed_at DESC,co.id DESC LIMIT 1""", (item["id"],))
-                commercial = cursor.fetchone()
-                if commercial:
-                    item.update(commercial)
         return item
 
     def product_history(self, supplier_code: str, external_id: str) -> list[dict]:
