@@ -20,7 +20,7 @@ are never brand proof. Explicit manufacturer articles have a retrieval index;
 the existing matcher still decides identity and guards duplicates/executions.
 
 Existing IDs are directly checked against that same target, without fuzzy
-retargeting. Their mappings and product_matches history receive no writes.
+retargeting. Their mappings and product_matches history receive no writes (see "Saved links: stored checks").
 New unlinked exact matches can AUTO ACCEPT; ambiguous/weak evidence is REVIEW;
 proven contradictions are CONFLICT; NEW is a proposal, never automatic product
 creation. Intra-card critical ambiguity is REVIEW with the original F01/F03
@@ -32,6 +32,24 @@ PRESERVED_EXISTING_MAPPING before any mutation. Existing operator rejection and
 final NEW/ACCESSORY guards still execute for unlinked proposals. Only actual
 guarded persisted decisions are materialized for the panel, and review sync is
 limited to affected source IDs. No offer selection or canonical creation runs.
+
+## Saved links: stored checks (24.12.2026, migration 034)
+
+Saved links are still never retargeted, and product_matches gets no rows for them. The result of each re-check goes to
+the append-only table `existing_link_checks` (`universal_supplier/link_checks.py`): CONFIRMED, REVIEW or CONFLICT, the
+contradictions, fingerprints of the card and the site product, the policy version and the time. An unchanged finding adds
+no row. A dry run stores nothing.
+
+- CONFLICT holds the link. The review queue gets a case with the saved product as the proposal, also when an earlier
+  manual decision closed the case. The price publisher returns MATCH_AMBIGUOUS (`EXISTING_LINK_CONFLICT`), and a plan made
+  before the finding becomes STALE_PLAN.
+- The hold ends in two ways: a later check returns CONFIRMED, or an operator confirms the same product after the check.
+  The same contradiction does not ask again; a different one does.
+- A held link may be moved to another product from its case. Without a hold that stays forbidden.
+- REVIEW neither starts nor ends a hold.
+- The XML feed and the offer selection do not read this table: their behaviour is unchanged.
+- Only cards of the finished collection are checked, so a supplier's links have no checks before its first collection
+  after the deployment.
 
 ## RC development boundary
 

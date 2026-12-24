@@ -30,6 +30,8 @@ Apply files in `migrations/` by numeric order. `schema.sql` is a concatenated co
 22. `022_audit_events_recent_index.sql` — index for newest-first audit listings. Released as `018_audit_events_recent_index.sql`; the runner renames the recorded entry.
 23. `023_content_manager_profile_permissions.sql` — Content Studio permissions for the untouched `CONTENT_MANAGER` seed.
 
+Migrations 024–033 are described in their own files. `034_existing_link_checks.sql` — append-only `existing_link_checks`: results of re-checking saved links.
+
 ## Schemas
 
 - `public` — everything above except migration 020, plus `schema_migrations` (written by the runner).

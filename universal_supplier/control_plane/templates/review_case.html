@@ -2,7 +2,7 @@
 {% block content %}
 <a class="back" href="{{back_url}}">← Очередь проверки</a>
 {% if request.query_params.get('saved') %}<div class="notice">Решение сохранено</div>{% endif %}
-{% if item.lifecycle_status=='REOPENED_SOURCE_CHANGED' %}<div class="notice error">Товар существенно изменился после ручной проверки. Ниже сохранена прежняя история решения.</div>{% endif %}
+{% if item.explanation.link_check and item.lifecycle_status!='RESOLVED' %}<div class="notice error">{{item.explanation.summary}}</div>{% elif item.lifecycle_status=='REOPENED_SOURCE_CHANGED' %}<div class="notice error">Товар существенно изменился после ручной проверки. Ниже сохранена прежняя история решения.</div>{% endif %}
 <div class="pagehead"><div><span class="eyebrow">{{item.supplier_name}} · {{item.external_id}}</span><h2>{{item.name}}</h2><p>{{item.priority_reason}}</p></div><span class="priority p{{item.priority_rank}}">Приоритет {{item.priority_rank}}</span></div>
 <section class="comparison">
 <article class="panel"><h3>Товар поставщика</h3><dl><dt>Бренд</dt><dd>{{item.brand_raw or '—'}}</dd><dt>Артикул</dt><dd>{{item.sku or '—'}}</dd><dt>Собственная модель</dt><dd>{{item.own_model or '—'}}</dd><dt>Референсная модель</dt><dd>{{item.reference_model or '—'}}</dd><dt>Тип</dt><dd>{{item.product_kind|product_kind_ru}}</dd></dl></article>

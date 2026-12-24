@@ -216,6 +216,7 @@ def run_post_ingest(config, supplier_code, external_ids=None):
         return {"skipped": "NO_DATABASE_CONFIG", "matching_applied": False}
     from .postgres import PostgresRepository
     from .identity_service import _load_cards
+    from .link_checks import record_link_check
     from .matching_service import load_registry_from_postgres
     import time
     from contextlib import contextmanager
@@ -254,6 +255,7 @@ def run_post_ingest(config, supplier_code, external_ids=None):
                                stable_identity=c.external_id not in unstable,timings=timings)
                      for c in selected_cards]
         persisted = Counter()
+        link_checks = Counter()
         affected = []
         persistence_started=time.perf_counter()
         if policy["apply_allowed"]:
@@ -269,6 +271,17 @@ def run_post_ingest(config, supplier_code, external_ids=None):
                             source_id = source_ids[(supplier_code, card.external_id)]
                             _materialize_decision(repository.connection, source_id, hydrate_card(card, registry))
                             affected.append(source_id)
+                elif plan["write_action"] == "PRESERVE_EXISTING":
+                    # The link stays; the finding is stored next to it (link_checks.py).
+                    source_id = source_ids[(supplier_code, card.external_id)]
+                    target = registry.products.get(plan["preserved_sterbrust_product_id"])
+                    added = record_link_check(repository.connection, source_id, plan,
+                                              source=_source(hydrate_card(card, registry)),
+                                              target=_candidate(target) if target else None)
+                    link_checks[plan["bucket"]] += 1
+                    # A standing conflict is synced every time, so an interrupted pass cannot leave it out of the queue.
+                    if added or plan["bucket"] == "CONFLICT":
+                        affected.append(source_id)
         if policy['apply_allowed']:timings['sql_persistence_seconds']=time.perf_counter()-persistence_started
         review = {}
         if affected:
@@ -277,7 +290,7 @@ def run_post_ingest(config, supplier_code, external_ids=None):
                 review = PostgresAdminStore(config).generate_review_cases(supplier_code, source_ids=affected)
         timings['total_matching_seconds']=time.perf_counter()-started
         return {"timings":timings,"timing_notes":"identity_guards_seconds is nested in candidate planning; canonical registry is complete; null stages did not run","status": "succeeded", **policy, **summarize(plans),
-                "persistence": dict(persisted), "review_sync": review,
+                "persistence": dict(persisted), "link_checks": dict(link_checks), "review_sync": review,
                 "matching_applied": any(k != "PRESERVED_EXISTING_MAPPING" for k in persisted)}
     finally:
         repository.close()
