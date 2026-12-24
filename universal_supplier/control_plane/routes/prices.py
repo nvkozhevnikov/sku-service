@@ -14,6 +14,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from ..list_query import price_rows_page
 from ..web import form_values, require_trusted_origin
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024 + 64 * 1024
@@ -137,16 +138,18 @@ def register(app, ctx) -> None:
             return templates.TemplateResponse(request, "price_generic_run.html", context(
                 request, title=f"Запуск {run_id}", active="prices", o=overview, p=overview["profile"], wizard=False, step=0, steps=(), code=code,
                 can_process=allowed(user, "prices.process"), can_manage=allowed(user, "prices.manage"), notice="",
-                **prices_wizard.run_view_for(svc, overview, run, request.query_params.get("status", ""))))
+                **prices_wizard.run_view_for(svc, overview, run, request)))
         from universal_supplier.price_lists.merge import STATUS_LABELS as ROW_LABELS
         from universal_supplier.price_lists.output import REASON_LABELS, WARNING_LABELS
         selected = request.query_params.get("status", "UPDATE")
-        rows = [r for r in svc.store.run_rows(run_id, 5000) if not selected or r["status"] == selected
-                or (selected == "ON_REQUEST" and r["status"] == "NO_PRICE" and r.get("site_price"))]
+        selected = "" if selected == "ALL" else selected
+        # Links drop empty values, and no status means UPDATE here: «all rows» needs a name.
+        listing = price_rows_page(request, {"status": selected or "ALL"}, lambda: svc.store.run_row_count(run_id, selected),
+                                  lambda **page: svc.store.run_rows(run_id, selected, **page))
         return templates.TemplateResponse(request, "price_run.html", context(
             request, title=f"Запуск {run_id}", active="prices", o=overview, run=run, files=svc.store.run_files(run_id),
             status_labels=STATUS_LABELS, trigger_labels=TRIGGER_LABELS, can_process=allowed(user, "prices.process"),
-            rows=rows[:500], rows_total=len(rows), selected=selected, row_labels=ROW_LABELS,
+            **listing, selected=selected, row_labels=ROW_LABELS,
             reason_labels=REASON_LABELS, warning_labels=WARNING_LABELS))
 
     @app.get("/prices/{code}/runs/{run_id}/files/{kind}")

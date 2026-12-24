@@ -41,7 +41,6 @@
 <h3>Предпросмотр строк</h3>
 <p class="actions">{% for key, label in [('UPDATE','Обновить цену'),('ON_REQUEST','По запросу при цене на сайте'),('NO_CHANGE','Без изменений'),('NEW_CANDIDATE','Новые'),('PRICE_ONLY','Только в прайсе'),('PARENT_WITH_OFFERS','Товар с ТП'),('CONFLICT','Конфликты'),('NOT_IN_PRICE','Нет в прайсе')] %}
 <a class="button {{'' if selected==key else 'secondary'}}" href="?status={{key}}">{{label}}</a>{% endfor %}</p>
-<p>Показано {{rows|length}} из {{rows_total}}. Полный список — в сводке.</p>
 <div class="tablewrap"><table><thead><tr><th>Артикул</th><th>Цель</th><th>Места в прайсе</th><th>РРЦ в прайсе</th><th>Цена к записи, ₽</th><th>Цена на сайте, ₽</th><th>Изменение</th><th>Резерв / Кимры</th><th>Причина</th><th>Предупреждения</th></tr></thead><tbody>
 {% for r in rows %}<tr><td>{{r.article}}</td>
 <td>{% if r.target_kind %}{{'ТП' if r.target_kind=='offer' else 'товар'}} {{r.target_id}}{% if r.parent_id %} (родитель {{r.parent_id}}){% endif %}{% else %}—{% endif %}</td>
@@ -53,6 +52,7 @@
 <td>{% for c in r.warnings %}{{warning_labels.get(c, c)}}{% if not loop.last %}; {% endif %}{% endfor %}</td></tr>
 {% else %}<tr><td colspan="10">Нет строк с таким статусом.</td></tr>{% endfor %}
 </tbody></table></div>
+{% include '_pager.html' %}
 </section>
 {% endif %}
 {% endblock %}

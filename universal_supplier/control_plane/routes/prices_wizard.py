@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from universal_supplier.price_lists.recipe import RECIPE_JSON_SCHEMA
 
+from ..list_query import price_rows_page, with_query
 from ..web import form_values, require_trusted_origin
 
 STEPS = ((1, "Бренд"), (2, "Источник"), (3, "Колонки"), (4, "Сверка"), (5, "Результат"))
@@ -27,17 +28,22 @@ def _num(value) -> bool:
     return isinstance(value, str) and value.isascii() and value.isdigit()
 
 
-def run_view_for(svc, o, run, selected: str) -> dict:
+def run_view_for(svc, o, run, request) -> dict:
     """Template values for a run of a wizard profile: counts, rows of the chosen group and files."""
     from universal_supplier.price_lists import generic_match as GM
     from universal_supplier.price_lists.service import STATUS_LABELS, TRIGGER_LABELS
-    rows, files = [], {}
+    selected = request.query_params.get("status", "")
+    # Step 5 can show an older run (?run=): the links of the page must stay on it.
+    chosen = {"run": run["id"]} if run and _num(request.query_params.get("run", "")) else {}
+    listing, files = {"rows": [], "pager": None}, {}
     if run:
         files = svc.store.run_files(run["id"])
         wanted = {"matched": GM.STATUS_GROUPS["matched"], "not_found": (GM.NOT_FOUND,), "review": (GM.REVIEW,), "skipped": (GM.NO_PRICE,),
                   "not_in_price": (GM.NOT_IN_PRICE,), "import": (GM.UPDATE,), "": None}.get(selected)
-        rows = [r for r in svc.store.generic_rows(run["id"], limit=20000) if wanted is None or r["status"] in wanted]
-    return {"run": run, "files": files, "rows": rows[:500], "rows_total": len(rows), "selected": selected, "status_labels": STATUS_LABELS,
+        listing = price_rows_page(request, {**chosen, "status": selected}, lambda: svc.store.generic_row_count(run["id"], wanted),
+                                  lambda **page: svc.store.generic_rows(run["id"], wanted, **page))
+    return {"run": run, "files": files, **listing, "selected": selected,
+            "group_url": lambda key: with_query("", chosen, {"status": key}) or "?", "status_labels": STATUS_LABELS,
             "trigger_labels": TRIGGER_LABELS, "row_labels": GM.STATUS_LABELS, "reason_labels": GM.REASON_LABELS,
             "warning_labels": GM.WARNING_LABELS}
 
@@ -374,11 +380,7 @@ def register(app, ctx) -> None:
         if run and run["profile_id"] != o["row"]["id"]:
             raise HTTPException(404, "Запуск не найден")
         return render(request, "price_generic_run.html", user, title=o["profile"].title, step=5, code=code, o=o, p=o["profile"], wizard=True,
-                      **run_view(svc, o, run, request.query_params.get("status", "")))
-
-    def run_view(svc, o, run, selected: str) -> dict:
-        return run_view_for(svc, o, run, selected)
-
+                      **run_view_for(svc, o, run, request))
 
     @app.post("/prices/{code}/links")
     async def link_save(request: Request, code: str):

@@ -327,8 +327,8 @@ class GenericMixin:
         wanted = []
         linked = self.store.links(row["id"])
         # A run that was made before a link was saved still lists the code: it is not waiting any more.
-        asking = [rec for rec in self.store.generic_rows(run["id"], limit=100000)
-                  if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or []) and rec["row_key"] not in linked]
+        asking = [rec for rec in self.store.generic_rows(run["id"], GM.REVIEW)
+                  if "LINK_REQUIRED" in (rec.get("reasons") or []) and rec["row_key"] not in linked]
         shared = self._shared_cards(row["id"], asking)
         for rec in asking:
             cards = []
@@ -377,8 +377,8 @@ class GenericMixin:
             raise PriceWizardError("Снимок сайта недоступен: обновите его на шаге 4")
         matcher = GM.Matcher(snapshot, profile)
         linked = self.store.links(row["id"])
-        asking = {rec["row_key"]: rec for rec in self.store.generic_rows(run_id, limit=100000)
-                  if rec["status"] == GM.REVIEW and "LINK_REQUIRED" in (rec.get("reasons") or []) and rec["row_key"] not in linked}
+        asking = {rec["row_key"]: rec for rec in self.store.generic_rows(run_id, GM.REVIEW)
+                  if "LINK_REQUIRED" in (rec.get("reasons") or []) and rec["row_key"] not in linked}
         saved, skipped = [], []
         shared = self._shared_cards(row["id"], list(asking.values()))
         for key in keys:
@@ -658,15 +658,10 @@ class GenericMixin:
             if not last:
                 notes.append(f"у профиля «{sibling.title}» нет успешного запуска, его позиции здесь не учтены")
                 continue
-            for item in self.store.generic_rows(last["id"], limit=100000):
-                if item["status"] == GM.NOT_IN_PRICE:
-                    continue  # «Нет в прайсе» of the sibling is not a position of its price list
-                if item.get("target_id") and item.get("target_kind"):
-                    covered.add((item["target_kind"], int(item["target_id"])))
-                for candidate in (item.get("values") or {}).get("_candidates", []):
-                    kind, _, number = candidate.partition(":")
-                    if number.isdigit():
-                        covered.add((kind, int(number)))
+            for card in self.store.listed_cards(last["id"]):  # without «Нет в прайсе»: those are not positions of its price list
+                kind, _, number = card.partition(":")
+                if number.isdigit():
+                    covered.add((kind, int(number)))
             notes.append(f"учтены позиции «{sibling.title}» (запуск №{last['id']})")
         return covered, notes
 
