@@ -162,6 +162,186 @@ def test_the_first_price_module_and_a_removed_link_of_a_price_list(w):
     assert w.results(plan) == {b: "STALE_PLAN"} and w.check(rule)["summary"]["codes"] == {"NEEDS_MATCH": 1}
 
 
+# ------------------------------------------------------------------ two machines under one article
+
+def test_an_article_of_two_machines_is_blocked_and_never_written(w):
+    shared, good = w.next_id(), w.next_id(); w.site.product(shared); w.site.product(good)
+    source = w.kami_list([("ЛО512689", "CONFLICT", shared, None, "DUPLICATE_DIFFERENT_MODELS"), ("A", "UPDATE", good, "1100")])
+    plan = w.check(w.rule(source))
+    assert plan["summary"]["codes"] == {"DUPLICATE_DIFFERENT_MODELS": 1, "READY": 1} and plan["summary"]["buckets"]["blocked"] == 1
+    assert next(r for r in w.rows(plan) if r["bucket"] == "blocked")["target_id"] == str(shared)
+    assert w.write(plan)["status"] == "verified" and [u[0] for u in w.site.updates] == [good]
+
+
+# ------------------------------------------------------------------ BASE, MSK and SPB together
+
+def regional(w, base="1000", msk="1000", spb="1000", price="1100", **values):
+    supplier = w.supplier()
+    card = w.card(supplier, price, site=base)
+    for group, amount in ((3, msk), (4, spb)):
+        if amount is not None:
+            w.site.price(card["site"], group, amount)
+    return w.rule(supplier, **{"regional_groups": [3, 4], **values}), card
+
+
+def prices(w, card):
+    return {r["catalogGroupId"]: Decimal(r["price"]) for r in w.site.prices.values() if r["productId"] == card["site"]}
+
+
+def every(w, plan):
+    return [i["id"] for i in w.panel.items(plan["id"])]
+
+
+def test_regional_prices_follow_base_and_nothing_else_moves(w):
+    rule, card = regional(w)
+    before = w.site.picture()
+    plan = w.check(rule)
+    assert plan["summary"]["codes"] == {"READY": 1} and w.site.picture() == before
+    done = w.write(plan)
+    assert done["status"] == "verified" and done["run"]["items_applied"] == 1 and done["run"]["items_total"] == 1       # one card, not three
+    assert prices(w, card) == {1: 1100, 3: 1100, 4: 1100, 2: 777}
+    ids = {r["id"]: r["catalogGroupId"] for r in w.site.prices.values()}
+    assert w.site.calls.count("catalog.price.list") and len(w.site.updates) == 3
+    journal = w.journal(plan)
+    assert [l["event"] for l in journal] == ["INTENT", "RECORD", "RECORD", "RESULT"]
+    assert [ids[r["id"]] for r in journal[0]["request"]["records"]] == [3, 4, 1]                                       # BASE goes last
+    assert {r["group"]: r["price"] for r in journal[-1]["after"]["regional"]} == {3: "1100.00", 4: "1100.00"} and journal[-1]["after"]["price"] == "1100.00"
+    assert w.check(rule)["summary"]["codes"] == {"SKIP_UNCHANGED": 1}
+
+
+def test_without_the_setting_regional_prices_stay(w):
+    rule, card = regional(w, regional_groups=[])
+    plan = w.check(rule)
+    assert "regional" not in w.panel.items(plan["id"])[0]["evidence"] and w.write(plan)["status"] == "verified"
+    assert prices(w, card) == {1: 1100, 3: 1000, 4: 1000, 2: 777}
+    only_msk, other = regional(w, regional_groups=[3])
+    assert w.write(w.check(only_msk))["status"] == "verified" and prices(w, other) == {1: 1100, 3: 1100, 4: 1000, 2: 777}
+
+
+def test_a_regional_price_that_differed_from_base_needs_its_own_tick(w):
+    rule, card = regional(w, base="1000", msk="950", spb="950", price="1010")
+    plan = w.check(rule)
+    assert plan["summary"]["codes"] == {"REGIONAL_DIFFERS": 1} and plan["summary"]["targets_ready"] == 0 and plan["summary"]["targets_review"] == 1
+    with pytest.raises(PriceStageError):
+        w.approve(plan)
+    assert w.write(plan, every(w, plan))["status"] == "verified" and prices(w, card) == {1: 1010, 3: 1010, 4: 1010, 2: 777}
+
+
+def test_lagging_regional_prices_are_not_called_unchanged(w):
+    rule, card = regional(w, base="1100", msk="1000", spb="1100", price="1100")
+    plan = w.check(rule)
+    assert plan["summary"]["codes"] == {"REGIONAL_DIFFERS": 1}
+    assert w.write(plan, every(w, plan))["status"] == "verified" and len(w.site.updates) == 1                           # only MSK was sent
+    assert prices(w, card)[3] == 1100
+    far, _ = regional(w, base="1100", msk="500", spb="1100", price="1100")
+    assert w.check(far)["summary"]["codes"] == {"THRESHOLD_REVIEW": 1}                                                  # the largest change decides
+    near, _ = regional(w, base="1100", msk="1101", spb="1100", price="1100", min_change_pct=Decimal(1))
+    assert w.check(near)["summary"]["codes"] == {"BELOW_NOISE": 1}
+
+
+def test_missing_regional_records_are_not_created_and_unclear_ones_block(w):
+    rule, card = regional(w, msk=None, spb="1000")
+    plan = w.check(rule)
+    assert w.write(plan)["status"] == "verified" and prices(w, card) == {1: 1100, 4: 1100, 2: 777}
+    for kw in ({"price": "900"}, {"price": "900", "currency": "USD"}, {"price": "900", "quantity_from": 1, "quantity_to": 5}):
+        rule, card = regional(w, msk="1000" if len(kw) == 1 else None)
+        w.site.price(card["site"], 3, **kw)
+        plan = w.check(rule)
+        assert plan["summary"]["codes"] == {"AMBIGUOUS_REGIONAL_PRICE": 1} and w.rows(plan)[0]["detail"] == "MSK" and w.panel.items(plan["id"]) == []
+
+
+def test_a_regional_price_changed_after_the_plan_stops_the_card(w):
+    rule, card = regional(w)
+    plan = w.check(rule); w.approve(plan)
+    next(r for r in w.site.prices.values() if r["productId"] == card["site"] and r["catalogGroupId"] == 4)["price"] = "990"
+    w.work()
+    assert w.results(plan) == {card["site"]: "STALE_SITE"} and w.site.updates == []
+    rule, card = regional(w, msk=None)
+    plan = w.check(rule); w.approve(plan)
+    w.site.price(card["site"], 3, "1000")
+    w.work()
+    assert w.results(plan) == {card["site"]: "AMBIGUOUS_REGIONAL_PRICE"} and w.site.updates == []
+
+
+def test_a_refusal_of_the_first_regional_record_leaves_the_card_as_it_was(w):
+    """This is what today's limiter of the site webhook does: it lets only BASE through."""
+    rule, card = regional(w)
+    w.site.script = ["error200"]
+    plan = w.write(w.check(rule))
+    assert w.results(plan) == {card["site"]: "REST_ERROR"} and len(w.site.updates) == 1
+    assert prices(w, card) == {1: 1000, 3: 1000, 4: 1000, 2: 777}
+
+
+@pytest.mark.parametrize("script,stop", [(["ok", "error200"], "PARTIAL"), (["ok", "403"], "AUTH_ERROR"), (["ok", "ok", "429", "429", "429"], "RATE_LIMIT")])
+def test_a_half_written_card_is_named_stops_the_run_and_can_be_returned(w, script, stop):
+    rule, card = regional(w)
+    w.site.script = list(script)
+    plan = w.write(w.check(rule))
+    assert w.results(plan) == {card["site"]: "PARTIAL"} and plan["run"]["stop_code"] == stop and plan["run"]["items_applied"] == 0
+    assert prices(w, card)[1] == 1000 and prices(w, card)[3] == 1100
+    back = w.panel.request_revert(plan["run"]["id"], None, w.user)
+    w.work()
+    assert w.panel.plan(back)["status"] == "verified" and prices(w, card) == {1: 1000, 3: 1000, 4: 1000, 2: 777}
+
+
+def test_a_half_written_card_can_be_finished_by_a_new_plan(w):
+    rule, card = regional(w)
+    w.site.script = ["ok", "error200"]
+    w.write(w.check(rule))
+    plan = w.check(rule)
+    assert plan["summary"]["codes"] == {"REGIONAL_DIFFERS": 1}
+    assert w.write(plan, every(w, plan))["status"] == "verified" and prices(w, card) == {1: 1100, 3: 1100, 4: 1100, 2: 777}
+
+
+def test_a_rollback_returns_each_record_to_its_own_price(w):
+    rule, card = regional(w, base="1000", msk="950", spb="960", price="1010")
+    plan = w.check(rule)
+    plan = w.write(plan, every(w, plan))
+    back = w.panel.request_revert(plan["run"]["id"], None, w.user)
+    w.work()
+    assert w.panel.plan(back)["status"] == "verified" and prices(w, card) == {1: 1000, 3: 950, 4: 960, 2: 777}
+
+
+def test_a_rollback_does_not_touch_a_card_whose_regional_price_somebody_changed(w):
+    rule, card = regional(w)
+    plan = w.write(w.check(rule))
+    next(r for r in w.site.prices.values() if r["productId"] == card["site"] and r["catalogGroupId"] == 3)["price"] = "1234"
+    back = w.panel.request_revert(plan["run"]["id"], None, w.user)
+    w.work()
+    assert w.results({"id": back}) == {card["site"]: "ROLLBACK_CONFLICT"} and prices(w, card) == {1: 1100, 3: 1234, 4: 1100, 2: 777}
+
+
+def test_a_site_that_recalculates_regional_prices_is_noticed(w):
+    rule, card = regional(w)
+    w.site.script = ["ok", "ok", "recalc"]
+    plan = w.write(w.check(rule))
+    assert w.results(plan) == {card["site"]: "SIDE_EFFECT"} and plan["run"]["stop_code"] == "SIDE_EFFECT" and prices(w, card)[3] == 888
+    ours = w.conn.execute("SELECT value FROM publisher.published_state WHERE field_key = 'price' AND target_ref_id = %s", (str(card["site"]),)).fetchone()
+    assert ours["value"] == "1100.00"                       # BASE is ours, so the next check does not call it a foreign change
+
+
+@pytest.mark.parametrize("written,code", [((), "NOT_APPLIED"), ((3,), "PARTIAL"), ((3, 4, 1), "APPLIED_VERIFIED")])
+def test_an_unknown_answer_is_settled_by_reading_every_record(w, written, code):
+    rule, card = regional(w)
+    w.site.script = ["500"]
+    plan = w.write(w.check(rule))
+    assert w.results(plan) == {card["site"]: "UNCERTAIN"} and plan["run"]["stop_code"] == "UNCERTAIN" and len(w.site.updates) == 1
+    for row in w.site.prices.values():
+        if row["productId"] == card["site"] and row["catalogGroupId"] in written:
+            row["price"] = "1100"
+    w.panel.request_reconcile(plan["run"]["id"], w.user)
+    w.work()
+    assert w.results(plan) == {card["site"]: code} and len(w.site.updates) == 1
+
+
+def test_only_msk_and_spb_may_follow_base(w):
+    rule, _ = regional(w)
+    with pytest.raises(PriceStageError, match="только MSK и SPB"):
+        w.panel.update_rule(rule, {"regional_groups": [78]}, w.user)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        w.conn.execute("UPDATE publisher.price_rules SET regional_groups = '{80}' WHERE id = %s", (rule,))
+
+
 # ------------------------------------------------------------------ the price record on the site
 
 def test_missing_double_ranged_and_foreign_currency_base_prices_are_blocked(w):

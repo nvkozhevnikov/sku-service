@@ -19,6 +19,7 @@ WARNING_LABELS = {
     "DUPLICATE_ARTICLE": "артикул встречается в прайсе несколько раз",
     "DUPLICATE_PRICE_MAX_TAKEN": "у дублей разные цены, взята бо́льшая",
     "DUPLICATE_STOCK_CONFLICT": "у дублей разные остатки, остаток не взят",
+    "DUPLICATE_DIFFERENT_MODELS": "под одним артикулом разные модели",
     "ZERO_PRICE": "цена 0 в прайсе",
     "HIDDEN_ROW": "строка скрыта в прайсе",
     "SUPPLIER_CARD_MULTIPLE_CODES": "у карточки поставщика несколько кодов",
@@ -32,6 +33,7 @@ REASON_LABELS = {
     "NO_PRICE": "в прайсе нет цены", "ZERO_PRICE": "в прайсе цена 0",
     "AMBIGUOUS_PRICE_FORMAT": "неоднозначный формат цены", "INVALID_PRICE": "неверная цена",
     "SITE_PRICE_EMPTY": "на сайте нет цены", "TARGET_PARENT_HAS_OFFERS": "у товара есть ТП, но нет ТП с этим артикулом",
+    "DUPLICATE_DIFFERENT_MODELS": "под одним артикулом в прайсе разные модели: цена не берётся",
     "SITE_ARTICLE_NOT_UNIQUE": "артикул у нескольких товаров сайта",
     "SUPPLIER_LINK_POINTS_ELSEWHERE": "связь в SKU указывает на другой товар сайта",
 }

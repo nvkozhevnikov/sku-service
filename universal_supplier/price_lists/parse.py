@@ -19,6 +19,8 @@ ZERO_PRICE = "ZERO_PRICE"
 AMBIGUOUS = "AMBIGUOUS_PRICE_FORMAT"
 INVALID = "INVALID_PRICE"
 PRICE_ERRORS = {AMBIGUOUS, INVALID}
+# one article stands on rows of different machines: no price may be taken from any of them
+DIFFERENT_MODELS = "DUPLICATE_DIFFERENT_MODELS"
 
 
 class BatchBlocked(ValueError):
@@ -270,6 +272,28 @@ def parse_sheets(sheets: list[SheetData], all_names: list[str], profile: PricePr
     return ParseResult(group_records(rows, profile), rows, errors, counters, skipped, columns)
 
 
+# Cyrillic letters that are typed instead of the same-looking Latin ones inside a model.
+_LOOKALIKES = str.maketrans("АВЕКМНОРСТУХ", "ABEKMHOPCTYX")
+_CYRILLIC = re.compile(r"[А-ЯЁ]")
+
+
+def model_of(name: str) -> str:
+    """The model a row names: «PBC 135-3200-6VL гидравлический пресс» -> «PBC13532006VL».  '' when it cannot be told.
+
+    The model is the first run of words with a Latin letter or a digit; the Russian description and everything in
+    brackets (brand, analogue, date) do not belong to it, so two descriptions of one machine stay one machine.
+    """
+    model = []
+    for word in re.sub(r"\([^)]*\)?", " ", (name or "").upper()).split():
+        folded = word.translate(_LOOKALIKES) if re.search(r"[A-Z0-9]", word) else word
+        if _CYRILLIC.search(folded):
+            if model:
+                break
+            continue
+        model.append(re.sub(r"[^A-Z0-9]", "", folded))
+    return "".join(model)
+
+
 def _agree(values: list[ParsedQty]) -> tuple[int | None, bool]:
     known = {item.value for item in values if item.value is not None and not item.error}
     if len(known) == 1:
@@ -301,6 +325,8 @@ def group_records(rows: list[PriceRow], profile: PriceProfile) -> list[ArticleRe
             prices = {row.price.value for row in valid}
             if len(prices) > 1:
                 warnings.append("DUPLICATE_PRICE_MAX_TAKEN")
+            if len({model for row in items if (model := model_of(row.name))}) > 1:
+                warnings.append(DIFFERENT_MODELS)
         if reserve_conflict or kimry_conflict:
             warnings.append("DUPLICATE_STOCK_CONFLICT")
         if state == ZERO_PRICE:

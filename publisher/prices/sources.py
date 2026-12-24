@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any, Iterable, Mapping
 
 from universal_supplier.link_checks import link_conflict_sql
+from universal_supplier.price_lists.parse import DIFFERENT_MODELS
 
 from ..domain import types as t
 from ..domain.policies import RELIABLE_STATUSES, STATUS_CONFLICT
@@ -277,6 +278,8 @@ class PriceListSource:
                 match_code = "NEEDS_MATCH"
             elif linked and links.get(row["key"]) != (row["target_kind"], row["target_id"]):
                 match_code = "NEEDS_MATCH"                    # the link was removed or changed after the run
+        elif DIFFERENT_MODELS in reasons and ref is not None:
+            price_code = DIFFERENT_MODELS                     # the link is proven, the price is not: two machines share the article
         elif status in KAMI_CODES:
             match_code = KAMI_CODES[status]
         elif status == "NOT_FOUND" or "LINK_REQUIRED" in reasons:

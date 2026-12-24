@@ -196,3 +196,17 @@ Accepted for development 2026-12-22 (ТЗ E2.1). The first writing stage of the 
 **Engine edit (changes the engine fingerprint once).** `universal_supplier/control_plane/access_policy.py`: the permission `publisher.revert` and the path rules of `/publisher/prices`. The navigation template also changed; templates are not part of the fingerprint.
 
 **Not verified on the live site:** `catalog.priceType.list`, `method.get`, `catalog.price.update`, the webhook rights, and whether the site recalculates other price types when BASE changes. The executor compares the other price records before and after and stops if one moved.
+
+## ADR-031 — Regional prices follow BASE; one article of two machines gives no price
+
+Accepted for development 2026-12-24. Extends ADR-030; migration 035.
+
+1. **The card is the unit, not the record.** A rule may name price types 3 (MSK) and 4 (SPB) in `price_rules.regional_groups`; the default is none. One plan item then covers BASE and the regional records of a card: one approval, one limit slot, one result. All of them get the BASE price.
+2. **Existing records only.** A missing regional record is not created. A double, ranged or non-ruble one blocks the card (`AMBIGUOUS_REGIONAL_PRICE`).
+3. **A different regional price is a person's decision.** If MSK or SPB was not equal to BASE, the item is yellow (`REGIONAL_DIFFERS`). The largest change of the card is compared with the thresholds, so a card whose regional prices lag is never «unchanged».
+4. **Regional records are written first, BASE last.** Each is read back before the next request. A site that refuses regional types therefore leaves the card untouched. A later refusal gives `PARTIAL` and stops the run; a rollback or a new plan finishes the card. The stop button works between cards, not inside one.
+5. **Two machines under one article.** The KAMI price-list module compares the models of the repeated rows (`model_of` in `price_lists/parse.py`). Different models give `CONFLICT` with `DUPLICATE_DIFFERENT_MODELS`: no price for REST and no line in the KDA file. Different descriptions of one model keep the old rule, the higher price. A row without a recognizable model proves nothing and does not stop the card.
+
+**Engine edit (changes the engine fingerprint once):** `universal_supplier/price_lists/parse.py`, `merge.py`, `output.py`.
+
+**Needed on the site before use:** the limiter `Sterbrust\Rest\PublisherUser` lets the write webhook change BASE only. It must also allow types 3 and 4.

@@ -252,13 +252,13 @@ class World:
         return {"code": code, "scope": f"prices:{code}", "profile": profile, "run": run}
 
     def kami_list(self, rows):
-        """A supplier price list of the first module (KAMI shape, table ``price_run_rows``).  rows: (article, status, target id, price)."""
+        """A supplier price list of the first module (KAMI shape, table ``price_run_rows``).  rows: (article, status, target id, price[, reasons])."""
         source, q = self.price_list([]), self.conn.execute
         supplier = self.supplier(passport=False)
         q("UPDATE price_profiles SET supplier_id = %s, brand_id = NULL WHERE id = %s", (supplier["id"], source["profile"]))
-        for article, status, target, price in rows:
-            q("INSERT INTO price_run_rows(run_id, article_key, article, status, target_kind, target_id, price_rub) VALUES (%s,%s,%s,%s,%s,%s,%s)",
-              (source["run"], article, article, status, "product" if target else None, target, price))
+        for article, status, target, price, *reasons in rows:
+            q("INSERT INTO price_run_rows(run_id, article_key, article, status, target_kind, target_id, price_rub, reasons) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+              (source["run"], article, article, status, "product" if target else None, target, price, json.dumps(reasons)))
         return source
 
     # ---- profiles

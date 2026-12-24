@@ -21,12 +21,18 @@ def _hints(row: Mapping[str, Any]) -> str:
     return "; ".join(f"{KINDS.get(c.get('kind'), '')} {c.get('id', '')} {c.get('name', '')} {c.get('reason') or ''}".strip() for c in row["candidates"])
 
 
+def _regional(row: Mapping[str, Any], group: int) -> Decimal | None:
+    """The regional price as the dry run saw it; empty when the rule does not keep it or the card has no such record."""
+    return next((Decimal(x["price"]) for x in row["regional"] if x["group"] == group), None)
+
+
 SOURCE: list[tuple[str, Callable[[Mapping[str, Any]], Any]]] = [
     ("Артикул", lambda r: r["article"]), ("Модель", lambda r: r["model"]), ("Название", lambda r: r["name"]), ("Бренд", lambda r: r["brand"]),
     ("Цена источника", lambda r: r["source_price"]), ("Валюта", lambda r: r["source_currency"]), ("Дата наблюдения (МСК)", lambda r: r["observed_at"]),
     ("Ссылка поставщика", lambda r: r["source_url"]), ("Позиция SKU", lambda r: r["source_ref"])]
 CARD = [("Вид", lambda r: KINDS.get(r["target_kind"], "")), ("ID на сайте", lambda r: r["target_id"]), ("Карточка", lambda r: r["target_name"])]
-PRICES = [("Цена на сайте", lambda r: r["old_price"]), ("Предлагаемая цена", lambda r: r["new_price"]),
+PRICES = [("Цена на сайте", lambda r: r["old_price"]), ("MSK на сайте", lambda r: _regional(r, 3)), ("SPB на сайте", lambda r: _regional(r, 4)),
+          ("Предлагаемая цена", lambda r: r["new_price"]),
           ("Разница, ₽", lambda r: r["new_price"] - r["old_price"] if r["new_price"] is not None and r["old_price"] is not None else None),
           ("Разница, %", lambda r: r["change_pct"])]
 REASON = [("Код", lambda r: r["code"]), ("Причина", lambda r: codes.text(r["code"])), ("Подробности", lambda r: r["detail"])]
