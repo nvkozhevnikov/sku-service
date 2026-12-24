@@ -527,6 +527,26 @@ def _properties(source: str) -> tuple[tuple[str, str], ...]:
     return tuple(properties)
 
 
+_ARTICLE_LABELS = frozenset({'номер арт.', 'номер артикула', 'артикул'})
+
+
+def _own_article(source, properties):
+    """The page's only stated article; two different ones prove nothing.
+
+    A qualified label ("Номер арт. (380 В)") names one execution of the page and
+    is not the article of the whole product.
+    """
+    stated = {_norm(value): value for key, value in properties if key.strip().lower() in _ARTICLE_LABELS}
+    if len(stated) != 1:
+        return None
+    (key, article), = stated.items()
+    printed = {_norm(a['name']) for table in soup(source).select('table.data')
+               for a in table.select('a[name^="art"]')}
+    if not re.search(r'\d', key) or (printed and printed != {'art' + key}):
+        return None
+    return article
+
+
 def _brand_and_category(url: str) -> tuple[str, str, str | None]:
     parsed = urlparse(url)
     parts = [part for part in parsed.path.strip("/").split("/") if part]
@@ -582,11 +602,8 @@ def parse_uss_stanko_detail(source: str, *, source_url: str | None = None) -> Re
         diagnostics.append("uss_model_token_not_in_title")
     brand, category, category_url = _brand_and_category(url)
     availability_raw = ' | '.join(' | '.join(row[1:]) for row in _commercial_rows(source) if row[0].lower()=='наличие')
-    # Preserve the established table.data payload contract. Newly covered own
-    # tables expose their explicit article alongside their canonical-path ID.
-    article = None
-    if own_h2 or _own_column_rows(source) or not soup(source).select('table.data'):
-        article = next((value for key, value in properties if key.lower() in {'номер арт.', 'артикул'}), None)
+    # The article is a separate fact. The canonical-path ID never changes with it.
+    article = None if 'MULTI_VARIANT' in diagnostics else _own_article(source, properties)
 
     return ReadOnlySupplierProduct(
         supplier="uss_stanko", source_url=url, name=name, supplier_model=model,

@@ -10,7 +10,7 @@ from urllib.parse import urljoin
 from universal_supplier.commercial import (
     PriceState, ReadOnlySupplierProduct, extract_public_price,
 )
-from ._source_content import breadcrumb_category
+from ._source_content import breadcrumb_path
 
 
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -29,12 +29,27 @@ _PROP_ROW_RE = re.compile(
     r"class=[\"']product__props-name[\"']>\s*(.*?)\s*</div>\s*<div\s+class=[\"']product__props-value[\"']>\s*(.*?)\s*</div>",
     re.I | re.S)
 _BRAND_RE = re.compile(r"<a\s+href=[\"']/brands/[^\"']*[\"'][^>]*>(.*?)</a>", re.I | re.S)
+# "Производитель" may hold a country ("Пр-во Китай") or "Мультибренд": not a brand.
+_ORIGIN_RE = re.compile(r"Пр-во\s+(.+)", re.I)
+_NOT_A_BRAND = frozenset({"мультибренд"})
+# Fallback only: a code after an explicit "арт." mark at the end of the own title.
+_TITLE_ARTICLE_RE = re.compile(r"\bарт(?:икул)?\s*[.:]\s*([0-9A-ZА-ЯЁ][^\s,;()]*)\s*$", re.I)
 _OUTOF_RE = re.compile(r"class=[\"']product__outof[\"'][^>]*>", re.I)
 _IMAGE_RE = re.compile(r"(?:src|href|data-src)=[\"']([^\"']*?/upload/iblock/[^\"']+)[\"']", re.I)
 
 
 def _text(value: str) -> str:
     return " ".join(unescape(_TAG_RE.sub(" ", value)).split())
+
+
+def _printed_as_model(article: str, title: str) -> bool:
+    """The own title prints this article as the product's name, not after "арт."."""
+    if not re.search(r"[^\W\d_]", article) or not re.search(r"\d", article):
+        return False
+    for match in re.finditer(rf"(?<![\w.\-/]){re.escape(article)}(?![\w\-/])", title, re.I):
+        if not re.search(r"\bарт(?:икул)?\s*[.:]?\s*$", title[:match.start()], re.I):
+            return True
+    return False
 
 
 def _balance_fragment(fragment: str) -> str:
@@ -102,8 +117,15 @@ def parse_vekprom_detail(source: str, *, source_url: str | None = None) -> ReadO
 
     article_match = _ARTICLE_RE.search(detail)
     article = _text(article_match.group(1)) if article_match else None
+    article_basis = "property" if article else None
+    if not article:
+        title_article = _TITLE_ARTICLE_RE.search(name)
+        article = title_article.group(1).rstrip(".") if title_article else None
+        article_basis = "own_title" if article else None
     brand_match = _BRAND_RE.search(detail)
-    brand = _text(brand_match.group(1)) if brand_match else ""
+    manufacturer = _text(brand_match.group(1)) if brand_match else ""
+    origin = _ORIGIN_RE.fullmatch(manufacturer)
+    brand = "" if origin or manufacturer.casefold() in _NOT_A_BRAND else manufacturer
     properties = tuple((_text(key), _text(value))
                        for key, value in _PROP_ROW_RE.findall(detail))
 
@@ -147,11 +169,24 @@ def parse_vekprom_detail(source: str, *, source_url: str | None = None) -> ReadO
                             old_price=None, currency=None,
                             raw_text=_text(visible_match.group(1)),
                             diagnostics=price.diagnostics + ("visible_price_microdata_mismatch",))
-    category, category_url = breadcrumb_category(source, url or "")
+    # The article is never a model by itself. It is the model only when the
+    # supplier states so or prints it as the name in the own title.
+    stated = {value for key, value in properties if key.casefold() == "модель" and value}
+    model = next(iter(stated)) if len(stated) == 1 else None
+    if not stated and article and _printed_as_model(article, name):
+        model = article
+    path = breadcrumb_path(source, url or "")
+    category, category_url = path[-1] if path else ("", None)
     return ReadOnlySupplierProduct(
-        supplier="vekprom", source_url=url, name=name, supplier_model=article,
+        supplier="vekprom", source_url=url, name=name, supplier_model=model,
         manufacturer_article=article, site_internal_id=site_id, availability=availability,
         price=price, diagnostics=tuple(diagnostics), technical_properties=properties,
         source_images=tuple(images), source_category=category, source_category_url=category_url,
-        raw_supplier_model=article, source_brand=brand,
+        raw_supplier_model=model, source_brand=brand,
+        enrichment_evidence={
+            "article_raw": article, "article_basis": article_basis,
+            "manufacturer_raw": manufacturer or None,
+            "country_of_origin": origin.group(1) if origin else None,
+            "category_path": [label for label, _ in path],
+        },
     )

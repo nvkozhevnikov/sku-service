@@ -51,10 +51,10 @@ def test_unsafe_section_group_navigation_or_ambiguous_shape_not_promoted(change)
     assert _card_gate('uss_stanko',change(page()),URL)[0].value=='AMBIGUOUS'
 
 
-def test_h1_contract_unaffected_by_fallback_context():
+def test_h1_page_states_its_own_article_without_the_h2_fallback():
     body=page().replace('h2','h1')
     p=parse(body,source_url=URL)
-    assert p.name=='Станок ZX900.' and p.manufacturer_article is None
+    assert p.name=='Станок ZX900.' and p.manufacturer_article=='123 456'
     assert 'uss_own_h2_verified' not in p.diagnostics
 
 

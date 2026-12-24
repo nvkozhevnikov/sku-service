@@ -14,6 +14,7 @@ from functools import lru_cache
 from sterbrust_matching.matching import match_product
 from sterbrust_matching.product_identity import classify_model_role, REFERENCE_MODEL
 from .matching_service import RegistryContext, _candidate, _source, match_cards, nonidentifying_model
+from .matching_input import observed_series_parent
 from .pinned import TARGET_HOST, TARGET_PORT, UNIFIED_RC_DATABASE
 
 POLICY_VERSION = "automatic-f01-f03-preserve-v1"
@@ -146,11 +147,19 @@ def plan_card(card, registry: RegistryContext, existing=None, *, active=True,
             and classify_model_role(source.name, source.category, source.model).role == REFERENCE_MODEL):
         decision = {**decision, "status": "REVIEW", "match_method": "REFERENCE_MODEL_ONLY",
                     "auto_accepted": "FALSE"}
+    if (decision["status"] != "CONFLICT" and decision["match_method"] != "EXISTING_LINK_MANUAL"
+            and observed_series_parent(card.as_jsonable())):
+        # Its columns are separate products. One of them, not the parent, can be
+        # the catalogue product; a saved link stays for an operator to review.
+        decision = {**decision, "status": "REVIEW", "match_method": "SOURCE_SERIES_PARENT",
+                    "auto_accepted": "FALSE"}
     auto = decision.get("auto_accepted") in (True, "TRUE")
     bucket = "AUTO" if auto or (target and decision["match_method"] == "EXISTING_LINK_MANUAL") else (
         "CONFLICT" if decision["status"] == "CONFLICT" else
         "NEW" if decision["status"] == "NEW_CANDIDATE" else "REVIEW")
-    if bucket == "NEW" and not _source(card).model:
+    # Tooling often has no model at all: its confirmed brand with the maker's
+    # article is an own identity. Without either one the card stays in review.
+    if bucket == "NEW" and not source.model and not (source.brand and source.manufacturer_article):
         bucket = "REVIEW"
         decision = {**decision, "status": "REVIEW", "match_method": "INSUFFICIENT_OWN_IDENTITY"}
     elif bucket == "NEW" and not source.brand:

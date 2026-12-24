@@ -74,7 +74,7 @@ def test_discontinued_overrides_stock_without_rewriting_source_wording():
 
 def test_existing_table_data_contract_ignores_other_classless_tables():
     p=product(table(classes='class="data"')+table(model='OTHER1',price='1'))
-    assert p.price.current_price==3500 and p.manufacturer_article is None
+    assert p.price.current_price==3500 and p.manufacturer_article=='123 456'
 
 
 def test_existing_table_data_multiple_variants_never_flattened():

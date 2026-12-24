@@ -1,5 +1,6 @@
 """CNC1 machine catalog. Parse only the own MetalCraft product card."""
 import re
+from collections import Counter
 from decimal import Decimal
 from urllib.parse import urljoin, urlsplit
 
@@ -30,6 +31,17 @@ MSL_SECTION = (ROOT + "tokarnye_stanki/tokarnye_avtomaty_shveytsarskogo_tipa_s_c
                "tokarnye_avtomaty_shveytsarskogo_tipa/")
 BRAND = re.compile(r"\bMetalCraft\b", re.I)
 MSL_NAME = re.compile(r"^Токарный автомат продольного точения MSL-\d+\b", re.I)
+# The full execution code is printed in the last brackets of the own title:
+# "... (VMC1160.F.11/15.10.20.T.D.P)". A dot is mandatory, so "(MetalCraft)" or
+# a bare model is not a code. Every character is kept: ".", "/", "," are significant.
+EXECUTION_CODE = re.compile(r"\(\s*([A-Z][A-Z0-9_-]{2,}\.[A-Z0-9.,/_+*-]+)\s*\)\s*$")
+PROBES = {"TS27R": re.compile(r"\bTS27R\b", re.I), "OMP40": re.compile(r"\bOMP40\b", re.I)}
+EXECUTION_LABELS = {
+    "controller": ("Система ЧПУ", "Стойка и приводы"),
+    "axis_count": ("Количество осей",),
+    "spindle_taper": ("Конус шпинделя",),
+    "spindle_speed": ("Макс. скорость вращения шпинделя, об/мин",),
+}
 SITE_ID = re.compile(r"[1-9][0-9]{0,11}")
 MONEY = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,2})?")
 PRODUCT = 'div.catalog_detail[itemscope][itemtype$="/Product"]'
@@ -167,6 +179,37 @@ def _images(card, source_url):
     return tuple(images.values())
 
 
+def execution_code(title):
+    """Manufacturer execution code from the own title, unchanged, or None.
+
+    It is neither the seller code (``.product_code``) nor the site ID.
+    """
+    match = EXECUTION_CODE.search(title)
+    return match.group(1) if match else None
+
+
+def _execution_facts(title, properties):
+    """Observed execution facts. An absent option stays absent, never "no"."""
+    values = {}
+    for label, value in properties:
+        values.setdefault(label, []).append(value)
+    facts = {}
+    for field, labels in EXECUTION_LABELS.items():
+        found = list(dict.fromkeys(value for label in labels for value in values.get(label, ())))
+        if found:
+            facts[field] = found
+    probes = {}
+    for probe, pattern in PROBES.items():
+        stated = list(dict.fromkeys(value for label, found in values.items() if pattern.search(label)
+                                    for value in found))
+        in_title = bool(pattern.search(title))
+        if stated or in_title:
+            probes[probe] = {"in_title": in_title, "property_values": stated}
+    if probes:
+        facts["probes"] = probes
+    return facts
+
+
 def parse_detail(html, *, source_url):
     checked_url(source_url, detail=True)
     dom = BeautifulSoup(html, "html.parser")
@@ -193,21 +236,28 @@ def parse_detail(html, *, source_url):
             or not category_name.startswith("Станки/") or not _machine(heading)):
         raise ValueError("CNC1_METALCRAFT_MACHINE_NOT_CONFIRMED")
     product_code = _text(info.select_one(".product_code .code"))
-    properties = {}
+    properties = []
     for row in card.select(".properties-group__item[itemprop=additionalProperty]"):
         key, value = (_text(row.select_one(f'[itemprop="{field}"]')) for field in ("name", "value"))
-        if key and value:
-            properties.setdefault(key, value)
-    model = properties.get("Модель")
+        # Two different values of one property are both source facts.
+        if key and value and (key, value) not in properties:
+            properties.append((key, value))
+    labels = Counter(key for key, _ in properties)
+    conflicting = sorted(key for key, count in labels.items() if count > 1)
+    models = [value for key, value in properties if key == "Модель"]
+    model = models[0] if len(models) == 1 else None
     stock = _text(info.select_one(f'.quantity_block_wrapper[data-item-id="{identifier}"] .item-stock .value'))
     stock_label = re.split(r"\s*[(:]", stock.casefold(), maxsplit=1)[0]
     return ReadOnlySupplierProduct(
         supplier=CODE, source_url=source_url, name=heading, supplier_model=model,
         manufacturer_article=None, site_internal_id=identifier,
         availability=STOCK.get(stock_label), price=_price(info, identifier, source_url),
-        description_text=_text(card.select_one("#desc")), technical_properties=tuple(properties.items()),
+        description_text=_text(card.select_one("#desc")), technical_properties=tuple(properties),
         source_images=_images(info, source_url), source_category=category_name, source_brand="MetalCraft",
         raw_supplier_model=model, enrichment_evidence={"catalog_code": product_code or None,
                                                         "stock_label": stock or None,
-                                                        "stable_id_basis": "own_product_microdata_sku"},
+                                                        "stable_id_basis": "own_product_microdata_sku",
+                                                        "manufacturer_execution_code": execution_code(heading),
+                                                        "execution_facts": _execution_facts(heading, properties),
+                                                        "conflicting_properties": conflicting},
     )
