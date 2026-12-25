@@ -277,3 +277,18 @@ Accepted for development 2026-12-25. Narrows ADR-031, point 5. No migration.
 4. **The article still makes the link.** The name only chooses between rows of an article that already leads to this one card.
 
 **Engine edit (changes the engine fingerprint once):** `universal_supplier/price_lists/parse.py`, `merge.py`, `output.py`. The rule works after the price list is processed again.
+
+## ADR-037 — SKU may create the first BASE of a card that has no price at all
+
+Accepted for development 2026-12-25. Extends ADR-030, which allowed changes of existing records only. Migration 037.
+
+**Why.** 16 KAMI cards show «Цена по запросу»: the price list has a price, the site has no price record, and `catalog.price.update` has nothing to change.
+
+1. **Off by default.** `price_rules.create_first_price` is a setting of one rule. Without it such a card stays `MISSING_BASE_PRICE`.
+2. **Only an empty simple product.** An active product without offers and without a record of any price type. A card that has only MSK or SPB is not empty. An offer is left out, because its price moves the parent.
+3. **BASE only.** MSK and SPB are not created. On 25.12.2026, 239 of 294 priced KAMI cards had BASE alone.
+4. **A person approves each one.** The code is `FIRST_PRICE`, the item is yellow, and `first_price` is a single-approval flag: neither «все готовые» nor a standing permission covers it.
+5. **The same proof as a change.** The card is read before the write; any record that appeared meanwhile gives `STALE_SITE`. Then one `catalog.price.add` and a read back. «No record» is a known answer (`ABSENT`), an unreadable or double record is not. A lost answer is `UNCERTAIN` and is never sent again. A second price type created by the site stops the run (`SIDE_EFFECT`).
+6. **No rollback and no delete.** There is no previous price, and the write webhook gets no right to delete. A person removes a wrong first price in Bitrix. SKU then reports `SITE_DRIFT` and does not create it again.
+
+**Needs the site.** The limiter `Sterbrust\Rest\PublisherUser` must allow `catalog.price.add` for type 1, RUB, a positive price and a product without prices. Until then the site refuses and the run stops with `AUTH_ERROR` or `REST_ERROR`; nothing changes.

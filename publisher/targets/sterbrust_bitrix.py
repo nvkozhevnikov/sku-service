@@ -1,6 +1,7 @@
 """Target «sterbrust.com»: the BASE price of an existing product or offer, over REST (ТЗ E2.1 §3, §4, §7).
 
-One field, one method, existing price records only.  When the rule says so, the regional records (MSK, SPB) of the same
+One field.  An existing price record is changed; a card without any price record may get its first BASE, when the plan says
+so (``creates``).  When the rule says so, the regional records (MSK, SPB) of the same
 card follow BASE: ``parts`` splits a plan item into its price records.  Bitrix itself recalculates the parent of a written
 offer; ``side_effects`` lets exactly that change through and names every other one.  ``snapshot_before`` reads the card live and remembers it, ``validate``
 judges that reading, ``apply`` sends one update, ``verify`` reads the truth back.  Nothing here decides whether a price is
@@ -45,8 +46,13 @@ def parts(item: t.PlanItem) -> list[t.PlanItem]:
     return [*(t.PlanItem(item.ref, t.PRICE, r["price"], r["new"], {"base": r}) for r in item.evidence.get("regional") or ()), item]
 
 
-def record_id(part: t.PlanItem) -> int:
+def record_id(part: t.PlanItem) -> int | None:
+    """None: the record does not exist yet."""
     return part.evidence["base"]["id"]
+
+
+def creates(item: t.PlanItem) -> bool:
+    return record_id(item) is None
 
 
 class SterbrustBitrix:
@@ -56,6 +62,7 @@ class SterbrustBitrix:
         self.reader, self.writer, self.base_group, self._writers = reader, writer, base_group, list(writers)
         self._parents: set[str] | None = None
         self.before: dict[t.TargetRef, CardState] = {}
+        self.created: dict[t.TargetRef, int] = {}    # the id the site gave to a first price, known after ``verify``
 
     def capabilities(self) -> dict[str, set[str]]:
         return {t.KIND_PRODUCT: {t.PRICE}, t.KIND_OFFER: {t.PRICE}}
@@ -90,6 +97,8 @@ class SterbrustBitrix:
         code = element_problem(state.element, item.ref, item.evidence.get("parent_id"))
         if code:
             return [t.Problem(code)]
+        if creates(item):                            # any price record, of any type, means that the card is no longer empty
+            return [t.Problem("STALE_SITE", "после плана у карточки появилась цена")] if state.rows else []
         base, code = base_row(list(state.rows), self.base_group)
         if base is None:
             return [t.Problem(code)]
@@ -107,31 +116,41 @@ class SterbrustBitrix:
             return [t.Problem("PARENT_CHANGED", "у основной карточки другие варианты в наличии, чем в плане")]
         return []
 
-    def price_before(self, item: t.PlanItem) -> Decimal:
+    def price_before(self, item: t.PlanItem) -> Decimal | str:
+        if creates(item):                            # ``validate`` has made sure of it
+            return t.ABSENT
         return base_row(list(self.before[item.ref].rows), item.evidence["base"]["group"])[0].price
 
     def apply(self, items: list[t.PlanItem]) -> list[t.ApplyResult]:
         results = []
         for item in items:
-            price_id = item.evidence["base"]["id"]
-            answer = self.writer.update(price_id, Decimal(item.new_value))
+            price_id, price = record_id(item), Decimal(item.new_value)
+            answer = self.writer.add(int(item.ref.id), item.evidence["base"]["group"], price) if creates(item) else self.writer.update(price_id, price)
             results.append(t.ApplyResult(item.ref, t.PRICE, answer.kind == "ok", {"price_id": price_id, "price": item.new_value, "currency": "RUB"},
                                          answer.as_dict(), answer.error))
         return results
 
     def verify(self, items: list[t.PlanItem]) -> list[t.VerifyResult]:
-        """``actual`` is the price record as it is now, or None when the record is not the one that was written."""
+        """``actual`` is the price record as it is now, or None when the record is not the one that was written.
+
+        For a first price ``ABSENT`` says that the site answered and the card still has no BASE.
+        """
         results = []
         rows = self.reader.price_rows({item.ref.id for item in items})
         for item in items:
-            row, _ = base_row(rows[item.ref.id], item.evidence["base"]["group"])
-            actual = row.price if row and row.id == record_id(item) else None
-            results.append(t.VerifyResult(item.ref, t.PRICE, actual is not None and actual == Decimal(item.new_value), actual))
+            row, problem = base_row(rows[item.ref.id], item.evidence["base"]["group"])
+            if creates(item):
+                actual = row.price if row else t.ABSENT if problem == "MISSING_BASE_PRICE" else None
+                if row:
+                    self.created[item.ref] = row.id
+            else:
+                actual = row.price if row and row.id == record_id(item) else None
+            results.append(t.VerifyResult(item.ref, t.PRICE, actual not in (None, t.ABSENT) and actual == Decimal(item.new_value), actual))
         return results
 
     def side_effects(self, item: t.PlanItem, written: list[t.PlanItem]) -> SideEffects:
         """Other price records of the card and its parent that moved.  ``written``: the records this run has sent."""
-        planned, before = {record_id(part) for part in parts(item)}, self.before[item.ref]
+        planned, before = {self.created.get(item.ref) if creates(part) else record_id(part) for part in parts(item)}, self.before[item.ref]
         was, now = before.others(planned), self.look(item.ref).others(planned)
         old, new, followed, waiting = was - now, now - was, [], []
         for expected in self._parent_after(item, written):

@@ -64,6 +64,8 @@ def test_the_whole_path_of_the_administrator_through_the_pages(w, login):
     assert post(client, page + "/owner", csrf, owner="sku_rest", note="Проверили импорт в KDA").status_code == 409       # no tick
     assert post(client, page + "/owner", csrf, owner="sku_rest", note="Проверили импорт в KDA", confirmed="1").status_code == 303
     assert post(client, page + "/settings", csrf, **{**FORM, "freshness_hours": "много"}).status_code == 409
+    assert post(client, page + "/settings", csrf, **{**FORM, "regional_3": "1", "regional_4": "1"}).status_code == 303 and not w.panel.rule(rule)["rule"].create_first_price
+    assert post(client, page + "/settings", csrf, **{**FORM, "create_first_price": "1"}).status_code == 303 and w.panel.rule(rule)["rule"].create_first_price
     assert post(client, page + "/settings", csrf, **{**FORM, "regional_3": "1", "regional_4": "1"}).status_code == 303
     assert client.get(page).text.count('" value="1" checked') == 2 and w.panel.rule(rule)["rule"].regional_groups == (3, 4)
     assert post(client, page + "/settings", csrf, **FORM).status_code == 303 and w.panel.rule(rule)["rule"].regional_groups == ()
@@ -109,6 +111,23 @@ def test_regional_prices_are_shown_on_the_plan_and_the_run(w, login):
     run = w.write(plan, [i["id"] for i in w.panel.items(plan["id"])])["run"]
     text = client.get(f"/publisher/prices/runs/{run['id']}").text
     assert codes.text("PARTIAL") in text and "MSK: 1100.00" in text and "Вернуть прежние цены" in text and 'name="item_' in text
+
+
+def test_a_first_price_is_shown_and_has_no_rollback_button(w, login):
+    s, item = w.supplier(), w.next_id()
+    w.site.product(item, None, extra=False)
+    w.card(s, "1100", site=None, site_id=item)
+    rule = w.rule(s, create_first_price=True)
+    client = login(role="ADMIN")
+    assert 'name="create_first_price" value="1" checked' in client.get(f"/publisher/prices/rules/{rule}").text
+    plan = w.check(rule)
+    url = f"/publisher/prices/plans/{plan['id']}"
+    text = client.get(url).text
+    assert "нет цены" in text and codes.text("FIRST_PRICE") in text and 'name="item_' in text
+    assert codes.text("FIRST_PRICE") in client.get(url + "/export?sheet=changes").content.decode("utf-8-sig")
+    run = w.write(plan, [i["id"] for i in w.panel.items(plan["id"])])["run"]
+    text = client.get(f"/publisher/prices/runs/{run['id']}").text
+    assert "записано и проверено чтением" in text and "нет цены" in text and "новая" in text and "Вернуть прежние цены" not in text
 
 
 def test_the_parent_of_an_offer_is_shown_on_the_plan_the_run_and_in_the_export(w, login):

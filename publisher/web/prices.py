@@ -78,7 +78,8 @@ def settings_from_form(values, *, supplier: bool) -> dict:
         "max_items_per_run": _bounded(values, "max_items_per_run", "Записей за запуск", 1, 5000, whole=True),
         "plan_ttl_minutes": _bounded(values, "plan_ttl_minutes", "Срок плана, минут", 5, 1440, whole=True),
         "schedule_kind": _choice(values, "schedule_kind", "Расписание", SCHEDULES), "schedule_time": time_text or None,
-        "regional_groups": [group for group in REGIONAL_GROUPS if values.get(f"regional_{group}") == "1"]}
+        "regional_groups": [group for group in REGIONAL_GROUPS if values.get(f"regional_{group}") == "1"],
+        "create_first_price": values.get("create_first_price") == "1"}
     if result["schedule_kind"] == "daily" and not time_text:
         raise PriceStageError("Время расписания: заполните поле")
     if supplier:                                 # a price list is already converted, taxed and rounded by its own module

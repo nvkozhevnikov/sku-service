@@ -39,6 +39,8 @@
 <p>Вместе с BASE менять региональные цены карточки:
 {% for id, name in regional_names.items() %}<label><input type="checkbox" name="regional_{{id}}" value="1"{% if id in rule.regional_groups %} checked{% endif %}> {{name}}</label> {% endfor %}<br>
 <small>Они получат ту же цену, что и BASE. Если записи MSK или SPB у карточки нет, SKU её не создаёт.</small></p>
+<p><label><input type="checkbox" name="create_first_price" value="1"{% if rule.create_first_price %} checked{% endif %}> Создавать первую цену BASE, если у карточки нет ни одной цены</label><br>
+<small>Только у товара без ТП. MSK и SPB не создаются. Каждую такую карточку нужно отметить отдельно, автозапись её не пишет. Откатить первую цену из SKU нельзя: она удаляется в Битриксе.</small></p>
 <label>Срок свежести, часов <input name="freshness_hours" value="{{val('freshness_hours', rule.freshness_hours)}}"></label>
 <p><label><input type="checkbox" name="allow_partial" value="1"{% if rule.allow_partial %} checked{% endif %}> Разрешить строки из неполного сбора</label></p>
 <label>Отдельное подтверждение при изменении больше, % <input name="review_change_pct" value="{{val('review_change_pct', rule.review_change_pct)}}"></label>

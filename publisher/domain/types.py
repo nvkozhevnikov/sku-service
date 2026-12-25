@@ -17,10 +17,14 @@ MANUAL_EDIT, FOREIGN_WRITER, LOCKED, SOURCE_CONFLICT = "manual_edit", "foreign_w
 BIG_DELTA, BELOW_COST, PRICE_ON_REQUEST, NEW_ENUM_VALUE = "big_delta", "below_cost", "price_on_request", "new_enum_value"
 QUANTITY_APPROX, STALE = "quantity_approx", "stale"
 REGIONAL_DIFFERS = "regional_differs"              # a regional price was not equal to BASE before the change
+FIRST_PRICE = "first_price"                        # the card has no price record: the write creates one
 # Flags that need a person to approve the item one by one; no standing rule may cover them (ТЗ 11.1.3).
-SINGLE_APPROVAL_FLAGS = frozenset({BIG_DELTA, MANUAL_EDIT, FOREIGN_WRITER, NEW_ENUM_VALUE, SOURCE_CONFLICT, PRICE_ON_REQUEST, REGIONAL_DIFFERS})
+SINGLE_APPROVAL_FLAGS = frozenset({BIG_DELTA, MANUAL_EDIT, FOREIGN_WRITER, NEW_ENUM_VALUE, SOURCE_CONFLICT, PRICE_ON_REQUEST, REGIONAL_DIFFERS,
+                                   FIRST_PRICE})
 # Flags that forbid applying the item at all.
 BLOCKING_FLAGS = frozenset({BELOW_COST, LOCKED})
+
+ABSENT = "absent"                                  # VerifyResult.actual: the site answered, and the card has no price record
 
 KIND_PRODUCT, KIND_OFFER = "product", "offer"      # TargetRef.kind: a product or a trade offer (ТП, infoblock 80)
 

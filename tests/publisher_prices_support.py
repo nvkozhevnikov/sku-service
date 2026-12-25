@@ -116,6 +116,8 @@ class FakeSite:
         method, form = url[len(WRITE_URL):].strip("/"), dict(pairs)
         if method == "method.get":
             return 200, {"result": {"isExisting": True, "isAvailable": self.update_available}}
+        if method == "catalog.price.add":
+            return self._add(form)
         assert method == "catalog.price.update" and set(form) == {"id", "fields[price]", "fields[currency]"}, (method, form)
         what = self.script.pop(0) if self.script else "ok"
         row, new = self.prices[int(form["id"])], form["fields[price]"]
@@ -142,6 +144,28 @@ class FakeSite:
         if what == "timeout_written":
             raise TimeoutError(url)
         return 200, {"result": {"price": {"id": row["id"], "price": new}}}
+
+
+    def _add(self, form):
+        """The first price of a card.  Like the live limiter, it refuses anything but a BASE in rubles for a card without prices."""
+        assert set(form) == {"fields[productId]", "fields[catalogGroupId]", "fields[price]", "fields[currency]"}, form
+        item, new = int(form["fields[productId]"]), form["fields[price]"]
+        what = self.script.pop(0) if self.script else "ok"
+        self.updates.append((item, new, what))
+        if what == "403":
+            return 403, {"error": "insufficient_scope"}
+        if what == "429":
+            return 429, {"error": "OPERATION_TIME_LIMIT"}
+        if what == "error200" or form["fields[catalogGroupId]"] != "1" or form["fields[currency]"] != "RUB" or any(r["productId"] == item for r in self.prices.values()):
+            return 200, {"error": "0", "error_description": "refused"}
+        if what == "timeout_lost":
+            raise TimeoutError
+        price_id = self.price(item, 1, new)
+        if what == "extra_type":
+            self.price(item, 3, new)
+        if what == "timeout_written":
+            raise TimeoutError
+        return 200, {"result": {"price": {"id": price_id}}}
 
 
 class Clock:

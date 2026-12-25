@@ -38,6 +38,7 @@ ROW_CODES: dict[str, tuple[str, str]] = {
     "SKIP_UNCHANGED": (UNCHANGED, "цена совпадает"),
     "BELOW_NOISE": (UNCHANGED, "изменение меньше порога, который выбрал оператор"),
     "THRESHOLD_REVIEW": (REVIEW, "изменение больше порога"),
+    "FIRST_PRICE": (REVIEW, "цены на сайте ещё нет: SKU создаст первую цену BASE"),
     "REGIONAL_DIFFERS": (REVIEW, "MSK или SPB сейчас не равны BASE: после записи все цены станут одинаковыми"),
     "READY": (READY, "готово к изменению"),
 }
