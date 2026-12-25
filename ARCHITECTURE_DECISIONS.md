@@ -237,3 +237,16 @@ Accepted for development 2026-12-25 (ТЗ 23.12, step 5). Rules and reasons: [do
 **Engine edits (change the engine fingerprint once):** `sterbrust_matching/{matching,product_identity}.py`, `universal_supplier/{matching_input,matching_service,automatic_matching}.py`.
 
 **Known limits.** The shared-target rule sees the current batch and all saved links, not proposals of earlier batches. Stored CNC1 cards get the code only at the next CNC1 collection; until then they stay in review.
+
+## ADR-034 — A pilot limits which new links are written, not what is found
+
+Accepted for development 2026-12-25. Code: `universal_supplier/matching_pilot.py`, `routes/matching_pilot.py`; migration 036. Guide: [docs/MATCHING_PILOT.md](docs/MATCHING_PILOT.md).
+
+1. **One switch per supplier.** In pilot mode a new automatic link is written only for a listed product (at most 50). A supplier without a setting works as before.
+2. **Everything is still matched.** An exact match outside the list goes to `matching_pilot_held` and is shown on the page. The link, `product_matches` and the review queue stay untouched. Review proposals, checks of saved links and manual decisions do not depend on the pilot.
+3. **Own table, not `crawl_settings`.** The commercial refresh writes an old copy of `crawl_settings` back; that could end a pilot silently. `matching_pilots` is append-only, the newest row is in force.
+4. **The panel never writes links.** A change of the list takes effect at the next matching of the supplier.
+
+**Engine edits (change the engine fingerprint once):** `automatic_matching.py`, `matching_pilot.py`, `control_plane/{web,store,presentation}.py`, the new route.
+
+**Known limit.** The pilot does not remove links that were already written.

@@ -316,7 +316,9 @@ def matching_run_row(row):
     else:
         state, tone = 'Результат не записан', 'muted'
     error = identity.get('error') or identity.get('error_type')
-    return {'run_id': row.get('id'), 'supplier': row.get('supplier_name') or row.get('supplier_code'),
+    pilot = identity.get('pilot') or {}
+    return {'pilot': bool(pilot), 'pilot_held': int(pilot.get('held') or 0), 'supplier_id': row.get('supplier_id'),
+            'run_id': row.get('id'), 'supplier': row.get('supplier_name') or row.get('supplier_code'),
             'started_at': row.get('started_at'), 'run_status': row.get('status'),
             'state': state, 'tone': tone, 'error': str(error)[:300] if error else None,
             'ran': bool(identity.get('total')), 'total': int(identity.get('total') or 0), **buckets,

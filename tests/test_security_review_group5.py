@@ -34,7 +34,7 @@ ADMIN_ONLY = {
     '/suppliers/{supplier_id}/parsing','/suppliers/{supplier_id}/parsing/approve-host',
     *PARALLEL_COLLECTION_ROUTES,
     "/suppliers/{supplier_id}/enabled", "/suppliers/{supplier_id}/data-quality-policy",
-    "/suppliers/{supplier_id}/missing-policy", "/scheduler/{supplier_id}", "/rules", "/rules/{rule_id}/active",
+    "/suppliers/{supplier_id}/missing-policy", "/suppliers/{supplier_id}/matching-pilot", "/scheduler/{supplier_id}", "/rules", "/rules/{rule_id}/active",
     "/properties/canonical", "/properties/profiles", "/properties/profiles/{profile_id}/{canonical_property_id}/remove",
     "/properties/profiles/{profile_id}/{canonical_property_id}/update", "/settings/users",
     "/settings/users/{user_id}/active", "/settings/users/{user_id}/revoke-sessions",

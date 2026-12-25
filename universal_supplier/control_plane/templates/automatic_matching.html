@@ -30,7 +30,8 @@
   <td>{{(r.started_at or 'нет данных')|msk}}</td>
   <td><span class="status-badge {{r.tone}}">{{r.state}}</span>{% if r.error %}<br><small>{{r.error}}</small>{% endif %}</td>
   {% if r.ran %}<td>{{r.AUTO}}</td><td>{{r.REVIEW}}</td><td>{{r.CONFLICT}}</td><td>{{r.NEW}}</td>
-  <td>{{r.written}}{% if r.unchanged or r.preserved %}<br><small>без изменений {{r.unchanged}} · связь сохранена {{r.preserved}}</small>{% endif %}</td>
+  <td>{{r.written}}{% if r.unchanged or r.preserved %}<br><small>без изменений {{r.unchanged}} · связь сохранена {{r.preserved}}</small>{% endif %}
+  {% if r.pilot %}<br><small>проба: удержано {% if r.supplier_id %}<a href="/suppliers/{{r.supplier_id}}/matching-pilot">{{r.pilot_held}}</a>{% else %}{{r.pilot_held}}{% endif %}</small>{% endif %}</td>
   <td>{{r.review_inserted}}</td>
   {% else %}<td colspan="6">—</td>{% endif %}
 </tr>{% endfor %}
