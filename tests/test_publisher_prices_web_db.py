@@ -111,6 +111,20 @@ def test_regional_prices_are_shown_on_the_plan_and_the_run(w, login):
     assert codes.text("PARTIAL") in text and "MSK: 1100.00" in text and "Вернуть прежние цены" in text and 'name="item_' in text
 
 
+def test_the_parent_of_an_offer_is_shown_on_the_plan_the_run_and_in_the_export(w, login):
+    top, offer = w.next_id(), w.next_id()
+    w.site.product(top, "1000", type_="3"); w.site.offer(offer, top, "1000")
+    plan = w.check(w.rule(w.price_list([("O", "UPDATE", "offer", offer, top, "1100", [])])))
+    client = login(role="ADMIN")
+    url = f"/publisher/prices/plans/{plan['id']}"
+    assert f"товар {top}: 1 000,00 → 1 100,00" in client.get(url).text
+    lines = client.get(url + "/export?sheet=changes").content.decode("utf-8-sig").splitlines()
+    cells = dict(zip(lines[0].split(";"), lines[1].split(";")))
+    assert (cells["Основная карточка"], cells["Её цена сейчас"], cells["Её цена после записи"]) == (str(top), "1000.00", "1100.00")
+    text = client.get(f"/publisher/prices/runs/{w.write(plan)['run']['id']}").text
+    assert "PARENT_FOLLOWED" in text and f"товар {top}: 1 000,00 → 1 100,00" in text
+
+
 def test_supplier_text_is_never_a_formula_or_markup(w, login):
     s = w.supplier(); card = w.card(s)
     w.conn.execute("UPDATE source_products SET name = %s WHERE id = %s", ('=HYPERLINK("http://x")<script>alert(1)</script>', card["sp"]))

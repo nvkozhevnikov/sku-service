@@ -449,7 +449,7 @@ class PanelStore(BaseStore):
             params.update(q=f"%{escaped}%", exact=text)
         return " AND ".join(where), params
 
-    ROW_SQL = """SELECT r.*, i.readiness, i.flags, i.decision, i.apply_state, i.result_code, i.reverts_item_id,
+    ROW_SQL = """SELECT r.*, i.readiness, i.flags, i.decision, i.apply_state, i.result_code, i.reverts_item_id, i.evidence->'parent' AS parent,
                    (SELECT l.after->>'price' FROM publisher.apply_log_v l WHERE l.item_id = i.id AND l.verified ORDER BY l.id DESC LIMIT 1) AS confirmed_price
                  FROM publisher.price_plan_rows r LEFT JOIN publisher.plan_items i ON i.id = r.item_id WHERE {where} ORDER BY r.row_no"""
 

@@ -50,6 +50,7 @@ RESULT_CODES = {
     "PARTIAL": "записана только часть цен карточки: верните прежние цены или проверьте цены заново",
     "NOT_ATTEMPTED": "до пункта не дошли: запуск остановлен", "NOT_SELECTED": "не выбран при подтверждении",
     "TARGET_BUSY": "карточку сейчас меняет другой запуск", "SIDE_EFFECT": "вместе с BASE изменилась другая цена: запуск остановлен",
+    "PARENT_CHANGED": "у основной карточки изменились варианты или их наличие после плана", "PARENT_FOLLOWED": "сайт сам обновил цену основной карточки",
     "ROLLBACK_CONFLICT": "цену уже поменял кто-то другой: откат не выполнен", "MISSING_BASE_PRICE": "записи BASE нет",
     "AMBIGUOUS_BASE_PRICE": "запись BASE неоднозначна", "TARGET_INACTIVE": "карточка неактивна", "TARGET_NOT_FOUND": "карточки нет",
     "SITE_CURRENCY": "цена на сайте не в рублях", "PARENT_MISMATCH": "ТП у другого товара", "NEEDS_OFFER_MATCH": "у товара есть ТП",
@@ -66,7 +67,8 @@ STOP_CODES = {
     "SECRET_SAME_AS_READ": "вебхук записи совпадает с вебхуком чтения", "BASE_TYPE_UNCONFIRMED": "тип цены BASE не подтверждён",
     "PERMISSION_EXPIRED": "разрешение автозаписи не действует", "AUTH_ERROR": "сайт отказал в правах", "RATE_LIMIT": "сайт ограничил частоту",
     "SITE_UNAVAILABLE": "сайт недоступен", "TOO_MANY_ERRORS": "ошибок подряд больше предела", "UNCERTAIN": "результат записи неизвестен",
-    "SIDE_EFFECT": "изменилась другая цена", "PARTIAL": "карточка записана не полностью", "INTERRUPTED": "исполнитель был прерван", "INTERNAL": "внутренняя ошибка",
+    "SIDE_EFFECT": "изменилась другая цена", "PARENT_NOT_UPDATED": "сайт не обновил цену основной карточки, хотя должен был",
+    "PARTIAL": "карточка записана не полностью", "INTERRUPTED": "исполнитель был прерван", "INTERNAL": "внутренняя ошибка",
 }
 # Whole-plan blockers: a plan with one of them cannot be approved.
 PLAN_BLOCKERS = {

@@ -26,6 +26,12 @@ def _regional(row: Mapping[str, Any], group: int) -> Decimal | None:
     return next((Decimal(x["price"]) for x in row["regional"] if x["group"] == group), None)
 
 
+def _parent(row: Mapping[str, Any], key: str) -> Decimal | None:
+    """BASE of the parent of an offer: now, or as the site itself will make it after the write."""
+    prices = (row["parent"] or {}).get("prices") or ()
+    return next((Decimal(x[key]) for x in prices if x["group"] == 1 and x[key] is not None), None)
+
+
 SOURCE: list[tuple[str, Callable[[Mapping[str, Any]], Any]]] = [
     ("Артикул", lambda r: r["article"]), ("Модель", lambda r: r["model"]), ("Название", lambda r: r["name"]), ("Бренд", lambda r: r["brand"]),
     ("Цена источника", lambda r: r["source_price"]), ("Валюта", lambda r: r["source_currency"]), ("Дата наблюдения (МСК)", lambda r: r["observed_at"]),
@@ -35,11 +41,13 @@ PRICES = [("Цена на сайте", lambda r: r["old_price"]), ("MSK на с�
           ("Предлагаемая цена", lambda r: r["new_price"]),
           ("Разница, ₽", lambda r: r["new_price"] - r["old_price"] if r["new_price"] is not None and r["old_price"] is not None else None),
           ("Разница, %", lambda r: r["change_pct"])]
+PARENT = [("Основная карточка", lambda r: (r["parent"] or {}).get("id")), ("Её цена сейчас", lambda r: _parent(r, "price")),
+          ("Её цена после записи", lambda r: _parent(r, "new"))]
 REASON = [("Код", lambda r: r["code"]), ("Причина", lambda r: codes.text(r["code"])), ("Подробности", lambda r: r["detail"])]
 DOUBLE = [("Дубль той же карточки", lambda r: "да" if r["is_duplicate"] else "")]
 
 SHEETS: dict[str, tuple[str, Callable[[Mapping[str, Any]], bool], list]] = {
-    "changes": ("Изменения", lambda r: r["bucket"] in (codes.READY, codes.REVIEW), CARD + PRICES + REASON + DOUBLE + SOURCE),
+    "changes": ("Изменения", lambda r: r["bucket"] in (codes.READY, codes.REVIEW), CARD + PRICES + PARENT + REASON + DOUBLE + SOURCE),
     "needs": ("Нужна связь", lambda r: r["bucket"] == codes.NEEDS, SOURCE + REASON + [("Статус связи", lambda r: r["match_status"]), ("Возможные карточки", _hints)]),
     "blocked": ("Заблокировано", lambda r: r["bucket"] == codes.BLOCKED, REASON + CARD + PRICES + SOURCE),
     "results": ("Результат применения", lambda r: r["result_code"] is not None and not r["is_duplicate"],

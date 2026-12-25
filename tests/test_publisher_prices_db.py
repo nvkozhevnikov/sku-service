@@ -28,21 +28,21 @@ def one(w, price="1100", **kw):
 
 def test_a_product_and_an_offer_change_only_their_existing_base_price(w):
     parent = w.next_id(); offer = w.next_id(); simple = w.next_id()
-    w.site.product(parent, "500", type_="3"); w.site.offer(offer, parent, "1000"); w.site.product(simple, "2000")
+    w.site.product(parent, "1000", type_="3"); w.site.offer(offer, parent, "1000"); w.site.product(simple, "2000")
     source = w.price_list([("O-1", "UPDATE", "offer", offer, parent, "1100", []), ("P-1", "UPDATE", "product", simple, None, "2100.50", [])])
     before = w.site.picture()
     plan = w.check(w.rule(source))
     assert plan["summary"]["targets_ready"] == 2 and w.site.updates == [] and w.site.picture() == before      # the dry run wrote nothing
     plan = w.write(plan)
     assert plan["status"] == "verified" and plan["run"]["items_applied"] == 2 and plan["run"]["mode"] == "canary"
-    for row in before[2].values():                          # the only difference: two amounts in the same two records
-        if row["catalogGroupId"] == 1 and row["productId"] in (offer, simple):
-            row["price"] = {offer: "1100.00", simple: "2100.50"}[row["productId"]]
+    for row in before[2].values():                          # the only difference: two amounts, and the parent the site moves itself
+        if row["catalogGroupId"] == 1 and row["productId"] in (offer, simple, parent):
+            row["price"] = {offer: "1100.00", simple: "2100.50", parent: "1100.00"}[row["productId"]]
     assert w.site.picture() == before
     line = [l for l in w.journal(plan) if l["event"] == "RESULT"][0]
     assert line["code"] == "APPLIED_VERIFIED" and line["verified"] and line["before"]["price"] == "1000.00" and line["after"]["price"] == "1100.00"
     assert line["before"]["group"] == 1 and line["before"]["id"] == line["after"]["id"] and line["actor_user_id"] == w.user
-    assert [l["event"] for l in w.journal(plan)] == ["INTENT", "RESULT"] * 2
+    assert [l["event"] for l in w.journal(plan)] == ["INTENT", "RESULT", "PARENT", "INTENT", "RESULT"]
 
 
 def test_the_same_source_again_writes_nothing(w):
@@ -621,6 +621,115 @@ def test_a_changed_neighbour_price_stops_the_run(w):
     w.site.script = ["recalc"]
     plan = w.write(w.check(w.rule(s)))
     assert plan["run"]["stop_code"] == "SIDE_EFFECT" and len(w.site.updates) == 1 and any(l["event"] == "ALERT" for l in w.journal(plan))
+
+
+# ------------------------------------------------------------------ the parent of an offer: the site recalculates it (ADR-034)
+
+def family(w, *offers, parent="1000", **rule):
+    """A product with offers ``(price on the site, new price or None, in stock)``.  Returns ``(plan, parent id, offer ids)``."""
+    top = w.next_id(); w.site.product(top, parent, type_="3")
+    ids, rows = [], []
+    for number, (old, new, stock) in enumerate(offers):
+        ids.append(w.next_id()); w.site.offer(ids[-1], top, old, available=stock)
+        if new:
+            rows.append((f"V-{number}", "UPDATE", "offer", ids[-1], top, new, []))
+    return w.check(w.rule(w.price_list(rows), **rule)), top, ids
+
+
+def foreseen(w, plan):
+    return {int(i["target_ref_id"]): i["evidence"]["parent"]["prices"] and [(p["group"], p["price"], p["new"]) for p in i["evidence"]["parent"]["prices"]] for i in w.panel.items(plan["id"])}
+
+
+def test_the_parent_follows_its_offers_and_the_run_goes_on(w):
+    plan, top, (a, b, sold_out) = family(w, ("1000", "1100", True), ("1050", "1120", True), ("900", None, False))
+    assert foreseen(w, plan) == {a: [(1, "1000.00", "1100.00")], b: [(1, "1000.00", "1100.00")]} and plan["summary"]["targets_ready"] == 2
+    plan = w.write(plan)
+    assert plan["status"] == "verified" and plan["run"]["stop_code"] is None and plan["run"]["items_applied"] == 2
+    lines = [l for l in w.journal(plan) if l["event"] == "PARENT"]      # 1000 -> 1050 after the first offer, -> 1100 after the second
+    assert [(l["code"], l["before"]["prices"][0]["price"], l["after"]["prices"][0]["price"]) for l in lines] == [
+        ("PARENT_FOLLOWED", "1000.00", "1050.00"), ("PARENT_FOLLOWED", "1050.00", "1100.00")]
+    assert not lines[0]["verified"] and w.results(plan) == {a: "APPLIED_VERIFIED", b: "APPLIED_VERIFIED"}
+    assert Decimal(w.site.base(top)) == 1100 and w.site.base(sold_out) == "900" and top not in [u[0] for u in w.site.updates]
+
+
+def test_without_offers_in_stock_all_of_them_count(w):
+    plan, top, (a, b) = family(w, ("1000", "1100", False), ("1040", None, False))
+    assert foreseen(w, plan)[a] == [(1, "1000.00", "1040.00")]
+    assert w.write(plan)["status"] == "verified" and Decimal(w.site.base(top)) == 1040
+
+
+def test_an_offer_out_of_stock_does_not_move_the_parent(w):
+    plan, top, (a, b) = family(w, ("900", "950", False), ("1000", None, True))
+    assert foreseen(w, plan)[a] == [(1, "1000.00", "1000.00")]
+    plan = w.write(plan)
+    assert plan["status"] == "verified" and w.site.base(top) == "1000" and not [l for l in w.journal(plan) if l["event"] == "PARENT"]
+
+
+def test_the_parent_regional_prices_follow_too(w):
+    top, offer = w.next_id(), w.next_id()
+    w.site.product(top, "1000", type_="3"); w.site.offer(offer, top, "1000")
+    for item in (top, offer):
+        w.site.price(item, 3, "1000"); w.site.price(item, 4, "1000")
+    plan = w.check(w.rule(w.price_list([("O", "UPDATE", "offer", offer, top, "1100", [])]), regional_groups=[3, 4]))
+    assert foreseen(w, plan)[offer] == [(g, "1000.00", "1100.00") for g in (1, 3, 4)]
+    plan = w.write(plan)
+    assert plan["status"] == "verified" and {r["catalogGroupId"]: Decimal(r["price"]) for r in w.site.prices.values() if r["productId"] == top} == {1: 1100, 2: 777, 3: 1100, 4: 1100}
+
+
+def test_a_parent_without_a_price_gets_its_first_record(w):
+    plan, top, (a,) = family(w, ("1000", "1100", True), parent=None)
+    assert foreseen(w, plan)[a] == [(1, None, "1100.00")]
+    assert w.write(plan)["status"] == "verified" and Decimal(w.site.base(top)) == 1100
+
+
+@pytest.mark.parametrize("rule, stop, event", [("1099", "SIDE_EFFECT", "ALERT"), ("off", "PARENT_NOT_UPDATED", "PARENT")])
+def test_any_other_price_of_the_parent_stops_the_run(w, rule, stop, event):
+    w.site.parent_rule = rule
+    plan, top, (a, b) = family(w, ("1000", "1100", True), ("1050", "1120", True))
+    plan = w.write(plan)
+    assert plan["run"]["stop_code"] == stop and len(w.site.updates) == 1 and w.journal(plan)[-1]["event"] == event
+    assert w.results(plan) == {a: "APPLIED_VERIFIED", b: "NOT_ATTEMPTED"}
+
+
+def test_another_record_of_the_parent_still_stops_the_run(w):
+    plan, top, _ = family(w, ("1000", "1100", True))
+    wholesale = next(r for r in w.site.prices.values() if r["productId"] == top and r["catalogGroupId"] == 2)
+    w.site.on_update = lambda row, new: wholesale.update(price="1")
+    plan = w.write(plan)
+    alert = w.journal(plan)[-1]
+    assert plan["run"]["stop_code"] == "SIDE_EFFECT" and len(alert["before"]["rows"]) == len(alert["after"]["rows"]) == 1      # the expected move is not in it
+
+
+def test_a_change_of_stock_after_the_plan_stops_the_card(w):
+    plan, _, (a, b) = family(w, ("1000", "1100", True), ("1050", None, True))
+    w.site.offers[b]["available"] = "N"
+    assert w.results(w.write(plan)) == {a: "PARENT_CHANGED"} and w.site.updates == []
+
+
+def test_a_large_jump_of_the_parent_needs_its_own_tick(w):
+    plan, top, (a,) = family(w, ("1000", "1100", True), parent="500")
+    row = w.rows(plan)[0]
+    assert row["code"] == "THRESHOLD_REVIEW" and "основной карточки" in row["detail"] and row["parent"]["id"] == str(top)
+    item = w.panel.items(plan["id"])[0]
+    assert item["readiness"] == "yellow" and w.write(plan, [item["id"]])["status"] == "verified"
+
+
+def test_an_unclear_neighbour_gives_no_prediction_and_the_old_guard(w):
+    top, a, b = (w.next_id() for _ in range(3))
+    w.site.product(top, "1000", type_="3"); w.site.offer(a, top, "1000"); w.site.offer(b, top, "1050", currency="USD")
+    plan = w.check(w.rule(w.price_list([("O", "UPDATE", "offer", a, top, "1040", [])])))
+    assert foreseen(w, plan)[a] is None and "посчитать нельзя" in w.rows(plan)[0]["detail"]
+    assert w.write(plan)["run"]["stop_code"] == "SIDE_EFFECT"
+
+
+def test_a_rollback_of_an_offer_returns_the_parent_as_well(w):
+    plan, top, (a, b) = family(w, ("1000", "1100", True), ("1050", None, True))
+    plan = w.write(plan)
+    assert Decimal(w.site.base(top)) == 1050
+    back = w.panel.request_revert(plan["run"]["id"], None, w.user)
+    w.work()
+    back = w.panel.plan(back)
+    assert back["status"] == "verified" and back["run"]["stop_code"] is None and Decimal(w.site.base(top)) == Decimal(w.site.base(a)) == 1000
 
 
 # ------------------------------------------------------------------ drift, parallel work, crash
