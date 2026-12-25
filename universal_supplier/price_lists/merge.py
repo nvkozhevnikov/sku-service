@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from .fx import FxRate, convert, round_price
-from .parse import DIFFERENT_MODELS, VALID, ZERO_PRICE, ArticleRecord, article_key
+from .parse import DIFFERENT_MODELS, MODEL_BY_CARD, VALID, ZERO_PRICE, ArticleRecord, article_key, group_records, model_of, names_model
 from .profile import PriceProfile
 
 UPDATE = "UPDATE"
@@ -130,6 +130,20 @@ def resolve_target(matches: list[SiteItem]) -> tuple[str | None, SiteItem | None
     return CONFLICT, None, "SITE_ARTICLE_NOT_UNIQUE"
 
 
+def record_of_card(record: ArticleRecord, target: SiteItem, profile: PriceProfile) -> ArticleRecord | None:
+    """Two machines share an article: the rows of the one the site card names, as a record of their own.
+
+    None when that is not proven: a row without a readable model, or not exactly one model that the card names in full.
+    """
+    models = [model_of(row.name) for row in record.rows]
+    named = {model for model in models if names_model(target.name, model)}
+    if "" in models or len(named) != 1:
+        return None
+    chosen = group_records([row for row, model in zip(record.rows, models) if model in named], profile)[0]
+    chosen.warnings = list(dict.fromkeys(["DUPLICATE_ARTICLE", MODEL_BY_CARD, *chosen.warnings]))
+    return chosen
+
+
 def merge(records: list[ArticleRecord], site_items: list[SiteItem], supplier_items: list[SupplierItem],
           rate: FxRate | None, profile: PriceProfile, previous_missing: dict[str, int] | None = None) -> MergeResult:
     previous_missing = previous_missing or {}
@@ -174,6 +188,10 @@ def merge(records: list[ArticleRecord], site_items: list[SiteItem], supplier_ite
                     status, row.target = CONFLICT, None
                     row.reasons.append("SUPPLIER_LINK_POINTS_ELSEWHERE")
                     break
+        if status is None and row.target is not None and DIFFERENT_MODELS in record.warnings:
+            if chosen := record_of_card(record, row.target, profile):
+                row.warnings = chosen.warnings + [w for w in row.warnings if w not in record.warnings]
+                row.record = record = chosen
         if status is None and target is None:
             status = NEW_CANDIDATE if row.supplier_matches else PRICE_ONLY
 
@@ -198,7 +216,7 @@ def merge(records: list[ArticleRecord], site_items: list[SiteItem], supplier_ite
             if not target.active:
                 row.warnings.append("TARGET_INACTIVE")
             if DIFFERENT_MODELS in record.warnings:
-                # Which machine the site card sells is unknown: neither price is safe.  The card stays in the report.
+                # The name of the site card does not say which machine it sells: neither price is safe.  The card stays in the report.
                 status = CONFLICT
                 row.price_exact = row.price_rub = None
                 row.reasons.append(DIFFERENT_MODELS)

@@ -16,7 +16,7 @@ from universal_supplier.price_lists.merge import (CONFLICT, NEW_CANDIDATE, NO_CH
                                                   disappeared, merge)
 from universal_supplier.price_lists.output import KDA_OFFER_HEADER, KDA_PRODUCT_HEADER, build_kda, build_summary, kda_rows
 from universal_supplier.price_lists.parse import (AMBIGUOUS, INVALID, NO_PRICE as P_NO_PRICE, VALID, ZERO_PRICE,
-                                                  BatchBlocked, article_key, parse_price, parse_qty, parse_sheets)
+                                                  BatchBlocked, article_key, names_model, parse_price, parse_qty, parse_sheets)
 from universal_supplier.price_lists.profile import KAMI_PROFILE, PriceProfile, normalize_sheet_name
 from universal_supplier.price_lists.workbook import WorkbookError, check_xlsx_bytes, read_sheets
 
@@ -210,6 +210,59 @@ def test_two_machines_under_one_article_stop_the_card(first, second, same):
     else:
         assert row.status == CONFLICT and row.reasons == ["DUPLICATE_DIFFERENT_MODELS"] and row.price_rub is None
         assert row.target.id == 148806 and kda_rows(result) == ([], [])
+
+
+CARD = "Гидравлический листогибочный пресс SMD PBC-135/3200-6VL (DELEM DA-58Tx)"      # card 148806 of the live site
+VL, VR = "PBC 135-3200-6VL Листогибочный гидравлический пресс (ЧПУ DELEM DA-58Tx)", "PBC 170-3200-6VR Листогибочный гидравлический пресс (DELEM DA-58Tx)"
+
+
+def shared_article(card, *rows):
+    """One article on several rows ``(name, price, reserve)`` and its site card.  Returns the merge result."""
+    sheets = {"Листообработка": ([HEADER, *([None, "ЛО 512689", name, price, reserve, None] for name, price, reserve in rows)], ()),
+              "ТФГ": ([HEADER], ()), "Отрезные станки": ([HEADER], ())}
+    return merge(parse(kami_book(sheets)).records, [SiteItem("offer", 148806, "ЛО 512689", card, 148766, price=Decimal("400000"), currency="RUB")], [],
+                 None, replace(KAMI_PROFILE, price_currency="RUB"))
+
+
+@pytest.mark.parametrize("rows", [((VL, 427545, 1), (VR, 468000, 5)), ((VR, 468000, 5), (VL, 427545, 1))])
+def test_the_name_of_the_card_picks_its_machine_among_two_under_one_article(rows):
+    result = shared_article(CARD, *rows)
+    row = result.rows[0]
+    assert row.status == UPDATE and row.price_rub == Decimal("427545") and row.reasons == []           # not the higher price of the other machine
+    assert row.record.reserve == 1 and [r.name for r in row.record.rows] == [VL]                       # nor its stock
+    assert "DUPLICATE_MODEL_BY_CARD" in row.warnings and "DUPLICATE_ARTICLE" in row.warnings
+    assert not {"DUPLICATE_DIFFERENT_MODELS", "DUPLICATE_PRICE_MAX_TAKEN"} & set(row.warnings)
+    assert [line[4] for line in kda_rows(result)[1]] == [427545]
+
+
+def test_two_rows_of_the_machine_of_the_card_keep_the_higher_price():
+    row = shared_article(CARD, (VL, 427545, 1), (VR, 468000, 5), ("PBC 135-3200-6VL пресс", 430000, 1)).rows[0]
+    assert row.price_rub == Decimal("430000") and {"DUPLICATE_PRICE_MAX_TAKEN", "DUPLICATE_MODEL_BY_CARD"} <= set(row.warnings)
+
+
+@pytest.mark.parametrize("card,first,second", [
+    ("", VL, VR),                                                                                     # the site gave no name
+    ("Гидравлический листогибочный пресс SMD PBC-135/3200", VL, VR),                                  # the card does not name the execution
+    ("Гидравлический листогибочный пресс SMD PBC-135/3200-6VR (DELEM DA-58Tx)", VL, VR),              # a third machine
+    ("Станок KD700ZL MAX", "KD700ZL станок", "KD700ZL PRO станок"),                                   # a longer model is another model
+    ("Станок HBS 500 CZ", "BS 500 CZ станок", "BS 500 CH станок")])
+def test_a_card_that_names_no_single_row_stays_blocked(card, first, second):
+    result = shared_article(card, (first, 427545, 1), (second, 468000, 5))
+    row = result.rows[0]
+    assert row.status == CONFLICT and row.reasons == ["DUPLICATE_DIFFERENT_MODELS"] and row.price_rub is None and kda_rows(result) == ([], [])
+
+
+def test_a_row_without_a_model_among_two_machines_keeps_the_card_blocked():
+    row = shared_article(CARD, (VL, 427545, 1), (VR, 468000, 5), ("Гидравлический пресс", 500000, 1)).rows[0]
+    assert row.status == CONFLICT and row.price_rub is None
+
+
+@pytest.mark.parametrize("card,model,same", [
+    (CARD, "PBC13532006VL", True), ("Станок MetalTec BS 500 CZ ленточнопильный", "BS500CZ", True), ("СUT-430CHА", "CUT430CHA", True),
+    ("Станок KD700ZL PRO", "KD700ZL", False), ("Станок KD700ZL", "KD700ZLPRO", False), ("Станок HBS 500 CZ", "BS500CZ", False),
+    ("Станок 1530B 1500W", "1500W", False), ("Пресс", "", False), ("", "BS500CZ", False)])
+def test_a_card_names_a_model_only_in_full(card, model, same):
+    assert names_model(card, model) is same
 
 
 def test_reordered_sheets_and_columns_give_the_same_records():
