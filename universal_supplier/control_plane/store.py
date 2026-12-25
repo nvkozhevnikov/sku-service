@@ -450,7 +450,7 @@ class PostgresControlPlaneStore:
 
     def matching_runs(self, limit=30) -> list[dict]:
         with self._connect() as connection, connection.cursor() as cursor:
-            cursor.execute("""SELECT r.id,r.status,r.started_at,s.code AS supplier_code,s.name AS supplier_name,
+            cursor.execute("""SELECT r.id,r.status,r.started_at,r.supplier_id,s.code AS supplier_code,s.name AS supplier_name,
                        jsonb_build_object('identity_post_processing',r.metadata->'identity_post_processing',
                                           'source_runtime',jsonb_build_object('identity_post_processing',
                                               r.metadata->'source_runtime'->'identity_post_processing')) AS metadata

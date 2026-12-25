@@ -269,6 +269,7 @@ def run_post_ingest(config, supplier_code, external_ids=None):
     from .postgres import PostgresRepository
     from .identity_service import _load_cards
     from .link_checks import record_link_check
+    from . import matching_pilot
     from .matching_service import load_registry_from_postgres
     import time
     from contextlib import contextmanager
@@ -307,6 +308,9 @@ def run_post_ingest(config, supplier_code, external_ids=None):
                                stable_identity=c.external_id not in unstable,timings=timings)
                      for c in selected_cards]
             plans = hold_shared_targets(plans, contexts)
+            # Read as late as possible: a pilot switched on during the long load still counts.
+            listed = matching_pilot.load(repository.connection, supplier_code)
+            plans = matching_pilot.hold(plans, listed)
         persisted = Counter()
         link_checks = Counter()
         affected = []
@@ -335,6 +339,8 @@ def run_post_ingest(config, supplier_code, external_ids=None):
                     # A standing conflict is synced every time, so an interrupted pass cannot leave it out of the queue.
                     if added or plan["bucket"] == "CONFLICT":
                         affected.append(source_id)
+            matching_pilot.record(repository.connection, [
+                (source_ids[(supplier_code, card.external_id)], plan) for card, plan in zip(selected_cards, plans, strict=True)])
         if policy['apply_allowed']:timings['sql_persistence_seconds']=time.perf_counter()-persistence_started
         review = {}
         if affected:
@@ -343,7 +349,10 @@ def run_post_ingest(config, supplier_code, external_ids=None):
                 review = PostgresAdminStore(config).generate_review_cases(supplier_code, source_ids=affected)
         timings['total_matching_seconds']=time.perf_counter()-started
         return {"timings":timings,"timing_notes":"identity_guards_seconds is nested in candidate planning; canonical registry is complete; null stages did not run","status": "succeeded", **policy, **summarize(plans),
-                "persistence": dict(persisted), "link_checks": dict(link_checks), "review_sync": review,
+                "persistence": dict(persisted), "link_checks": dict(link_checks),
+                "pilot": None if listed is None else {
+                    "listed": len(listed), "held": sum(plan["write_action"] == matching_pilot.HELD for plan in plans)},
+                "review_sync": review,
                 "matching_applied": any(k != "PRESERVED_EXISTING_MAPPING" for k in persisted)}
     finally:
         repository.close()

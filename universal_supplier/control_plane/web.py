@@ -490,9 +490,9 @@ def create_app(*, store=None, queue=None, admin_store=None, stage6e_service=None
         signer=signer, stage6e_service=stage6e_service, store=store, templates=templates,
         xml_service=xml_service, price_list_service=price_list_service, site_catalog_service=site_catalog_service,
     )
-    from .routes import products, suppliers, commercial_qa, runs, scheduler, previews, settings, exports, parser_tools, users, site_catalog as site_catalog_routes, prices, publisher_mount
+    from .routes import products, suppliers, commercial_qa, runs, scheduler, previews, settings, exports, parser_tools, users, site_catalog as site_catalog_routes, matching_pilot, prices, publisher_mount
     # products must run first: it publishes ctx.filtered_review_cases for exports.
-    for group in (products, suppliers, commercial_qa, runs, scheduler, previews, settings, exports, parser_tools, users, site_catalog_routes, prices, publisher_mount):
+    for group in (products, suppliers, commercial_qa, runs, scheduler, previews, settings, exports, parser_tools, users, site_catalog_routes, matching_pilot, prices, publisher_mount):
         group.register(app, ctx)
 
     def final_release_store():
