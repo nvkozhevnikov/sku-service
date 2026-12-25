@@ -21,6 +21,7 @@ INVALID = "INVALID_PRICE"
 PRICE_ERRORS = {AMBIGUOUS, INVALID}
 # one article stands on rows of different machines: no price may be taken from any of them
 DIFFERENT_MODELS = "DUPLICATE_DIFFERENT_MODELS"
+MODEL_BY_CARD = "DUPLICATE_MODEL_BY_CARD"        # several machines share the article, the site card names one of them
 
 
 class BatchBlocked(ValueError):
@@ -277,8 +278,8 @@ _LOOKALIKES = str.maketrans("АВЕКМНОРСТУХ", "ABEKMHOPCTYX")
 _CYRILLIC = re.compile(r"[А-ЯЁ]")
 
 
-def model_of(name: str) -> str:
-    """The model a row names: «PBC 135-3200-6VL гидравлический пресс» -> «PBC13532006VL».  '' when it cannot be told.
+def _model_words(name: str) -> list[str]:
+    """The words of the model a name holds: «PBC 135-3200-6VL гидравлический пресс» -> [PBC, 13532006VL].
 
     The model is the first run of words with a Latin letter or a digit; the Russian description and everything in
     brackets (brand, analogue, date) do not belong to it, so two descriptions of one machine stay one machine.
@@ -291,7 +292,28 @@ def model_of(name: str) -> str:
                 break
             continue
         model.append(re.sub(r"[^A-Z0-9]", "", folded))
-    return "".join(model)
+    return model
+
+
+def model_of(name: str) -> str:
+    """The model a row names: «PBC 135-3200-6VL гидравлический пресс» -> «PBC13532006VL».  '' when it cannot be told."""
+    return "".join(_model_words(name))
+
+
+def names_model(card_name: str, model: str) -> bool:
+    """The site card is exactly this machine: «Пресс SMD PBC-135/3200-6VL (DELEM DA-58Tx)» names PBC13532006VL.
+
+    Leading words without a digit may be the brand, which the price list leaves out.  Nothing else may be missing or
+    extra: «KD700ZL PRO» is not KD700ZL.
+    """
+    words = _model_words(card_name)
+    while model and words:
+        if "".join(words) == model:
+            return True
+        if any(ch.isdigit() for ch in words[0]):
+            return False
+        words = words[1:]
+    return False
 
 
 def _agree(values: list[ParsedQty]) -> tuple[int | None, bool]:

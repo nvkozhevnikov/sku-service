@@ -264,3 +264,16 @@ Accepted for development 2026-12-25. Extends ADR-030 and ADR-031. No migration.
 5. **No guess.** An unknown stock state, a double, ranged or non-ruble price gives no prediction, and any move of the parent stops the run as before.
 6. **Stock changed after the plan** gives `PARENT_CHANGED`: the operator saw another parent price.
 7. **The parent is never written.** A rollback of the offer returns it by the same rule.
+
+## ADR-036 — The name of the site card picks its machine among two under one article
+
+Accepted for development 2026-12-25. Narrows ADR-031, point 5. No migration.
+
+**Why.** KAMI prints ЛО 512689 for PBC 135-3200-6VL and for PBC 170-3200-6VR. The card stayed blocked although its name on the site says which machine it sells.
+
+1. **Whole model only.** The card names a model when its own model equals it in full (`names_model` in `price_lists/parse.py`). Only leading words without a digit may be extra: that is the brand. A longer or shorter model is another machine.
+2. **Exactly one.** Every repeated row must have a readable model, and the card must name exactly one of them. Otherwise `DUPLICATE_DIFFERENT_MODELS` blocks the card as before.
+3. **Price and stock of that machine.** The other rows take no part. Several rows of the chosen machine keep the old rule, the higher price. The warning `DUPLICATE_MODEL_BY_CARD` stays on the position.
+4. **The article still makes the link.** The name only chooses between rows of an article that already leads to this one card.
+
+**Engine edit (changes the engine fingerprint once):** `universal_supplier/price_lists/parse.py`, `merge.py`, `output.py`. The rule works after the price list is processed again.
