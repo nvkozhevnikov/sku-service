@@ -131,7 +131,8 @@ def approve_in_tx(q, plan: Mapping[str, Any], rule: RuleSettings, item_ids: Sequ
 
 RULE_FIELDS = ("title", "mode", "price_type", "source_price_type", "source_vat_included", "markup", "dealer_markup", "vat_rate", "rounding",
                "min_change_pct", "max_fx_age_days", "allow_fx", "allow_partial", "freshness_hours", "review_change_pct", "max_changed_share",
-               "max_rows_drop_share", "max_items_per_run", "plan_ttl_minutes", "schedule_kind", "schedule_time", "regional_groups")
+               "max_rows_drop_share", "max_items_per_run", "plan_ttl_minutes", "schedule_kind", "schedule_time", "regional_groups",
+               "create_first_price")
 ROW_FILTERS = {"bucket": "r.bucket = %({p})s", "code": "r.code = %({p})s", "brand": "r.brand = %({p})s", "kind": "r.target_kind = %({p})s",
                "result": "i.result_code = %({p})s", "match": "r.match_status = %({p})s"}
 
@@ -408,6 +409,8 @@ class PanelStore(BaseStore):
             row = q.fetchone()
             if row is None or row["code"] != "SITE_DRIFT":
                 raise PriceStageError("Принять цену сайта можно только для строки с дрейфом")
+            if row["old_price"] is None:
+                raise PriceStageError("Цены на сайте сейчас нет: принимать нечего. Введите цену в Битриксе и проверьте цены заново")
             job = self._queue(q, "accept_site_price", user_id, rule_id=row["price_rule_id"],
                               args={"kind": row["target_kind"], "id": row["target_id"], "price": format(row["old_price"].quantize(Decimal("0.01")), "f")})
             self._audit(q, user_id, "PRICE_SITE_VALUE_ACCEPTED", "site_price", f"{row['target_kind']}:{row['target_id']}", None, {"price": row["old_price"]})
@@ -532,7 +535,11 @@ class PanelStore(BaseStore):
                          FROM publisher.plan_items i WHERE i.plan_id = %s AND ((i.apply_state = 'applied' AND i.result_code = 'APPLIED_VERIFIED')
                                 OR (i.apply_state = 'failed' AND i.result_code = 'PARTIAL')) ORDER BY i.id""", (plan["id"],))
             applied = {i["id"]: i for i in q.fetchall()}
-            chosen = list(applied) if item_ids is None else list(dict.fromkeys(item_ids))
+            # A first price has no previous one, and SKU never deletes a record (ADR-037).
+            first = {i for i, item in applied.items() if item["old_value"] is None}
+            chosen = [i for i in applied if i not in first] if item_ids is None else list(dict.fromkeys(item_ids))
+            if first and (first & set(chosen) or not chosen):
+                raise PriceStageError("Прежней цены не было, вернуть нечего. Чтобы убрать первую цену, удалите её в карточке товара в Битриксе")
             if not chosen or any(i not in applied for i in chosen):
                 raise PriceStageError("Откат доступен только для цен, которые этот запуск записал и проверил")
             items = [applied[i] for i in chosen if not applied[i]["taken"]]

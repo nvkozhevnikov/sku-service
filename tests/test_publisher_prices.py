@@ -51,7 +51,7 @@ def test_errors_never_carry_a_link_or_a_token():
     assert answer.kind == "unknown" and "NOTREAL" not in str(answer)
 
 
-def test_the_writer_knows_one_method_and_two_fields():
+def test_the_writer_knows_two_methods_and_their_fields():
     sent = []
     writer = PriceWriter(WRITE, lambda url, pairs: sent.append((url, pairs)) or (200, {"result": True}), min_interval=0)
     writer.update(5, Decimal("1100.5"))
@@ -59,11 +59,18 @@ def test_the_writer_knows_one_method_and_two_fields():
     for bad in ((0, Decimal(1)), (5, Decimal(0)), (5, Decimal("NaN")), ("5", Decimal(1))):
         with pytest.raises(ValueError):
             writer.update(*bad)
+    sent.clear()
+    writer.add(7, 1, Decimal("216734"))
+    assert sent == [(WRITE + "catalog.price.add/", [("fields[productId]", "7"), ("fields[catalogGroupId]", "1"), ("fields[price]", "216734.00"),
+                                                    ("fields[currency]", "RUB")])]
+    for bad in ((0, 1, Decimal(1)), (7, None, Decimal(1)), (7, 1, Decimal(0)), ("7", 1, Decimal(1))):
+        with pytest.raises(ValueError):
+            writer.add(*bad)
 
 
 def test_the_reader_refuses_any_write_method():
     reader = PriceReader(READ, lambda url, payload: {"result": {}}, min_interval=0)
-    for method in ("catalog.price.update", "catalog.price.modify", "catalog.product.update", "method.get"):
+    for method in ("catalog.price.update", "catalog.price.add", "catalog.price.modify", "catalog.product.update", "method.get"):
         with pytest.raises(SiteReadError):
             reader._call(method, {})
 
@@ -72,8 +79,8 @@ def test_nothing_else_in_the_publisher_can_write_to_the_site():
     for path in (ROOT / "publisher").rglob("*.py"):
         text = path.read_text(encoding="utf-8")
         if path.name != "bitrix_writer.py":
-            assert "catalog.price.update" not in text, path
-        assert not re.search(r"catalog\.(price\.modify|price\.(add|delete)|product\.(add|update|delete))", text), path
+            assert "catalog.price.update" not in text and "catalog.price.add" not in text, path
+        assert not re.search(r"catalog\.(price\.modify|price\.delete|product\.(add|update|delete))", text), path
     for name in ("mcp_server.py", "mcp_tools.py", "mcp_manifest.py", "web/prices.py", "prices/store.py"):
         text = (ROOT / "publisher" / name).read_text(encoding="utf-8")
         assert "PriceWriter" not in text and "write_webhook" not in text and "executor" not in text.split('"""', 2)[2], name

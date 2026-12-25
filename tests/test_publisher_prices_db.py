@@ -355,6 +355,120 @@ def test_missing_double_ranged_and_foreign_currency_base_prices_are_blocked(w):
     assert plan["summary"]["codes"] == {"MISSING_BASE_PRICE": 1, "AMBIGUOUS_BASE_PRICE": 2, "SITE_CURRENCY": 1} and w.panel.items(plan["id"]) == []
 
 
+# ------------------------------------------------------------------ the first price of a card (ADR-037)
+
+def empty(w, price="1100", **values):
+    """A linked card without any price record, and a rule that may create the first one."""
+    supplier = w.supplier()
+    item = w.next_id()
+    w.site.product(item, None, extra=False)
+    card = w.card(supplier, price, site=None, site_id=item)
+    return w.rule(supplier, **{"create_first_price": True, **values}), card
+
+
+def tick(w, plan):
+    return [i["id"] for i in w.panel.items(plan["id"])]
+
+
+def test_a_card_without_prices_gets_its_first_base_only_by_its_own_tick(w):
+    rule, card = empty(w, regional_groups=[3, 4])
+    plan = w.check(rule)
+    row = w.rows(plan)[0]
+    assert (row["code"], row["bucket"], row["old_price"], row["new_price"], row["change_pct"]) == ("FIRST_PRICE", "review", None, Decimal("1100.00"), None)
+    assert plan["summary"]["targets_ready"] == 0 and w.site.updates == []
+    with pytest.raises(PriceStageError):
+        w.approve(plan)                                      # «все готовые» never covers a first price
+    plan = w.write(plan, tick(w, plan))
+    assert plan["status"] == "verified" and w.results(plan) == {card["site"]: "APPLIED_VERIFIED"}
+    records = [r for r in w.site.prices.values() if r["productId"] == card["site"]]
+    assert [(r["catalogGroupId"], r["price"], r["currency"]) for r in records] == [(1, "1100.00", "RUB")]      # BASE only, once
+    intent, result = w.journal(plan)
+    assert (intent["event"], result["event"]) == ("INTENT", "RESULT") and intent["request"]["method"] == "catalog.price.add"
+    assert intent["before"]["absent"] and result["before"]["price"] is None and result["after"] == {"id": records[0]["id"], "group": 1, "price": "1100.00", "currency": "RUB"}
+    assert w.rows(w.check(rule))[0]["code"] == "SKIP_UNCHANGED"
+    w.reprice(card, "1150")
+    assert w.write(w.check(rule))["status"] == "verified" and w.site.base(card["site"]) == "1150.00"           # from now on an ordinary card
+
+
+def test_without_the_setting_no_price_is_created(w):
+    rule, _ = empty(w, create_first_price=False)
+    plan = w.check(rule)
+    assert w.rows(plan)[0]["code"] == "MISSING_BASE_PRICE" and w.panel.items(plan["id"]) == []
+
+
+def test_another_price_type_an_offer_or_a_bad_source_price_gives_no_first_price(w):
+    parent, offer, partly = w.next_id(), w.next_id(), w.next_id()
+    w.site.product(parent, "1000", type_="3"); w.site.offer(offer, parent, None); w.site.prices = {k: r for k, r in w.site.prices.items() if r["productId"] != offer}
+    w.site.product(partly, None, extra=False); w.site.price(partly, 3, "900")
+    source = w.price_list([("O", "UPDATE", "offer", offer, parent, "1100", []), ("P", "UPDATE", "product", partly, None, "1100", [])])
+    assert {r["code"] for r in w.rows(w.check(w.rule(source, create_first_price=True)))} == {"MISSING_BASE_PRICE"}
+    rule, _ = empty(w, price=None)
+    assert w.rows(w.check(rule))[0]["code"] == "NO_PRICE"
+
+
+def test_a_price_that_appeared_after_the_plan_is_left_alone(w):
+    rule, card = empty(w)
+    for group in (1, 4):
+        plan = w.check(rule)
+        w.site.price(card["site"], group, "5000")
+        before = w.site.picture()
+        assert w.results(w.write(plan, tick(w, plan))) == {card["site"]: "STALE_SITE"} and w.site.updates == [] and w.site.picture() == before
+        w.site.prices = {k: r for k, r in w.site.prices.items() if r["productId"] != card["site"]}
+
+
+@pytest.mark.parametrize("script, result, stop, created", [
+    (["error200"], "REST_ERROR", None, 0), (["403"], "REST_ERROR", "AUTH_ERROR", 0), (["429", "ok"], "APPLIED_VERIFIED", None, 1),
+    (["429"] * 3, "REST_ERROR", "RATE_LIMIT", 0), (["timeout_written"], "APPLIED_VERIFIED", None, 1), (["timeout_lost"], "UNCERTAIN", "UNCERTAIN", 0),
+    (["extra_type"], "APPLIED_VERIFIED", "SIDE_EFFECT", 2)])
+def test_every_answer_to_a_first_price_is_named_by_reading(w, script, result, stop, created):
+    rule, card = empty(w)
+    w.site.script = list(script)
+    plan = w.check(rule)
+    plan = w.write(plan, tick(w, plan))
+    assert w.results(plan) == {card["site"]: result} and plan["run"]["stop_code"] == stop
+    assert sum(r["productId"] == card["site"] for r in w.site.prices.values()) == created and len(w.site.updates) == len(script)
+
+
+@pytest.mark.parametrize("arrived, code", [(True, "APPLIED_VERIFIED"), (False, "NOT_APPLIED")])
+def test_an_uncertain_first_price_is_settled_by_reading(w, arrived, code):
+    rule, card = empty(w)
+    w.site.script = ["timeout_lost"]
+    plan = w.check(rule)
+    plan = w.write(plan, tick(w, plan))
+    if arrived:
+        w.site.price(card["site"], 1, "1100.00")
+    w.panel.request_reconcile(plan["run"]["id"], w.user)
+    w.work()
+    assert w.results(plan) == {card["site"]: code} and len(w.site.updates) == 1
+
+
+def test_a_first_price_is_not_rolled_back_and_not_created_again_after_it_was_removed(w):
+    rule, card = empty(w)
+    plan = w.check(rule)
+    plan = w.write(plan, tick(w, plan))
+    for ids in (None, tick(w, plan)):
+        with pytest.raises(PriceStageError, match="Прежней цены не было"):
+            w.panel.request_revert(plan["run"]["id"], ids, w.user)
+    w.site.prices = {k: r for k, r in w.site.prices.items() if r["productId"] != card["site"]}      # a person removed it in Bitrix
+    again = w.check(rule)
+    row = w.rows(again)[0]
+    assert row["code"] == "SITE_DRIFT" and "цены на сайте нет" in row["detail"] and w.panel.items(again["id"]) == []
+    with pytest.raises(PriceStageError, match="сейчас нет"):
+        w.panel.request_accept_site_price(row["id"], w.user)
+
+
+def test_a_mixed_run_returns_only_the_prices_that_had_a_previous_one(w):
+    supplier = w.supplier()
+    item = w.next_id(); w.site.product(item, None, extra=False)
+    w.card(supplier, "1100", site=None, site_id=item)
+    old = w.card(supplier, "1100", site="1000")
+    plan = w.check(w.rule(supplier, create_first_price=True))
+    plan = w.write(plan, tick(w, plan))
+    w.panel.request_revert(plan["run"]["id"], None, w.user)
+    w.work()
+    assert w.site.base(old["site"]) == "1000.00" and w.site.base(item) == "1100.00"
+
+
 def test_the_base_price_type_must_be_the_expected_one(w):
     rule, _, _ = one(w)
     plan = w.check(rule)

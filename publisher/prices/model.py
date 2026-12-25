@@ -107,6 +107,7 @@ class RuleSettings:
     schedule_time: str | None
     approved: bool
     regional_groups: tuple[int, ...] = ()        # price types written together with BASE
+    create_first_price: bool = False             # a simple product without any price record may get its first BASE
     writer_mode: str | None = None               # supplier channel passport; None = no passport or a price list
 
     @property
@@ -152,7 +153,7 @@ class RuleSettings:
                 "allow_partial": self.allow_partial, "freshness_hours": self.freshness_hours,
                 "review_change_pct": str(self.review_change_pct), "max_changed_share": str(self.max_changed_share),
                 "max_rows_drop_share": str(self.max_rows_drop_share), "max_items_per_run": self.max_items_per_run,
-                "regional_groups": list(self.regional_groups)}
+                "regional_groups": list(self.regional_groups), "create_first_price": self.create_first_price}
 
 
 def rule_from_row(row: Mapping[str, Any]) -> RuleSettings:
@@ -169,7 +170,7 @@ def rule_from_row(row: Mapping[str, Any]) -> RuleSettings:
         freshness_hours=row["freshness_hours"], review_change_pct=row["review_change_pct"], max_changed_share=row["max_changed_share"],
         max_rows_drop_share=row["max_rows_drop_share"], max_items_per_run=row["max_items_per_run"], plan_ttl_minutes=row["plan_ttl_minutes"],
         schedule_kind=row["schedule_kind"], schedule_time=row["schedule_time"], approved=row["approved_at"] is not None,
-        regional_groups=tuple(sorted(row["regional_groups"])),
+        regional_groups=tuple(sorted(row["regional_groups"])), create_first_price=row["create_first_price"],
         writer_mode=row.get("writer_mode"))
 
 

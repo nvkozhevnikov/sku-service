@@ -47,7 +47,7 @@ class Row:
 @dataclass
 class Item:
     ref: t.TargetRef
-    old: str
+    old: str | None                              # None: there is no price record yet
     new: str
     readiness: str
     flags: tuple[str, ...]
@@ -82,7 +82,7 @@ def load_rates(candidates: list[Candidate], rule: RuleSettings, transport, now: 
     return rates, evidence, failed
 
 
-WRITING = ("READY", "THRESHOLD_REVIEW", "REGIONAL_DIFFERS")
+WRITING = ("READY", "THRESHOLD_REVIEW", "REGIONAL_DIFFERS", "FIRST_PRICE")
 
 
 def foresee_parents(reader: PriceReader, writing: Mapping[t.TargetRef, Row], base_group: int) -> dict[t.TargetRef, dict]:
@@ -157,6 +157,10 @@ def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSe
             row.old = base.price
             row.evidence["base"] = {"id": base.id, "group": base.group_id, "price": str(base.price), "currency": base.currency}
             row.evidence["parent_id"] = element.parent_id
+        elif rule.create_first_price and c.ref.kind == t.KIND_PRODUCT and not prices.get(c.ref.id):
+            # no record of any price type: the only case where a record is created, not changed (ADR-037)
+            problem = ""
+            row.evidence.update(base={"id": None, "group": base_group, "price": None, "currency": "RUB"}, parent_id=None)
         row.regional, regional_problem, where = regional_rows(prices.get(c.ref.id, []), rule.regional_groups)
         value, code, evidence = final_price(c, rule, now=now, today=today, fx=fx)
         row.evidence["price"] = evidence
@@ -182,10 +186,12 @@ def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSe
             code = "UNCERTAIN_PENDING"
         else:
             code, detail = claims.verdict(rule, ref, lead.evidence["parent_id"], lead.new, lead.candidate.brand)
-        if not code and ref in published and published[ref] != price_text(lead.old):
-            code, detail = "SITE_DRIFT", f"мы записали {published[ref]}"
-        pct = change_pct(lead.old, lead.new)
-        if not code:
+        if not code and ref in published and (lead.old is None or published[ref] != price_text(lead.old)):
+            code, detail = "SITE_DRIFT", f"мы записали {published[ref]}" + (", а теперь цены на сайте нет" if lead.old is None else "")
+        pct = None if lead.old is None else change_pct(lead.old, lead.new)
+        if not code and lead.old is None:
+            code = "FIRST_PRICE"
+        elif not code:
             # BASE and its regional records are judged together: the largest change of the card decides
             pcts = [pct, *(change_pct(r.price, lead.new) for r in lead.regional)]
             biggest = None if None in pcts else max(map(abs, pcts))
@@ -227,8 +233,9 @@ def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSe
                 evidence["regional"] = [{"id": r.id, "group": r.group_id, "price": price_text(r.price), "currency": r.currency, "new": price_text(lead.new)}
                                         for r in lead.regional]
                 evidence["regional_missing"] = sorted(set(rule.regional_groups) - {r.group_id for r in lead.regional})
-            flags = {"READY": (), "THRESHOLD_REVIEW": (t.BIG_DELTA,), "REGIONAL_DIFFERS": (t.REGIONAL_DIFFERS,)}[code]
-            items.append(Item(ref, price_text(lead.old), price_text(lead.new), "green" if code == "READY" else "yellow", flags, evidence,
+            flags = {"READY": (), "THRESHOLD_REVIEW": (t.BIG_DELTA,), "REGIONAL_DIFFERS": (t.REGIONAL_DIFFERS,),
+                     "FIRST_PRICE": (t.FIRST_PRICE,)}[code]
+            items.append(Item(ref, None if lead.old is None else price_text(lead.old), price_text(lead.new), "green" if code == "READY" else "yellow", flags, evidence,
                               fingerprint(lead.evidence["base"], snapshot.ref, *evidence.get("regional", ()))))
             for row in group:
                 row.item = len(items) - 1

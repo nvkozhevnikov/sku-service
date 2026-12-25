@@ -1,6 +1,7 @@
-"""The only code that changes a price on the site: ``catalog.price.update`` through the write webhook (ТЗ E2.1 §3, §7).
+"""The only code that changes a price on the site, through the write webhook (ТЗ E2.1 §3, §7).
 
-One price record per call, two fields.  A write is never repeated by this class; it reports what the site said and the
+``catalog.price.update`` changes an existing record; ``catalog.price.add`` creates the first BASE of a card without prices
+(ADR-037).  Nothing here deletes.  One price record per call.  A write is never repeated by this class; it reports what the site said and the
 executor reads the truth back.
 """
 from __future__ import annotations
@@ -18,7 +19,7 @@ from universal_supplier.price_lists.site_reader import SiteReadError, form_pairs
 from ..prices.model import price_text
 from ..sources.site import read_webhook_file
 
-UPDATE_METHOD = "catalog.price.update"
+UPDATE_METHOD, ADD_METHOD = "catalog.price.update", "catalog.price.add"
 SECRET_NAME = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 AUTH_WORDS = ("access denied", "accessdenied", "insufficient_scope", "no_auth", "invalid_credentials", "expired_token", "invalid_token",
               "user_access_error", "authorization", "2003400000", "20034030002", "20034030003", "method_not_found")
@@ -77,11 +78,19 @@ class PriceWriter:
         """Send one BASE price in rubles.  ``unknown`` means the site may or may not have stored it."""
         if not isinstance(price_id, int) or price_id < 1 or not price.is_finite() or price <= 0:
             raise ValueError("price update needs a record id and a positive price")
+        return self._send(UPDATE_METHOD, {"id": price_id, "fields": {"price": price_text(price), "currency": "RUB"}})
+
+    def add(self, product_id: int, group: int, price: Decimal) -> WriteAnswer:
+        """Create one price record in rubles.  ``unknown`` means the site may or may not have created it."""
+        if any(not isinstance(i, int) or i < 1 for i in (product_id, group)) or not price.is_finite() or price <= 0:
+            raise ValueError("a new price needs a product id, a price type and a positive price")
+        return self._send(ADD_METHOD, {"fields": {"productId": product_id, "catalogGroupId": group, "price": price_text(price), "currency": "RUB"}})
+
+    def _send(self, method: str, payload: dict) -> WriteAnswer:
         self._wait()
         self.writes += 1
         try:
-            status, body = self._post(self._base + UPDATE_METHOD + "/", form_pairs(
-                {"id": price_id, "fields": {"price": price_text(price), "currency": "RUB"}}))
+            status, body = self._post(self._base + method + "/", form_pairs(payload))
         except Exception as error:                   # noqa: BLE001 - the text of a transport error may hold the URL
             return WriteAnswer("unknown", None, type(error).__name__)
         return classify(status, body)

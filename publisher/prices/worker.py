@@ -23,7 +23,7 @@ from .. import config
 from ..domain import types as t
 from ..domain.rules import StandingRule, standing_rule_applies
 from ..sources.site import read_webhook_file
-from ..targets.bitrix_writer import UPDATE_METHOD, PriceWriter, SecretError, secrets_dir, write_webhook
+from ..targets.bitrix_writer import ADD_METHOD, UPDATE_METHOD, PriceWriter, SecretError, secrets_dir, write_webhook
 from . import codes
 from .builder import build
 from .executor import Executor, daily_applied
@@ -212,8 +212,10 @@ class PriceWorker:
                 problem("SITE_UNAVAILABLE", f"{method}: {error.code}")
         result["ok"] = all(result["methods"].values()) and result["base_type"] is not None
         try:
-            available = self.site.writer(target).method_available()
+            writer = self.site.writer(target)
+            available = writer.method_available()
             result["methods"][UPDATE_METHOD] = available
+            result["methods"][ADD_METHOD] = writer.method_available(ADD_METHOD)      # only for first prices: does not decide ``write_ready``
             result["write_ready"] = result["ok"] and available is True
             if not available:
                 problem("AUTH_ERROR", f"{UPDATE_METHOD} недоступен вебхуку записи" if available is False else "сайт не ответил о доступности метода записи")

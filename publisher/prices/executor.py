@@ -23,8 +23,8 @@ from ..config import Switches
 from ..domain import types as t
 from ..domain.price_rule import Fx
 from ..domain.thresholds import DEFAULT
-from ..targets.bitrix_writer import UPDATE_METHOD, SecretError
-from ..targets.sterbrust_bitrix import SterbrustBitrix, parts, record_id
+from ..targets.bitrix_writer import ADD_METHOD, UPDATE_METHOD, SecretError
+from ..targets.sterbrust_bitrix import SterbrustBitrix, creates, parts, record_id
 from .claims import Claims
 from .model import REST_MODES, RuleSettings, final_price, price_text
 from .site import ParentPrice
@@ -201,7 +201,7 @@ class Executor:
             if not todo:
                 self._skip(run_id, row, "skipped", "ALREADY_APPLIED", target_id, user_id, before=_prices(item, live))
                 continue
-            if any(live[record_id(p)] != Decimal(p.old_value) for p in todo):
+            if any(live[record_id(p)] != _old(p) for p in todo):
                 self._skip(run_id, row, "stale", "ROLLBACK_CONFLICT" if plan["kind"] == "revert" else "STALE_SITE", target_id, user_id, before=_prices(item, live))
                 continue
             errors = 0 if self._write(site, run_id, row, item, todo, live, target_id, user_id) else errors + 1
@@ -211,14 +211,16 @@ class Executor:
     def _skip(self, run_id, row, state, code, target_id, user_id, detail="", before: dict | None = None) -> None:
         self.store.settle(run_id, row, state, code, target_id=target_id, event="CHECK", response={"detail": detail} if detail else None, before=before, user_id=user_id)
 
-    def _write(self, site: SterbrustBitrix, run_id: int, row: dict, item: t.PlanItem, todo: list[t.PlanItem], live: dict[int, Decimal],
+    def _write(self, site: SterbrustBitrix, run_id: int, row: dict, item: t.PlanItem, todo: list[t.PlanItem], live: dict[int | None, Decimal | str],
                target_id: int, user_id: int | None) -> bool:
         """The price of one card: its records ``todo`` one after another, each read back before the next is sent.
 
         True: verified.  False: the site refused and the card still has its old prices.  Everything else stops the run.
         """
         before, now = _prices(item, live), dict(live)
-        if len(parts(item)) == 1:
+        if creates(item):
+            request = {"method": ADD_METHOD, "product_id": int(item.ref.id), "group": item.evidence["base"]["group"], "price": item.new_value, "currency": "RUB"}
+        elif len(parts(item)) == 1:
             request = {"method": UPDATE_METHOD, "id": record_id(item), "price": item.new_value, "currency": "RUB"}
         else:
             request = {"method": UPDATE_METHOD, "records": [{"id": record_id(p), "price": p.new_value} for p in todo], "currency": "RUB"}
@@ -232,7 +234,7 @@ class Executor:
                 kind = result.response["kind"]
                 actual, known = self._read_back(site, part, wait_for_new=kind in ("ok", "unknown"))
                 now[record_id(part)] = actual
-                log = {"request": request, "response": result.response, "before": before, "attempt": attempt, "user_id": user_id, "after": _prices(item, now)}
+                log = {"request": request, "response": result.response, "before": before, "attempt": attempt, "user_id": user_id, "after": _prices(item, now, site.created.get(item.ref))}
                 if known and actual == Decimal(part.new_value):
                     if part is todo[-1]:
                         self._finish(site, run_id, row, item, todo, now, log, target_id)
@@ -244,7 +246,7 @@ class Executor:
                     if kind == "auth":
                         raise Stop("AUTH_ERROR")
                     break
-                if known and actual == Decimal(part.old_value) and kind in ("rejected", "auth", "limit"):
+                if known and actual == _old(part) and kind in ("rejected", "auth", "limit"):
                     if kind == "limit" and attempt <= len(LIMIT_PAUSES):
                         with self.store.tx() as q:
                             self.store.log(q, run_id, row["id"], "RETRY", "RATE_LIMIT", **log)
@@ -289,7 +291,7 @@ class Executor:
             self.store.settle(run_id, row, "failed", refused, target_id=target_id, **log)
             raise Stop(code)
 
-    def _read_back(self, site: SterbrustBitrix, item: t.PlanItem, *, wait_for_new: bool) -> tuple[Decimal | None, bool]:
+    def _read_back(self, site: SterbrustBitrix, item: t.PlanItem, *, wait_for_new: bool) -> tuple[Decimal | str | None, bool]:
         """``(price now, known)``.  After an accepted or lost request the old price is asked again before it is believed."""
         actual, known = None, False
         for pause in READBACK_PAUSES:
@@ -301,7 +303,7 @@ class Executor:
                 known = False
                 continue
             actual, known = result.actual, result.actual is not None
-            if result.ok or (known and not (wait_for_new and actual == Decimal(item.old_value))):
+            if result.ok or (known and not (wait_for_new and actual == _old(item))):
                 break
         return actual, known
 
@@ -342,7 +344,7 @@ class Executor:
                 pass
         state, code, published = _outcome(item, now)
         self.store.settle(run_id, row, state, code, target_id=target_id, event="RECONCILE", verified=state == "applied", user_id=user_id,
-                          published=published, after=_prices(item, now))
+                          published=published, after=_prices(item, now, site.created.get(item.ref) if site else None))
         return code
 
     def _settle_open(self, site, plan, target_id: int, run_id: int, states=("applying",), user_id: int | None = None) -> dict:
@@ -385,24 +387,32 @@ def _parent(price: ParentPrice, value: Decimal | None) -> dict:
     return {"group": price.group, "price": None if value is None else price_text(value)}
 
 
-def _prices(item: t.PlanItem, now: Mapping[int, Decimal | None]) -> dict | None:
+def _old(part: t.PlanItem) -> Decimal | str:
+    """The price of the plan; ABSENT for a record that did not exist."""
+    return t.ABSENT if part.old_value is None else Decimal(part.old_value)
+
+
+def _prices(item: t.PlanItem, now: Mapping[int | None, Decimal | str | None], created: int | None = None) -> dict | None:
     """The records of a card for the journal: BASE at the top, regional ones beside it.  None: nothing was read."""
+    if now.get(record_id(item)) == t.ABSENT:
+        return {"id": None, "group": item.evidence["base"]["group"], "price": None, "currency": "RUB", "absent": True}
+
     def one(part: t.PlanItem) -> dict:
         base, price = part.evidence["base"], now.get(record_id(part))
-        return {"id": base["id"], "group": base["group"], "price": None if price is None else price_text(price), "currency": "RUB"}
+        return {"id": base["id"] or created, "group": base["group"], "price": None if price is None else price_text(price), "currency": "RUB"}
     *regional, base = map(one, parts(item))
     if base["price"] is None and all(r["price"] is None for r in regional):
         return None
     return {**base, "regional": regional} if regional else base
 
 
-def _outcome(item: t.PlanItem, now: Mapping[int, Decimal | None]) -> tuple[str, str, str | None]:
+def _outcome(item: t.PlanItem, now: Mapping[int | None, Decimal | str | None]) -> tuple[str, str, str | None]:
     """``(state, code, BASE price that is ours now)`` from what the site holds.  Pure."""
     records = parts(item)
     actual = [now.get(record_id(p)) for p in records]
     if None in actual:
         return "uncertain", "UNCERTAIN", None
-    old, new = [Decimal(p.old_value) for p in records], [Decimal(p.new_value) for p in records]
+    old, new = [_old(p) for p in records], [Decimal(p.new_value) for p in records]
     if actual == new:
         return "applied", "APPLIED_VERIFIED", item.new_value
     if actual == old:
