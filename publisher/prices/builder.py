@@ -16,7 +16,7 @@ from ..domain.thresholds import DEFAULT
 from . import codes
 from .claims import Claims
 from .model import REGIONAL_GROUPS, Candidate, RuleSettings, change_pct, final_price, fingerprint, price_text
-from .site import PriceReader, PriceRow, base_row, element_problem, regional_rows
+from .site import PriceReader, PriceRow, base_row, counted_variants, element_problem, parent_prices, regional_rows
 from .sources import Snapshot
 
 
@@ -80,6 +80,29 @@ def load_rates(candidates: list[Candidate], rule: RuleSettings, transport, now: 
         rates[currency] = Fx(rate.per_unit, rate.rate_date)
         evidence[currency] = rate.as_dict()
     return rates, evidence, failed
+
+
+WRITING = ("READY", "THRESHOLD_REVIEW", "REGIONAL_DIFFERS")
+
+
+def foresee_parents(reader: PriceReader, writing: Mapping[t.TargetRef, Row], base_group: int) -> dict[t.TargetRef, dict]:
+    """The site recalculates the parent of a written offer.  What it will show once every offer of this plan is written."""
+    offers = {ref: row for ref, row in writing.items() if ref.kind == t.KIND_OFFER}
+    if not offers:
+        return {}
+    variants = reader.variants(row.evidence["parent_id"] for row in offers.values())
+    counted = {parent: counted_variants(found) for parent, found in variants.items()}
+    rows = reader.price_rows([*counted, *(i for ids in counted.values() for i in ids or ())])
+    groups = {ref: [base_group, *(r.group_id for r in row.regional)] for ref, row in offers.items()}
+    new = {(ref.id, group): row.new for ref, row in offers.items() for group in groups[ref]}
+    result = {}
+    for ref, row in offers.items():
+        parent = row.evidence["parent_id"]
+        ids = counted[parent]
+        prices = None if ids is None else parent_prices(rows[parent], ids, rows, groups[ref], new)
+        result[ref] = {"id": parent, "counted": ids, "prices": None if prices is None else [
+            {"group": p.group, "price": None if p.old is None else price_text(p.old), "new": price_text(p.new)} for p in prices]}
+    return result
 
 
 def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSettings], candidates: list[Candidate], snapshot: Snapshot, *,
@@ -149,7 +172,6 @@ def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSe
             by_ref[c.ref].append(row)
 
     # 3. one final price per site card
-    items: list[Item] = []
     for ref, group in sorted(by_ref.items()):
         lead = group[0]
         values = {row.new for row in group}
@@ -181,13 +203,26 @@ def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSe
                 code = "READY"
         for number, row in enumerate(group):
             row.code, row.detail, row.pct, row.duplicate = code, detail, pct, number > 0
-        if code in ("READY", "THRESHOLD_REVIEW", "REGIONAL_DIFFERS"):
+
+    # 4. the items, and what the site will make of the parents of the offers
+    items: list[Item] = []
+    foreseen = foresee_parents(reader, {ref: group[0] for ref, group in by_ref.items() if group[0].code in WRITING}, base_group)
+    for ref, group in sorted(by_ref.items()):
+        lead, pct = group[0], group[0].pct
+        if ref in foreseen:
+            code, detail = _judge_parent(lead, foreseen[ref]["prices"], rule)
+            for row in group:
+                row.code, row.detail = code, detail
+        code = lead.code
+        if code in WRITING:
             evidence = {
                 "scope": rule.scope, "rule_version": rule.version, "snapshot": snapshot.ref,
                 "sources": [{"ref": r.candidate.source_ref, "fingerprint": r.candidate.fingerprint, "article": r.candidate.article} for r in group],
                 "observed_at": lead.candidate.observed_at.isoformat(), "brand": lead.candidate.brand, "price": lead.evidence["price"],
                 "base": lead.evidence["base"], "parent_id": lead.evidence["parent_id"], "change_pct": None if pct is None else str(pct),
                 "fx": fx_evidence.get(lead.candidate.currency), "link": dict(lead.candidate.evidence), "match": lead.candidate.match_status}
+            if ref in foreseen:
+                evidence["parent"] = foreseen[ref]
             if rule.regional_groups:
                 evidence["regional"] = [{"id": r.id, "group": r.group_id, "price": price_text(r.price), "currency": r.currency, "new": price_text(lead.new)}
                                         for r in lead.regional]
@@ -220,6 +255,16 @@ def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSe
     plan.content_sha256 = fingerprint([(i.ref, i.old, i.new, i.readiness, i.evidence) for i in items],
                                       [(r.candidate.source_ref, r.code, r.new, r.old) for r in rows], rule.as_dict(), blockers)
     return plan
+
+
+def _judge_parent(lead: Row, prices: list[dict] | None, rule: RuleSettings) -> tuple[str, str]:
+    """A large jump of the parent needs its own tick too: the buyer sees that price first."""
+    if prices is None:
+        return lead.code, "; ".join(filter(None, (lead.detail, "цену основной карточки заранее посчитать нельзя: запуск остановится, если сайт её изменит")))
+    changes = [change_pct(Decimal(p["price"]), Decimal(p["new"])) for p in prices if p["price"] is not None and p["price"] != p["new"]]
+    if any(c is None or abs(c) > rule.review_change_pct for c in changes):
+        return "THRESHOLD_REVIEW", "; ".join(filter(None, (lead.detail, "цена основной карточки тоже изменится больше порога")))
+    return lead.code, lead.detail
 
 
 def item_key(target_code: str, plan_id: int, item: Item) -> str:

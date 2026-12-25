@@ -27,6 +27,7 @@ from ..targets.bitrix_writer import UPDATE_METHOD, SecretError
 from ..targets.sterbrust_bitrix import SterbrustBitrix, parts, record_id
 from .claims import Claims
 from .model import REST_MODES, RuleSettings, final_price, price_text
+from .site import ParentPrice
 from .sources import source_for
 from .store import TARGET, WorkerStore, canary_done, standing_rule
 
@@ -234,7 +235,7 @@ class Executor:
                 log = {"request": request, "response": result.response, "before": before, "attempt": attempt, "user_id": user_id, "after": _prices(item, now)}
                 if known and actual == Decimal(part.new_value):
                     if part is todo[-1]:
-                        self._finish(site, run_id, row, item, now, log, target_id)
+                        self._finish(site, run_id, row, item, todo, now, log, target_id)
                     elif kind == "auth":
                         self.store.settle(run_id, row, "failed", "PARTIAL", target_id=target_id, **log)
                     else:
@@ -260,7 +261,8 @@ class Executor:
                 raise Stop("UNCERTAIN")
         return True
 
-    def _finish(self, site: SterbrustBitrix, run_id: int, row: dict, item: t.PlanItem, now: dict[int, Decimal], log: dict, target_id: int) -> None:
+    def _finish(self, site: SterbrustBitrix, run_id: int, row: dict, item: t.PlanItem, todo: list[t.PlanItem], now: dict[int, Decimal],
+                log: dict, target_id: int) -> None:
         """All requests are confirmed.  With several records, read them once more together: a later write may have moved an earlier one."""
         records = parts(item)
         if len(records) > 1:
@@ -276,7 +278,7 @@ class Executor:
                 self.store.settle(run_id, row, state, code, target_id=target_id, published=published, **log)
                 raise Stop("UNCERTAIN" if state == "uncertain" else "SIDE_EFFECT")
         self.store.settle(run_id, row, "applied", "APPLIED_VERIFIED", target_id=target_id, published=item.new_value, verified=True, **log)
-        self._check_side_effects(site, run_id, row, item, log["user_id"])
+        self._check_side_effects(site, run_id, row, item, todo, log["user_id"])
 
     def _still_open(self, run_id: int, row: dict, log: dict, target_id: int, refused: str) -> None:
         """A long pause is a chance to press «Стоп»: ask the gates again before the repeated request."""
@@ -303,16 +305,30 @@ class Executor:
                 break
         return actual, known
 
-    def _check_side_effects(self, site: SterbrustBitrix, run_id: int, row: dict, item: t.PlanItem, user_id: int | None) -> None:
-        try:
-            old, new = site.side_effects(item)
-        except SiteReadError:
-            raise Stop("SITE_UNAVAILABLE") from None
-        if old or new:
-            with self.store.tx() as q:
-                self.store.log(q, run_id, row["id"], "ALERT", "SIDE_EFFECT", before={"rows": [list(map(str, r)) for r in old]},
-                               after={"rows": [list(map(str, r)) for r in new]}, user_id=user_id)
+    def _check_side_effects(self, site: SterbrustBitrix, run_id: int, row: dict, item: t.PlanItem, written: list[t.PlanItem], user_id: int | None) -> None:
+        """Nothing else moved, except the parent of an offer, and that one exactly to the price the site's own rule gives."""
+        for pause in READBACK_PAUSES:
+            if pause:
+                self.sleep(pause)
+            try:
+                found = site.side_effects(item, written)
+            except SiteReadError:
+                raise Stop("SITE_UNAVAILABLE") from None
+            if found.old or found.new or not found.waiting:
+                break
+        with self.store.tx() as q:
+            for code, prices in (("PARENT_FOLLOWED", found.followed), ("PARENT_NOT_UPDATED", found.waiting)):
+                if prices:
+                    side = {"parent_id": item.evidence["parent_id"]}
+                    self.store.log(q, run_id, row["id"], "PARENT", code, before={**side, "prices": [_parent(p, p.old) for p in prices]},
+                                   after={**side, "prices": [_parent(p, p.new if code == "PARENT_FOLLOWED" else p.old) for p in prices]}, user_id=user_id)
+            if found.old or found.new:
+                self.store.log(q, run_id, row["id"], "ALERT", "SIDE_EFFECT", before={"rows": [list(map(str, r)) for r in found.old]},
+                               after={"rows": [list(map(str, r)) for r in found.new]}, user_id=user_id)
+        if found.old or found.new:
             raise Stop("SIDE_EFFECT")
+        if found.waiting:                            # the site does not follow the rule we know: the next offer cannot be predicted
+            raise Stop("PARENT_NOT_UPDATED")
 
     # ---- what is left after a crash, and the operator's «Сверить»
     def settle_by_reading(self, run_id: int, row: dict, site: SterbrustBitrix | None, target_id: int, user_id: int | None = None) -> str:
@@ -363,6 +379,10 @@ def daily_applied(q, permission_id: int, now: datetime) -> int:
     q.execute("""SELECT count(DISTINCT i.id) AS n FROM publisher.plan_items i JOIN publisher.apply_log l ON l.item_id = i.id
                  WHERE i.standing_rule_id = %s AND l.event = 'INTENT' AND l.at >= %s::timestamp AT TIME ZONE 'Europe/Moscow'""", (permission_id, midnight))
     return q.fetchone()["n"]
+
+
+def _parent(price: ParentPrice, value: Decimal | None) -> dict:
+    return {"group": price.group, "price": None if value is None else price_text(value)}
 
 
 def _prices(item: t.PlanItem, now: Mapping[int, Decimal | None]) -> dict | None:

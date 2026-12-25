@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Iterable
+from typing import Iterable, Mapping
 
 from universal_supplier.price_lists.site_reader import SiteReadError, _int, _value
 
@@ -44,10 +44,32 @@ class Element:
 
 
 @dataclass(frozen=True)
+class Variant:
+    """An offer as the site counts it for the price of its parent."""
+    id: str
+    active: bool
+    available: bool | None                       # None: the site did not say
+
+
+@dataclass(frozen=True)
+class ParentPrice:
+    """What the site itself will make of one price of the parent after an offer is written."""
+    group: int
+    id: int | None                               # None: the parent has no such record yet, the site adds it
+    old: Decimal | None
+    new: Decimal
+
+
+@dataclass(frozen=True)
 class BaseType:
     id: int | None
     name: str = ""
     problem: str = ""
+
+
+def _yes(raw) -> bool | None:
+    value = str(_value(raw)).upper()
+    return True if value in ("Y", "TRUE", "1") else False if value in ("N", "FALSE", "0") else None
 
 
 def _number(raw) -> Decimal | None:
@@ -109,6 +131,21 @@ class PriceReader(SiteClient):
                                                               "order": {"id": "ASC"}}, "offers")
         return {str(p) for p in (_int(r.get("parentId")) for r in rows) if p is not None}
 
+    def variants(self, parents: Iterable[str]) -> dict[str, list[Variant]]:
+        wanted = sorted({int(p) for p in parents if str(p).isdigit()})
+        result: dict[str, list[Variant]] = {str(p): [] for p in wanted}
+        for start in range(0, len(wanted), CHUNK):
+            chunk, seen = wanted[start:start + CHUNK], set()
+            for row in self._all_rows("catalog.product.offer.list", {
+                    "select": ["id", "iblockId", "parentId", "active", "available"],
+                    "filter": {"iblockId": OFFER_IBLOCK, "parentId": chunk}, "order": {"id": "ASC"}}, "offers"):
+                item_id, parent = _int(row.get("id")), _int(row.get("parentId"))
+                if item_id is None or parent not in chunk or item_id in seen or _int(row.get("iblockId")) != OFFER_IBLOCK:
+                    continue
+                seen.add(item_id)
+                result[str(parent)].append(Variant(str(item_id), _yes(row.get("active")) is True, _yes(row.get("available"))))
+        return result
+
     def elements(self, refs: Iterable[t.TargetRef], parents_with_offers: set[str]) -> dict[t.TargetRef, Element]:
         refs = list(dict.fromkeys(refs))
         found: dict[t.TargetRef, Element] = {}
@@ -153,6 +190,37 @@ def regional_rows(rows: list[PriceRow], groups: Iterable[int]) -> tuple[list[Pri
         elif problem != "MISSING_BASE_PRICE":
             return [], "AMBIGUOUS_REGIONAL_PRICE", REGIONAL_GROUPS[group]
     return found, "", ""
+
+
+def counted_variants(variants: Iterable[Variant]) -> list[str] | None:
+    """The offers whose prices make the price of the parent: active and in stock, or all of them when none is.  None: unknown."""
+    variants = list(variants)
+    if not variants or any(v.available is None for v in variants):
+        return None
+    return sorted([v.id for v in variants if v.active and v.available] or [v.id for v in variants], key=int)
+
+
+def parent_prices(parent_rows: list[PriceRow], counted: Iterable[str], rows: Mapping[str, list[PriceRow]], groups: Iterable[int],
+                  new: Mapping[tuple[str, int], Decimal]) -> list[ParentPrice] | None:
+    """The prices Bitrix gives the parent by itself (``Catalog\\Product\\Sku``): per price type, the lowest among the counted offers.
+
+    ``new`` holds the prices being written, by offer and type.  None: a record is double, ranged or not in rubles, so no
+    prediction is made and any move of the parent stays unexpected.
+    """
+    counted, result = list(counted), []
+    for group in groups:
+        values = []
+        for offer in counted:
+            row, problem = base_row(rows.get(offer, []), group)
+            if row:
+                values.append(new.get((offer, group), row.price))
+            elif problem != "MISSING_BASE_PRICE":
+                return None
+        own, problem = base_row(parent_rows, group)
+        if not values or problem not in ("", "MISSING_BASE_PRICE"):
+            return None
+        result.append(ParentPrice(group, own.id if own else None, own.price if own else None, min(values)))
+    return result
 
 
 def element_problem(element: Element | None, ref: t.TargetRef, parent_id: str | None) -> str:

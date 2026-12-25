@@ -37,6 +37,7 @@ class FakeSite:
         self.script, self.updates, self.calls = [], [], []
         self.base_type, self.read_down, self.on_update, self.read_failures = 1, False, None, 0
         self.update_available = True
+        self.parent_rule = "bitrix"                  # "off": the parent stays; a number: the parent gets that price
         self._price_id = 5000
 
     def product(self, item_id, price="1000", *, active=True, type_="1", currency="RUB", extra=True):
@@ -44,8 +45,9 @@ class FakeSite:
         self.other[int(item_id)] = {"OLD_PRICE": "1500", "xmlId": f"xml-{item_id}", "quantity": "7", "article": f"A{item_id}"}
         return self._prices(item_id, price, currency, extra)
 
-    def offer(self, item_id, parent, price="1000", *, active=True, currency="RUB"):
-        self.offers[int(item_id)] = {"id": str(item_id), "iblockId": "80", "name": f"ТП {item_id}", "active": "Y" if active else "N", "parentId": {"value": str(parent)}}
+    def offer(self, item_id, parent, price="1000", *, active=True, available=True, currency="RUB"):
+        self.offers[int(item_id)] = {"id": str(item_id), "iblockId": "80", "name": f"ТП {item_id}", "active": "Y" if active else "N", "parentId": {"value": str(parent)},
+                                     "available": "Y" if available else "N"}
         self.other[int(item_id)] = {"OLD_PRICE": "1600", "xmlId": f"xml-{item_id}", "quantity": "3"}
         return self._prices(item_id, price, currency, True)
 
@@ -67,6 +69,23 @@ class FakeSite:
     def picture(self):
         return json.loads(json.dumps([self.products, self.offers, self.prices, self.other]))
 
+    def _recalculate_parent(self, row):
+        """Catalog\\Product\\Sku of the live site (read 25.12.2026): the lowest price among active offers in stock, or among all of them."""
+        if row["productId"] not in self.offers or self.parent_rule == "off":
+            return
+        parent, group = int(self.offers[row["productId"]]["parentId"]["value"]), row["catalogGroupId"]
+        family = [i for i, o in self.offers.items() if int(o["parentId"]["value"]) == parent]
+        family = [i for i in family if self.offers[i]["active"] == self.offers[i]["available"] == "Y"] or family
+        values = [r["price"] for r in self.prices.values() if r["productId"] in family and r["catalogGroupId"] == group]
+        if not values:
+            return
+        price = min(values, key=Decimal) if self.parent_rule == "bitrix" else self.parent_rule
+        own = [r for r in self.prices.values() if r["productId"] == parent and r["catalogGroupId"] == group]
+        if own:
+            own[0]["price"] = price
+        else:
+            self.price(parent, group, price)
+
     # ---- transports
     def read(self, url, payload):
         from universal_supplier.price_lists.site_reader import SiteReadError
@@ -86,7 +105,8 @@ class FakeSite:
         elif method in ("catalog.product.list", "catalog.product.offer.list"):
             source, key = (self.products, "products") if method == "catalog.product.list" else (self.offers, "offers")
             ids = wanted.get("id")
-            rows = [r for i, r in sorted(source.items()) if ids is None or i in ids]
+            parents = wanted.get("parentId")
+            rows = [r for i, r in sorted(source.items()) if (ids is None or i in ids) and (parents is None or int(r["parentId"]["value"]) in parents)]
         else:
             raise AssertionError(method)
         return {"result": {key: [dict(r) for r in rows[start:start + 50]]}, "total": len(rows)}
@@ -114,6 +134,7 @@ class FakeSite:
         if what == "ok_not_written":
             return 200, {"result": {"price": {"id": row["id"]}}}
         row["price"] = new
+        self._recalculate_parent(row)
         if what == "recalc":
             for other in self.prices.values():
                 if other["productId"] == row["productId"] and other["catalogGroupId"] != 1:

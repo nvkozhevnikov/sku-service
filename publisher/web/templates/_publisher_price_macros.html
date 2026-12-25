@@ -5,3 +5,4 @@
 {% macro notices(notice) %}{% if notice %}<p class="notice">{{ {'check':'Задача поставлена в очередь. Обновите страницу через минуту.','saved':'Сохранено.','created':'Профиль создан. Заполните настройки.',
 'stopped':'Профиль остановлен. Новых записей не будет.','approved':'План подтверждён. Запись поставлена в очередь.','cancelled':'План отменён.','target_on':'Цель включена.','target_off':'Цель выключена. Запись остановлена.',
 'reverted':'Всё уже возвращено или возвращается. Повторного отката нет.'}.get(notice, '') }}</p>{% endif %}{% endmacro %}
+{% macro parent(p, names) %}{% if p %}<br><small>товар {{p.id}}: {% if p.prices is none %}цену заранее посчитать нельзя{% else %}{% for x in p.prices %}{% if x.group in names %}{{names[x.group]}} {% endif %}{{rub(x.price|float) if x.price else '—'}} → {{rub(x.new|float)}}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</small>{% endif %}{% endmacro %}

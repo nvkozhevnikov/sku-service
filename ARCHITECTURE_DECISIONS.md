@@ -250,3 +250,17 @@ Accepted for development 2026-12-25. Code: `universal_supplier/matching_pilot.py
 **Engine edits (change the engine fingerprint once):** `automatic_matching.py`, `matching_pilot.py`, `control_plane/{web,store,presentation}.py`, the new route.
 
 **Known limit.** The pilot does not remove links that were already written.
+
+## ADR-035 — The parent of a written offer is foreseen, and only the foreseen price passes
+
+Accepted for development 2026-12-25. Extends ADR-030 and ADR-031. No migration.
+
+**Why.** On 25.12.2026 the guard stopped four runs after one offer each (`SIDE_EFFECT`): Bitrix had changed BASE of the parent.
+
+1. **The site's rule** (`Catalog\Product\Sku` in its code): per price type, the parent gets the lowest price among active offers in stock, or among all offers when none is in stock. Read back on the live site the same day: BASE of all 102 priced parents fits.
+2. **The plan shows it.** `evidence.parent` holds the parent, the offers that count, and its prices now and after all offers of the plan. A parent that moves more than the threshold makes the item yellow.
+3. **The run computes it again** from the card read just before the write, for the price types it really sent. That exact price on that exact record is logged as `PARENT_FOLLOWED`; the run goes on. Everything else is still `SIDE_EFFECT`.
+4. **A parent that did not move when it should have** stops the run with `PARENT_NOT_UPDATED`: the rule is no longer the site's rule, so the next prediction is worthless.
+5. **No guess.** An unknown stock state, a double, ranged or non-ruble price gives no prediction, and any move of the parent stops the run as before.
+6. **Stock changed after the plan** gives `PARENT_CHANGED`: the operator saw another parent price.
+7. **The parent is never written.** A rollback of the offer returns it by the same rule.
