@@ -79,3 +79,20 @@ Cyrillic prose, so `PP-800F Универсальный станок` remains `pp
 This is conservative identity evidence, not fuzzy matching. A base-model-only
 candidate cannot be auto-accepted when the source carries a preserved execution
 suffix.
+
+# Exact execution (25.12.2026, ADR-033)
+
+| Reason | Result | Meaning |
+| --- | --- | --- |
+| `MANUFACTURER_EXECUTION_CODE` | AUTO | The maker's full code equals the article of one card of the same brand, literally |
+| `DUPLICATE_EXECUTION_CODE` | REVIEW | Several cards carry this code |
+| `EXECUTION_CODE_IDENTITY_CONFLICT` | CONFLICT | The code is equal, but brand data, controller, axes or properties contradict |
+| `STRONG_ROUTES_DISAGREE` | REVIEW | The supplier's field names one card, the maker's article also fits another: usually a duplicate card on the site |
+| `EXECUTION_NOT_CONFIRMED` | REVIEW | One title prints `power`, `cnc_controller` or `axis_count` and the other card does not confirm it, or the card title does not print the model |
+| `TARGET_SHARED_BY_SUPPLIER` | REVIEW | Another product of the same supplier holds or claims this card; `evidence.shared_target` lists them |
+
+New contradictions: `cnc_controller`, `axis_count`, `manufacturer_execution`. `card_article` now also works for other
+suppliers of Optimum goods that print the maker's article.
+
+With a confirmed execution code a property that one card states twice with different values is a warning
+(`AMBIGUOUS_…`). A real contradiction still blocks. The one-sided check is skipped when the maker's article is equal.

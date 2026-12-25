@@ -6,7 +6,7 @@ from typing import Any, Iterable
 
 from .normalization import (
     articles_compatible, model_identity_evidence, model_tokens, normalize_article, normalize_brand,
-    normalize_model_strict, normalize_model_with_flags, normalized_name,
+    normalize_model_strict, normalize_model_with_flags, normalize_text, normalized_name,
 )
 from .property_normalization import (
     PROPERTY_DATA_QUALITY_WARNING,
@@ -23,7 +23,9 @@ from .product_identity import (
     Taxon,
     classify_model_role,
     classify_product_kind,
+    axis_counts,
     compare_category_identity,
+    controller_families,
     execution_class_marks,
     execution_words,
     kinds_equivalent,
@@ -31,6 +33,7 @@ from .product_identity import (
     optimum_title_articles,
     primary_millimeters,
     property_values,
+    title_power_watts,
 )
 
 
@@ -51,6 +54,9 @@ class Product:
     supplier_code: str = ""
     supplier_identifiers: dict[str, tuple[str, ...]] = field(default_factory=dict)
     product_kind: str = ""
+    # Full execution code of the maker, exactly as printed ("VMC1160.F.11/15.10.20.P").  Never normalized: every dot,
+    # slash and comma tells executions apart.
+    manufacturer_execution: str = ""
 
 
 @dataclass(frozen=True)
@@ -112,6 +118,61 @@ def _evidence_id_order(key: object) -> tuple[int, int, str]:
 def _best_similarity_key(row: tuple) -> tuple:
     """Highest similarity first; equal similarity resolves to the smallest ID."""
     return (-row[5], _candidate_id_order(row[0].key))
+
+
+_EXECUTION_SHAPE = re.compile(r"[A-Z][A-Z0-9_-]{2,}\.[A-Z0-9.,/_+*-]+")
+
+
+def _same_known_brand(source: Product, candidate: Product) -> bool:
+    brand = normalize_brand(source.brand)
+    return bool(brand) and brand == normalize_brand(candidate.brand)
+
+
+def _execution_code_confirmed(source: Product, candidate: Product) -> bool:
+    """The maker's full execution code is literally the article of a card of the same brand."""
+    return bool(source.manufacturer_execution and _same_known_brand(source, candidate)
+                and source.manufacturer_execution.strip() == str(candidate.manufacturer_article or "").strip())
+
+
+def _without_ambiguities(conflicts: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split real contradictions from a property one card states twice with different values."""
+    ambiguous = {key: value for key, value in conflicts.items()
+                 if isinstance(value, dict) and value.get("result") == "PROPERTY_AMBIGUOUS_DUPLICATE_VALUES"}
+    return {key: value for key, value in conflicts.items() if key not in ambiguous}, ambiguous
+
+
+def _property_text(product: Product) -> str:
+    return " ; ".join(" ".join((str(key), *property_values(value))) for key, value in sorted(product.properties.items()))
+
+
+def _unconfirmed_execution(source: Product, candidate: Product, *, title_model: bool) -> list[str]:
+    """Execution facts one card prints and the other card does not confirm.
+
+    No contradiction, but no proof either: "3015MK2" may or may not be "3015MK2 6000 Вт".  A person decides.
+    """
+    reasons = []
+    marks = [controller_families(item.name) for item in (source, candidate)]
+    if any(marks):
+        known = [title or controller_families(_property_text(item)) for title, item in zip(marks, (source, candidate))]
+        if known[0].isdisjoint(known[1]):
+            reasons.append("cnc_controller")
+    axes = [axis_counts(item.name) for item in (source, candidate)]
+    # "Трехосевые тиски" turn in three axes; that is no execution of a machine.
+    if any(axes) and re.search(r"\b(?:станок|станк|центр)", normalize_text(f"{source.name} ; {candidate.name}")):
+        known = [title or axis_counts(_property_text(item)) for title, item in zip(axes, (source, candidate))]
+        if known[0].isdisjoint(known[1]):
+            reasons.append("axis_count")
+    power = [title_power_watts(item.name) for item in (source, candidate)]
+    for stated, other_title, other in ((power[0], power[1], candidate), (power[1], power[0], source)):
+        if stated and stated.isdisjoint(other_title | title_power_watts(_property_text(other))):
+            reasons.append("power")
+            break
+    if title_model:
+        model = normalize_model_strict(source.model, source.brand).replace(".", "")
+        title = normalize_model_strict(candidate.name).replace(".", "")
+        if model and model not in title:
+            reasons.append("model_not_in_target_title")
+    return reasons
 
 
 def _identity_conflicts(source: Product, candidate: Product) -> dict[str, Any]:
@@ -191,6 +252,37 @@ def _identity_conflicts(source: Product, candidate: Product) -> dict[str, Any]:
                 "card_articles": sorted(printed),
                 "rule": "CARD_PRINTS_DIFFERENT_SUPPLIER_ARTICLE",
             }
+    elif (source.manufacturer_article and _same_known_brand(source, candidate)
+            and normalize_brand(source.brand) == "optimum"):
+        # The same rule for the maker's article other suppliers print: RT150 335 6150 is not the card "RT100 3356110".
+        # The title reader drops the execution letter of "3020620F"; the full article in the title settles it.
+        printed = optimum_title_articles(candidate.name)
+        whole = re.sub(r"[\s-]", "", normalize_article(source.manufacturer_article))
+        if (printed and whole not in re.sub(r"[\s-]", "", normalize_text(candidate.name))
+                and not any(articles_compatible(source.manufacturer_article, value) for value in printed)):
+            conflicts["card_article"] = {
+                "source_article": normalize_article(source.manufacturer_article),
+                "card_articles": sorted(printed),
+                "rule": "CARD_PRINTS_DIFFERENT_MANUFACTURER_ARTICLE",
+            }
+    if (source.manufacturer_execution and _same_known_brand(source, candidate)
+            and not _execution_code_confirmed(source, candidate)
+            and _EXECUTION_SHAPE.fullmatch(str(candidate.manufacturer_article or "").strip())):
+        conflicts["manufacturer_execution"] = {
+            "source": source.manufacturer_execution, "candidate": candidate.manufacturer_article.strip(),
+            "rule": "DIFFERENT_MANUFACTURER_EXECUTION_CODE",
+        }
+    source_controller, candidate_controller = controller_families(source.name), controller_families(candidate.name)
+    if source_controller and candidate_controller and source_controller.isdisjoint(candidate_controller):
+        conflicts["cnc_controller"] = {
+            "source": sorted(source_controller), "candidate": sorted(candidate_controller),
+            "rule": "CNC_CONTROLLER_MISMATCH",
+        }
+    source_axes, candidate_axes = axis_counts(source.name), axis_counts(candidate.name)
+    if source_axes and candidate_axes and source_axes.isdisjoint(candidate_axes):
+        conflicts["axis_count"] = {
+            "source": sorted(source_axes), "candidate": sorted(candidate_axes), "rule": "AXIS_COUNT_MISMATCH",
+        }
     source_class = execution_class_marks(source.name)
     candidate_class = execution_class_marks(candidate.name)
     if source_class and candidate_class and source_class.isdisjoint(candidate_class):
@@ -287,6 +379,7 @@ def classify_identity_quality(source: Product, candidate: Product) -> tuple[str,
     property_conflicts, property_warnings, property_evidence = _property_identity_quality(source, candidate)
     warnings = dict(property_warnings)
     supplier_confirmed = _supplier_article_confirmed(source, candidate)
+    execution_confirmed = _execution_code_confirmed(source, candidate)
     evidence: dict[str, Any] = {
         "supplier_specific_article_confirmed": supplier_confirmed,
         "property_comparisons": property_evidence,
@@ -298,6 +391,14 @@ def classify_identity_quality(source: Product, candidate: Product) -> tuple[str,
     category_conflicts, category_comparisons = compare_category_identity(
         source_kind, source.properties, candidate.properties,
     )
+    if execution_confirmed:
+        # The full code already names the execution.  Two diameters under one label are then unclear data, not a doubt
+        # about which machine it is.  A real contradiction still blocks.
+        conflicts, ambiguous = _without_ambiguities(conflicts)
+        property_conflicts = _without_ambiguities(property_conflicts)[0]
+        category_conflicts = _without_ambiguities(category_conflicts)[0]
+        warnings.update({f"AMBIGUOUS_{key}": value for key, value in ambiguous.items()})
+        evidence["manufacturer_execution_code"] = source.manufacturer_execution
     evidence.update({
         "source_product_kind": source_kind,
         "candidate_product_kind": candidate_kind,
@@ -406,6 +507,20 @@ def match_product(source: Product, candidates: Iterable[Product], existing_link:
 
     candidate_list = list(candidates)
 
+    if source.manufacturer_execution:
+        exact = [candidate for candidate in candidate_list if _execution_code_confirmed(source, candidate)]
+        if len(exact) > 1:
+            return MatchResult(
+                "REVIEW", "DUPLICATE_EXECUTION_CODE", 1.0, None,
+                {"manufacturer_execution_code": source.manufacturer_execution,
+                 "candidate_keys": sorted((candidate.key for candidate in exact), key=_evidence_id_order)}, {}, False,
+            )
+        if exact:
+            conflict_class, evidence, conflicts, warnings = classify_identity_quality(source, exact[0])
+            if conflict_class == "IDENTITY_CONFLICT":
+                return MatchResult("CONFLICT", "EXECUTION_CODE_IDENTITY_CONFLICT", 1.0, exact[0].key, evidence, conflicts, False, warnings)
+            return MatchResult("EXACT_MATCH", "MANUFACTURER_EXECUTION_CODE", 1.0, exact[0].key, evidence, {}, True, warnings)
+
     # Supplier articles are namespaced by supplier. They are strong identity
     # evidence only when the supplier-to-property mapping is confirmed.
     if source.supplier_code and source.supplier_article:
@@ -437,6 +552,20 @@ def match_product(source: Product, candidates: Iterable[Product], existing_link:
                 evidence["conflict_class"] = conflict_class
             if warnings:
                 evidence["data_quality_flags"] = sorted(warnings)
+            maker_article = source.manufacturer_article or source.supplier_article
+            same_article = articles_compatible(maker_article, candidate.manufacturer_article)
+            # The dedicated field must not hide another card that carries the same maker's article.
+            rivals = [] if not source.manufacturer_article else [
+                other.key for other in candidate_list if other.key != candidate.key and _same_known_brand(source, other)
+                and articles_compatible(source.manufacturer_article, other.manufacturer_article)
+                and not _identity_conflicts(source, other)]
+            if rivals:
+                return MatchResult("REVIEW", "STRONG_ROUTES_DISAGREE", 1.0, None,
+                                   {**evidence, "candidate_keys": sorted([candidate.key, *rivals], key=_evidence_id_order)}, {}, False, warnings)
+            unconfirmed = [] if same_article else _unconfirmed_execution(source, candidate, title_model=False)
+            if unconfirmed:
+                return MatchResult("REVIEW", "EXECUTION_NOT_CONFIRMED", 1.0, candidate.key,
+                                   {**evidence, "unconfirmed_execution": unconfirmed}, {}, False, warnings)
             return MatchResult("EXACT_MATCH", "SUPPLIER_ARTICLE_EXACT", 1.0,
                                candidate.key, evidence, {}, True, warnings)
 
@@ -477,6 +606,12 @@ def match_product(source: Product, candidates: Iterable[Product], existing_link:
                      "conflict_class": semantic_class},
                     {"semantic_identity": semantic_evidence["semantic_identity_contradictions"]}, False,
                 )
+            unconfirmed = _unconfirmed_execution(source, row[0], title_model=True)
+            if source.manufacturer_execution:
+                unconfirmed.append("manufacturer_execution_code")
+            if unconfirmed:
+                return MatchResult("REVIEW", "EXECUTION_NOT_CONFIRMED", round(row[5], 4), row[0].key,
+                                   {**semantic_evidence, "brand_equal": True, "model_equal": True, "unconfirmed_execution": unconfirmed}, {}, False)
         return MatchResult(status, method, confidence, row[0].key,
                            {"brand_equal": row[3], "model_equal": row[4], "manufacturer_article_equal": row[2], "name_similarity": round(row[5], 4)}, {}, True)
     if len(strong) > 1:

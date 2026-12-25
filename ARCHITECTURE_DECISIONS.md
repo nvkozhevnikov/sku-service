@@ -222,3 +222,18 @@ Accepted for development 2026-12-24. Code: `universal_supplier/site_catalog/`, `
 5. **One web process is assumed**, as for the price-list scheduler; the database lock still allows only one refresh.
 
 **Engine edits (change the engine fingerprint once):** `automatic_matching.py`, `link_checks.py`, `control_plane/{web,access_policy,admin_store}.py`, `price_lists/site_reader.py` (one more `*.list` method), the new package and route.
+
+## ADR-033 — A link is automatic only when the exact execution is proven
+
+Accepted for development 2026-12-25 (ТЗ 23.12, step 5). Rules and reasons: [docs/MATCHING_RULES.md](docs/MATCHING_RULES.md), section «Exact execution». No migration.
+
+1. **The maker's full execution code is an identifier of its own.** CNC1 prints it (`VMC1160.F.11/15.10.20.P`). It is compared literally: normalizing would merge different executions. A code without its card never falls back to an automatic brand+model link.
+2. **An article of a foreign brand says nothing.** It is neither a match nor a conflict, and it does not stop the search by name. This holds only when both brands are known.
+3. **Counted parts are not a model** («3-х осевой», «21 шпиндель»). The axis count became an explicit execution mark instead: 3 axes against 4 is a conflict.
+4. **One supplier, one product per site card.** A newcomer never joins a card that a saved link holds. Among newcomers only a single exact number wins. Saved links are never moved.
+5. **Stated by one side only means a person decides.** Power, controller or axis count without confirmation gives REVIEW, not CONFLICT.
+6. **Two site cards with one article go to a person** instead of the one that happens to hold the supplier's field.
+
+**Engine edits (change the engine fingerprint once):** `sterbrust_matching/{matching,product_identity}.py`, `universal_supplier/{matching_input,matching_service,automatic_matching}.py`.
+
+**Known limits.** The shared-target rule sees the current batch and all saved links, not proposals of earlier batches. Stored CNC1 cards get the code only at the next CNC1 collection; until then they stay in review.

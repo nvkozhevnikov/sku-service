@@ -194,11 +194,14 @@ def test_shared_runtime_preview_and_authorized_apply_use_identical_plans(monkeyp
     monkeypatch.delenv('STERBRUST_RC_MATCHING_APPLY_APPROVED',raising=False)
     if apply:monkeypatch.setenv('STERBRUST_RC_MATCHING_APPLY_APPROVED','YES')
     result=service.run_post_ingest(cfg,'partner_st',['old','new'])
-    assert result['total']==2 and result['by_source']['partner_st']['AUTO']==2
+    # Both products fit card 1. The saved link keeps it; the newcomer goes to a person (ADR-033).
+    counts=result['by_source']['partner_st']
+    assert result['total']==2 and counts['AUTO']==1 and counts['REVIEW']==1
+    assert result['reasons']['partner_st']['REVIEW:TARGET_SHARED_BY_SUPPLIER']==1
     assert result['matching_applied'] is apply
     assert len(calls)==int(apply)
     assert checked==([(1,'1')] if apply else [])      # a saved link is only re-checked, and a preview stores nothing
-    if apply:assert calls[0]['source_external_id']=='new'
+    if apply:assert calls[0]['source_external_id']=='new' and calls[0]['auto_accepted']=='FALSE'
 
 
 def _run(run_id, identity=None, status='partial', runtime=False, entry='run'):

@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from sterbrust_matching.matching import Product
 from sterbrust_matching.normalization import brand_evidenced_by_name
-from sterbrust_matching.product_identity import OWN_MODEL, classify_model_role, identity_properties, own_model_for_identity
+from sterbrust_matching.product_identity import OWN_MODEL, classify_model_role, identity_properties, own_model_for_identity, without_counted_parts
 from .models import CategoryNode, ProductCard
 
 
@@ -56,7 +56,7 @@ def matching_product(card: Mapping) -> Product:
     _, enrichment, identity, _ = _evidence(card)
     name = str(card.get('name') or '')
     category = matching_category(card)
-    stored_model = str(identity.get('raw_model') or enrichment.get('model_raw') or '').strip()
+    stored_model = without_counted_parts(identity.get('raw_model') or enrichment.get('model_raw')).strip()
     series = observed_series_parent(card)
     model = ''
     if (stored_model and identity.get('model_status') == 'SOURCE_MODEL_OBSERVED'
@@ -64,7 +64,7 @@ def matching_product(card: Mapping) -> Product:
             and classify_model_role(name, category, stored_model).role == OWN_MODEL):
         model = stored_model
     if not model and not series:
-        model = own_model_for_identity(name, category)
+        model = own_model_for_identity(without_counted_parts(name), category)
     if not model and not series:
         model = classify_model_role(name, category, stored_model).own_model if stored_model else ''
     kind = enrichment.get('product_kind') or {}
@@ -75,6 +75,7 @@ def matching_product(card: Mapping) -> Product:
     return Product(key=str(card.get('external_id') or ''), name=name,
         supplier_code=str(card.get('supplier_code') or ''), supplier_article=sku,
         manufacturer_article=sku if identity.get('manufacturer_article_explicit') is True else '',
+        manufacturer_execution=str(enrichment.get('manufacturer_execution_code') or '').strip(),
         brand=str(card.get('brand') or '').strip() or str(enrichment.get('source_brand') or '').strip() or brand_evidenced_by_name(name),
         model=model, product_kind=str(kind or ''), category=category, properties=properties)
 
