@@ -623,7 +623,7 @@ def test_a_changed_neighbour_price_stops_the_run(w):
     assert plan["run"]["stop_code"] == "SIDE_EFFECT" and len(w.site.updates) == 1 and any(l["event"] == "ALERT" for l in w.journal(plan))
 
 
-# ------------------------------------------------------------------ the parent of an offer: the site recalculates it (ADR-034)
+# ------------------------------------------------------------------ the parent of an offer: the site recalculates it (ADR-035)
 
 def family(w, *offers, parent="1000", **rule):
     """A product with offers ``(price on the site, new price or None, in stock)``.  Returns ``(plan, parent id, offer ids)``."""

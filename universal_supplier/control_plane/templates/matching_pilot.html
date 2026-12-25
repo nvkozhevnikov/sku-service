@@ -1,0 +1,36 @@
+{% extends 'base.html' %}
+{% block content %}
+{% macro site(id, name) %}{% if id %}<b>{{id}}</b>{% if name %}<br><small>{{name}}</small>{% endif %}{% else %}—{% endif %}{% endmacro %}
+<a class="back" href="/suppliers/{{item.id}}">← {{item.name}}</a>
+<div class="pagehead"><div><span class="eyebrow">КАТАЛОГ И СВЯЗИ</span><h2>Проба сопоставления: {{item.name}}</h2>
+<p>В пробе программа сама записывает новые связи только для товаров из списка. Остальные найденные связи она показывает здесь и не записывает.</p></div>
+<span class="badge {{'ok' if not pilot.active}}">{{'Идёт проба' if pilot.active else 'Без ограничения'}}</span></div>
+{% if request.query_params.get('saved') %}<p class="notice" role="status">Сохранено. Настройка действует со следующего сопоставления этого поставщика.</p>{% endif %}
+{% if pilot.changed_at %}<p>Изменено {{pilot.changed_at|msk}}{% if pilot.changed_by %}, {{pilot.changed_by}}{% endif %}.</p>{% endif %}
+{% if pilot.active %}
+<section class="panel"><h3>Товары в пробе: {{pilot.listed|length}}</h3>
+{% if pilot.listed %}<div class="tablewrap"><table><thead><tr><th>Товар поставщика</th><th>Код</th><th>Связь с карточкой сайта</th></tr></thead><tbody>
+{% for p in pilot.listed %}<tr><td><a href="{{p.source_url}}" target="_blank" rel="noopener noreferrer">{{p.name}}</a></td><td>{{p.external_id}}</td>
+<td>{% if p.linked_id %}{{site(p.linked_id, p.linked_name)}}{% elif p.found_id %}найдена карточка {{p.found_id}}, запишет следующий сбор{% else %}пока нет{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p>Список пуст: программа ничего не записывает сама, только показывает.</p>{% endif %}</section>
+{% endif %}
+{% if can_change %}<form method="post" action="/suppliers/{{item.id}}/matching-pilot">
+<input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="revision" value="{{pilot.id}}"><input type="hidden" name="action" value="pilot">{% endif %}
+{% if pilot.active %}<section class="panel"><h3>Найдены, но не записаны: {{pilot.held|length}}</h3>
+{% if pilot.held %}{% if can_change %}<p>Отметьте товары, которые нужно добавить в пробу.</p>{% endif %}
+<div class="tablewrap"><table><thead><tr>{% if can_change %}<th>В пробу</th>{% endif %}<th>Товар поставщика</th><th>Код</th><th>Карточка сайта</th><th>Как найдена</th><th>Когда</th></tr></thead><tbody>
+{% for h in pilot.held if h.external_id not in pilot.external_ids %}<tr>{% if can_change %}<td><input type="checkbox" name="product" value="{{h.external_id}}" aria-label="Добавить {{h.name}}"></td>{% endif %}
+<td><a href="{{h.source_url}}" target="_blank" rel="noopener noreferrer">{{h.name}}</a></td><td>{{h.external_id}}</td><td>{{site(h.found_id, h.found_name)}}</td>
+<td>{{ {'SUPPLIER_ARTICLE_EXACT':'артикул поставщика','MANUFACTURER_EXECUTION_CODE':'код исполнения','MANUFACTURER_IDENTIFIER':'артикул производителя','BRAND_MODEL':'бренд и модель'}.get(h.match_method, h.match_method) }}</td><td>{{h.found_at|msk}}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p>Пока пусто. Список появится после следующего сбора поставщика.</p>{% endif %}</section>{% endif %}
+{% if can_change %}<section class="panel"><h3>{{'Изменить список' if pilot.active else 'Начать пробу'}}</h3>
+<label>Код товара у поставщика или адрес его страницы, по одному в строке. Не больше {{max_products}}.
+<textarea name="more" rows="8">{{pilot.external_ids|join('\n')}}</textarea></label>
+<p>Список можно оставить пустым. Тогда сбор только покажет найденные связи.</p>
+<button>{{'Сохранить список' if pilot.active else 'Включить пробу'}}</button></section></form>
+{% if pilot.active %}<section class="panel"><h3>Закончить пробу</h3>
+<form method="post" action="/suppliers/{{item.id}}/matching-pilot"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="revision" value="{{pilot.id}}"><input type="hidden" name="action" value="full">
+<label><input type="checkbox" name="confirm" value="true" required> Я проверил пробу. Следующий сбор может сам записать все точные связи этого поставщика, сейчас их найдено {{pilot.held|length}}</label>
+<button class="secondary">Снять ограничение</button></form></section>{% endif %}
+{% else %}<p>Изменить пробу может администратор.</p>{% endif %}
+{% endblock %}

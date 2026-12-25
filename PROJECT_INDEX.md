@@ -34,7 +34,7 @@ ARCHITECTURE_DECISIONS.md.
 ## Publisher and supply channels (2026-12-17, stages E0, E0b and E1)
 
 - [docs/PUBLISHER.md](docs/PUBLISHER.md): module, switches (all off), grants, deploy steps. Spec: [docs/TZ_PUBLISHER_MCP.md](docs/TZ_PUBLISHER_MCP.md).
-- [docs/PUBLISHER_PRICES.md](docs/PUBLISHER_PRICES.md): E2.1, prices over REST: administrator guide, executor, deploy steps (ADR-030, ADR-031, ADR-034, migrations 032 and 035, `publisher/prices/`).
+- [docs/PUBLISHER_PRICES.md](docs/PUBLISHER_PRICES.md): E2.1, prices over REST: administrator guide, executor, deploy steps (ADR-030, ADR-031, ADR-035, migrations 032 and 035, `publisher/prices/`).
   Decisions: ADR-028, ADR-029, addendum to ADR-025. Not deployed; nothing writes to a site.
 - `publisher/` (domain rules, `SiteTarget`, MCP manifest, panel pages), `supply_channels/` (connectors, readers, profiles, load into `offers`),
   migrations 028, 029 and 031, `config/runtime_grants_publisher.json`; E1: `publisher/mcp_server.py` (MCP, read only), `publisher/mcp_tools.py`, `publisher/sources/`, `publisher/clients.py`.
