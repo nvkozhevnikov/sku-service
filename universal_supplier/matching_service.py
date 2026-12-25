@@ -14,7 +14,7 @@ from sterbrust_matching.normalization import (
     article_lookup_key, brand_evidenced_by_name, model_identity_evidence, normalize_brand, normalize_model,
     normalized_name, model_tokens, normalize_model_strict,
 )
-from sterbrust_matching.product_identity import identity_properties, own_model_for_identity, classify_model_role, OWN_MODEL, property_values
+from sterbrust_matching.product_identity import identity_properties, own_model_for_identity, classify_model_role, OWN_MODEL, property_values, without_counted_parts
 
 from .models import ProductCard
 from .matching_input import matching_product
@@ -33,6 +33,7 @@ class RegistryContext:
 
 @lru_cache(maxsize=100000)
 def _visible_own_model(name: str, category: str) -> str:
+    name = without_counted_parts(name)
     if classify_model_role(name, category).role != OWN_MODEL:
         return ''
     model = own_model_for_identity(name, category)
@@ -217,6 +218,15 @@ def _source(card: ProductCard) -> Product:
     return matching_product(card.as_jsonable())
 
 
+def _foreign_article(source: Product, row: dict) -> bool:
+    """Short articles repeat between makers: Battipav 9000 is not the compressor Aurora 9000.
+
+    Such a card says nothing about our product.  It must neither make a conflict nor stop the search by name.
+    """
+    ours, theirs = normalize_brand(source.brand), normalize_brand(row["brand"])
+    return bool(ours and theirs and ours != theirs)
+
+
 def _candidates(source: Product, registry: RegistryContext) -> list[dict]:
     article = article_lookup_key(source.supplier_article)
     ids = set(registry.identifier_index.get((source.supplier_code, article), [])) if article else set()
@@ -231,7 +241,11 @@ def _candidates(source: Product, registry: RegistryContext) -> list[dict]:
         # Candidate discovery only. The existing matcher checks article syntax,
         # brand, model, execution and properties before any AUTO acceptance.
         manufacturer_article = article_lookup_key(source.manufacturer_article)
-        ids.update(registry.manufacturer_identifier_index.get(manufacturer_article, []))
+        ids.update(key for key in registry.manufacturer_identifier_index.get(manufacturer_article, [])
+                   if not _foreign_article(source, registry.products[key]))
+    if source.manufacturer_execution:
+        # A lossy key only finds the cards; the matcher compares the printed codes literally.
+        ids.update(registry.manufacturer_identifier_index.get(article_lookup_key(source.manufacturer_execution), []))
     model = normalize_model(source.model, source.brand)
     if model:
         ids.update(registry.by_model.get(model, []))

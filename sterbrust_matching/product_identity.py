@@ -194,6 +194,53 @@ def optimum_title_articles(name: object) -> frozenset[str]:
     )
 
 
+_AXIS_COUNT = re.compile(r"(?iu)(?<![\w.,/-])\d+\s*-?\s*(?:[хx]|ти|и|ми)?\s*-?\s*(?:осев|координатн)\w*")
+_SPINDLE_NOUN = re.compile(r"(?iu)(?<=\d)\s+шпиндел(?:ь|я|ей)\b")
+
+
+def without_counted_parts(name: object) -> str:
+    """The title without words that count parts of the machine.
+
+    "3-х осевой" gave the model "3x" and "Boring 21 шпиндель" the model "Boring 21 шпиндель".  The axis count goes away
+    whole; a number before "шпиндель" is kept, it can be the model itself.
+    """
+    return _SPINDLE_NOUN.sub("", _AXIS_COUNT.sub(" ", str(name or "")))
+
+
+_AXIS_WORDS = {"двух": 2, "трех": 3, "четырех": 4, "пяти": 5, "шести": 6}
+_AXES = re.compile(r"(?<![\w.,/-])(\d)\s*-?\s*(?:[хx]|ти|и|ми)?\s*-?\s*(?:осев|координатн)\w*"
+                   r"|\b(" + "|".join(_AXIS_WORDS) + r")\s*-?\s*(?:осев|координатн)\w*"
+                   r"|\b(?:числ|количеств)\w*\s+(?:управляемых\s+)?(?:осей|координат)\D{0,12}(\d)\b")
+
+
+def axis_counts(text: object) -> frozenset[int]:
+    """"3-х осевой", "трехосевой" and "Количество осей: 3" all say three axes."""
+    return frozenset(int(digit or prop or _AXIS_WORDS[word])
+                     for digit, word, prop in _AXES.findall(normalize_text(text).replace("ё", "е")))
+
+
+_CONTROLLERS = tuple((family, re.compile(pattern)) for family, pattern in (
+    ("fanuc", r"\bfanuc\b"), ("siemens", r"\bsiemens\b|\bsinumerik\b|\b8[024]8\s?d"),
+    ("hnc", r"\bhc?nc(?:[- ]?\d+\w*)?\b"), ("cto", r"\b[цc][тt][оo]\b"), ("syntec", r"\bsyntec\b"), ("gsk", r"\bgsk\b"),
+    ("mitsubishi", r"\bmitsubishi\b"), ("heidenhain", r"\bheidenhain\b"), ("fagor", r"\bfagor\b"),
+    ("esa", r"\besa[- ]?\d{3}\b"), ("delem", r"\bdelem\b|\bda[- ]?\d{2}t?\b"), ("dsp", r"\bdsp\b"),
+    ("ruida", r"\bruida\b|\bруида\b"),
+))
+_TITLE_POWER = re.compile(r"(?<![\w.,/])(\d+(?:[.,]\d+)?)\s*(квт|kw|вт|w)(?!\w)")
+
+
+def controller_families(text: object) -> frozenset[str]:
+    """CNC controllers printed in the text.  Two controllers are two executions of one machine."""
+    normalized = normalize_text(text)
+    return frozenset(family for family, pattern in _CONTROLLERS if pattern.search(normalized))
+
+
+def title_power_watts(text: object) -> frozenset[int]:
+    """Power printed with its unit: "1500W" and "1,5 кВт" are the same mark."""
+    return frozenset(round(float(value.replace(",", ".")) * (1000 if unit in {"квт", "kw"} else 1))
+                     for value, unit in _TITLE_POWER.findall(normalize_text(text)))
+
+
 def execution_class_marks(text: object) -> frozenset[str]:
     """Precision and universal are different executions, not spelling variants."""
     normalized = normalize_text(text)

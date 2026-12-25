@@ -178,6 +178,47 @@ def plan_card(card, registry: RegistryContext, existing=None, *, active=True,
             "ACCEPT_EXACT" if bucket == "AUTO" else "RECORD_PROPOSAL"}
 
 
+SHARED_TARGET = "TARGET_SHARED_BY_SUPPLIER"
+# These methods compare a number of the exact product. Brand and model alone can fit several executions.
+_NUMBER_METHODS = frozenset({"SUPPLIER_ARTICLE_EXACT", "MANUFACTURER_EXECUTION_CODE", "MANUFACTURER_IDENTIFIER"})
+
+
+def hold_shared_targets(plans, contexts):
+    """Two products of one supplier may not take one site card automatically.
+
+    A saved link is never moved: a newcomer to its card goes to a person. Among newcomers the only one found by an
+    exact number wins; with equal proof all of them go to a person.
+    """
+    owners = {}
+    for external, link in contexts.items():
+        target = str((link or {}).get("sterbrust_product_id") or "")
+        if target:
+            owners.setdefault(target, []).append(str(external))
+    claims = {}
+    for index, plan in enumerate(plans):
+        if plan["write_action"] == "ACCEPT_EXACT":
+            claims.setdefault(str(plan["decision"]["sterbrust_product_id"]), []).append(index)
+    result = list(plans)
+    for target, indexes in claims.items():
+        linked = owners.get(target, [])
+        if not linked and len(indexes) == 1:
+            continue
+        by_number = [i for i in indexes if plans[i]["reason"] in _NUMBER_METHODS]
+        winner = by_number[0] if not linked and len(by_number) == 1 else None
+        claimants = sorted({*linked, *(plans[i]["source_external_id"] for i in indexes)})
+        for i in indexes:
+            if i == winner:
+                continue
+            decision = plans[i]["decision"]
+            evidence = json.loads(decision.get("evidence") or "{}")
+            evidence["underlying_matcher_decision"] = {"status": decision["status"], "method": decision["match_method"]}
+            evidence["shared_target"] = {"claimants": claimants, "linked": sorted(linked)}
+            result[i] = {**plans[i], "bucket": "REVIEW", "reason": SHARED_TARGET, "write_action": "RECORD_PROPOSAL",
+                         "decision": {**decision, "status": "REVIEW", "match_method": SHARED_TARGET, "auto_accepted": "FALSE",
+                                      "evidence": json.dumps(evidence, ensure_ascii=False)}}
+    return result
+
+
 def summarize(plans):
     sources = {}
     reasons = {}
@@ -265,6 +306,7 @@ def run_post_ingest(config, supplier_code, external_ids=None):
             plans = [plan_card(c, registry, contexts.get(c.external_id),
                                stable_identity=c.external_id not in unstable,timings=timings)
                      for c in selected_cards]
+            plans = hold_shared_targets(plans, contexts)
         persisted = Counter()
         link_checks = Counter()
         affected = []
