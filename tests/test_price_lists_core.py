@@ -420,6 +420,48 @@ def test_rows_joined_by_a_double_article_are_one_machine():
     assert mixed.status == CONFLICT and mixed.price_rub is None and mixed.reasons == ["DUPLICATE_DIFFERENT_MODELS"]
 
 
+def repeated(*rows, card="Станок KD700ZL"):
+    """Rows ``(name, price, hidden)`` of one article against one site card; prices are rubles."""
+    sheets = {"Листообработка": ([HEADER, *([None, "ЛО 1", name, price, None, None] for name, price, _ in rows)],
+                                 [number for number, row in enumerate(rows, start=2) if row[2]]),
+              "ТФГ": ([HEADER], ()), "Отрезные станки": ([HEADER], ())}
+    return merge(parse(kami_book(sheets)).records, [site("product", 7, "ЛО 1", 90, name=card)], [], None, replace(KAMI_PROFILE, price_currency="RUB"))
+
+
+K = "KD700ZL станок"
+
+
+@pytest.mark.parametrize("rows,price,ignored", [
+    ([(K, 100, False), (K, 150, True)], 100, True),                               # the hidden row is dearer and still loses
+    ([(K, 150, True), (K, 100, False)], 100, True),                               # the order means nothing
+    ([(K, 100, False), (K, 80, True)], 100, True),
+    ([(K, 100, False), (K, 120, False), (K, 150, True)], 120, True),              # the higher of the visible ones
+    ([(K, 100, False), (K, 100, True)], 100, False),
+    ([(K, 100, True), (K, 150, True)], 150, False),                               # nothing visible: the higher hidden price
+    ([(K, 100, True)], 100, False)])
+def test_a_visible_row_wins_over_a_hidden_one(rows, price, ignored):
+    [row] = repeated(*rows).rows
+    assert row.status == UPDATE and row.price_rub == Decimal(price)
+    assert ("HIDDEN_PRICE_IGNORED" in row.warnings) is ignored and len(row.record.rows) == len(rows)
+    assert ("DUPLICATE_PRICE_MAX_TAKEN" in row.warnings) is (price in (120, 150))
+
+
+@pytest.mark.parametrize("printed,reason", [("по запросу", P_NO_PRICE), (0, ZERO_PRICE), (None, P_NO_PRICE)])
+def test_a_visible_row_without_a_price_is_not_filled_from_a_hidden_one(printed, reason):
+    result = repeated((K, 150, True), (K, printed, False))
+    [row] = result.rows
+    assert row.status == NO_PRICE and row.price_rub is None and row.reasons == [reason] and "HIDDEN_PRICE_IGNORED" in row.warnings
+    assert row.record.price_rows[0].price.raw != 150 and kda_rows(result) == ([], [])
+
+
+def test_a_hidden_row_of_another_machine_still_stops_the_card():
+    rows = [(K, 100, False), ("KD900 станок", 150, True)]
+    [row] = repeated(*rows, card="Станок").rows
+    assert row.status == CONFLICT and row.price_rub is None and row.reasons == ["DUPLICATE_DIFFERENT_MODELS"]
+    assert repeated(*rows).rows[0].price_rub == Decimal(100)
+    assert repeated(*rows, card="Станок KD900").rows[0].price_rub == Decimal(150)          # its only row is the hidden one
+
+
 def test_a_double_article_never_guesses_between_cards_or_machines():
     [two_cards] = several([("МК 1 / МК 2", "A1 станок", 100)], [(1, "МК 1", 90), (2, "МК 2", 90)]).rows
     assert two_cards.status == CONFLICT and two_cards.target is None and two_cards.reasons == ["SITE_ARTICLE_NOT_UNIQUE"]
