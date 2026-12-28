@@ -23,6 +23,7 @@ PRICE_ERRORS = {AMBIGUOUS, INVALID}
 DIFFERENT_MODELS = "DUPLICATE_DIFFERENT_MODELS"
 MODEL_BY_CARD = "DUPLICATE_MODEL_BY_CARD"        # several machines share the article, the site card names one of them
 SEVERAL_ARTICLES = "SEVERAL_ARTICLES"            # one machine is printed under several articles: «МК 490590 / МС 506225»
+HIDDEN_PRICE_IGNORED = "HIDDEN_PRICE_IGNORED"  # a hidden row has another price; the visible row decides
 
 
 class BatchBlocked(ValueError):
@@ -75,6 +76,11 @@ class RowError:
     detail: str = ""
 
 
+def deciding_rows(rows: list[PriceRow]) -> list[PriceRow]:
+    """The rows that may give the price: the visible ones, and the hidden ones only when nothing else is there (ADR-039)."""
+    return [row for row in rows if not row.hidden] or rows
+
+
 @dataclass
 class ArticleRecord:
     key: str
@@ -95,6 +101,10 @@ class ArticleRecord:
     @property
     def hidden_only(self) -> bool:
         return all(row.hidden for row in self.rows)
+
+    @property
+    def price_rows(self) -> list[PriceRow]:
+        return deciding_rows(self.rows)
 
     @property
     def total(self) -> int | None:
@@ -380,13 +390,14 @@ def build_records(groups: list[list[PriceRow]], profile: PriceProfile) -> list[A
     for items in groups:
         items = sorted(items, key=lambda r: (order.get(normalize_sheet_name(r.sheet), 99), r.row))
         keys = tuple(dict.fromkeys(key for row in items for key in row.keys))
-        valid = [row for row in items if row.price.state == VALID]
+        deciding = deciding_rows(items)
+        valid = [row for row in deciding if row.price.state == VALID]
         warnings: list[str] = []
         if valid:
             best = max(valid, key=lambda r: (r.price.value, -order.get(normalize_sheet_name(r.sheet), 99), -r.row))
             state, price, source = VALID, best.price.value, best
         else:
-            states = {row.price.state for row in items}
+            states = {row.price.state for row in deciding}
             state = next(s for s in (INVALID, AMBIGUOUS, ZERO_PRICE, NO_PRICE) if s in states)
             price, source = None, None
         reserve, reserve_conflict = _agree([row.reserve for row in items])
@@ -396,6 +407,8 @@ def build_records(groups: list[list[PriceRow]], profile: PriceProfile) -> list[A
             prices = {row.price.value for row in valid}
             if len(prices) > 1:
                 warnings.append("DUPLICATE_PRICE_MAX_TAKEN")
+            if len(deciding) < len(items) and any(row.hidden and row.price.state == VALID and row.price.value != price for row in items):
+                warnings.append(HIDDEN_PRICE_IGNORED)
             if len({model for row in items if (model := model_of(row.name))}) > 1:
                 warnings.append(DIFFERENT_MODELS)
         if reserve_conflict or kimry_conflict:
@@ -406,7 +419,7 @@ def build_records(groups: list[list[PriceRow]], profile: PriceProfile) -> list[A
             warnings.append("HIDDEN_ROW")
         if len(keys) > 1:
             warnings.append(SEVERAL_ARTICLES)
-        name_row = source or items[0]
+        name_row = source or deciding[0]
         records.append(ArticleRecord(keys[0], name_row.article, name_row.name, items, state, price, source,
                                      reserve, kimry, warnings, keys))
     records.sort(key=lambda r: (order.get(normalize_sheet_name(r.rows[0].sheet), 99), r.rows[0].row))

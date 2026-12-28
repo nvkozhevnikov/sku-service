@@ -300,10 +300,26 @@ Accepted for development 2026-12-28. Changes the matching of KAMI-shaped price l
 **Why.** Run 22 left KAMI cards without a price link for two reasons. KAMI and the site print two articles in one field («МК 490590 / МС 506225»), and SKU treated the field as one unknown article. Four more cards had the right article, but the supplier card of the whole series was linked to another site card, and SKU stopped with a conflict.
 
 1. **A cell may hold several articles.** Separators are `/ \ , ;` and a line break. Every part must be an article of the profile, otherwise the row stays an error. A part without letters takes the prefix before it when the number of digits is equal: «МС 347186, 517028».
-2. **Rows that share an article are one machine,** also through a row that prints both. The old rules for repeated rows apply: the higher price, hidden rows included, and different models stop the card (ADR-036).
+2. **Rows that share an article are one machine,** also through a row that prints both. The old rules for repeated rows apply: the higher price, and different models stop the card (ADR-036). Hidden rows: see ADR-039.
 3. **The site field is read in the same way.** Any of its articles finds the card.
 4. **No guessing.** Articles of one machine on two site cards give `SITE_ARTICLE_NOT_UNIQUE`. Two separate machines on one site card give `SITE_CARD_TWO_MACHINES`; neither price is used.
 5. **The article of the site card is stronger than the saved link of the supplier card.** When no linked supplier card confirms the target, the row keeps the warning `SUPPLIER_LINK_POINTS_ELSEWHERE`.
 6. **A person approves such a price.** The plan item is yellow with the single-approval flag `link_differs` (code `LINK_DIFFERS` when nothing else asks for a review). Neither «все готовые» nor a standing permission covers it. The saved link itself is not changed.
 
 **Engine edit (changes the engine fingerprint once):** `universal_supplier/price_lists/parse.py`, `merge.py`, `output.py`. The rule works after the price list is processed again.
+
+## ADR-039 — A visible price row wins over a hidden one
+
+Accepted for development 2026-12-28. Changes the price choice among repeated rows of KAMI-shaped price lists (`price_lists/parse.py`). Replaces «the higher price, hidden rows included» of ADR-038, point 2. No migration.
+
+**Why.** KAMI hides rows, probably the outdated ones. SKU took the highest price of all rows of a machine, so a hidden row could set the price although a visible row was there.
+
+1. **Visible rows decide.** When a machine has at least one visible row, only the visible rows give the price; the highest of them is taken.
+2. **Hidden rows are the fallback.** They give the price only when every row of the machine is hidden.
+3. **A visible row without a usable price means no price.** The price of a hidden row is not put in its place.
+4. **The difference is shown.** `HIDDEN_PRICE_IGNORED` says that a hidden row has another price.
+5. **Checks still read every row.** Different models under one article stop the card as before (ADR-036), after which the rule works inside the machine that the card names. Joining rows by article (ADR-038) and the stock are not changed.
+
+The price wizard (`generic_match.py`) is not affected: there a repeated code with another price goes to a person.
+
+**Engine edit (changes the engine fingerprint once):** `universal_supplier/price_lists/parse.py`, `output.py`. The rule works after the price list is processed again.
