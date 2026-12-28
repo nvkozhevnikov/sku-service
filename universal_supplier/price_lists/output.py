@@ -21,6 +21,8 @@ WARNING_LABELS = {
     "DUPLICATE_STOCK_CONFLICT": "у дублей разные остатки, остаток не взят",
     "DUPLICATE_DIFFERENT_MODELS": "под одним артикулом разные модели",
     "DUPLICATE_MODEL_BY_CARD": "под одним артикулом разные модели: взята строка с моделью карточки сайта",
+    "SEVERAL_ARTICLES": "у станка несколько артикулов",
+    "SUPPLIER_LINK_POINTS_ELSEWHERE": "связь в SKU ведёт на другой товар: взята карточка с этим артикулом",
     "ZERO_PRICE": "цена 0 в прайсе",
     "HIDDEN_ROW": "строка скрыта в прайсе",
     "SUPPLIER_CARD_MULTIPLE_CODES": "у карточки поставщика несколько кодов",
@@ -36,10 +38,11 @@ REASON_LABELS = {
     "SITE_PRICE_EMPTY": "на сайте нет цены", "TARGET_PARENT_HAS_OFFERS": "у товара есть ТП, но нет ТП с этим артикулом",
     "DUPLICATE_DIFFERENT_MODELS": "под одним артикулом в прайсе разные модели, по названию карточки сайта станок не определён: цена не берётся",
     "SITE_ARTICLE_NOT_UNIQUE": "артикул у нескольких товаров сайта",
+    "SITE_CARD_TWO_MACHINES": "у карточки сайта артикулы двух разных станков прайса",
     "SUPPLIER_LINK_POINTS_ELSEWHERE": "связь в SKU указывает на другой товар сайта",
 }
 ERROR_LABELS = {
-    "ARTICLE_MISSING": "нет артикула", "ARTICLE_COMPOSITE": "составной артикул — не делится автоматически",
+    "ARTICLE_MISSING": "нет артикула", "ARTICLE_COMPOSITE": "в ячейке несколько значений, и не все они артикулы",
     "ARTICLE_NO_PREFIX": "артикул без буквенного префикса", "ARTICLE_FORMAT": "артикул не по формату",
     "AMBIGUOUS_PRICE_FORMAT": "неоднозначный формат цены", "INVALID_PRICE": "неверная цена",
     "QTY_INVALID": "остаток не число", "QTY_NEGATIVE": "отрицательный остаток", "QTY_FRACTIONAL": "дробный остаток",

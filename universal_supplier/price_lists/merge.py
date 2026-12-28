@@ -9,7 +9,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from .fx import FxRate, convert, round_price
-from .parse import DIFFERENT_MODELS, MODEL_BY_CARD, VALID, ZERO_PRICE, ArticleRecord, article_key, group_records, model_of, names_model
+from .parse import (DIFFERENT_MODELS, MODEL_BY_CARD, VALID, ZERO_PRICE, ArticleRecord, article_key, build_records, model_of, names_model,
+                    split_articles)
 from .profile import PriceProfile
 
 UPDATE = "UPDATE"
@@ -20,6 +21,10 @@ PRICE_ONLY = "PRICE_ONLY"
 PARENT_WITH_OFFERS = "PARENT_WITH_OFFERS"
 CONFLICT = "CONFLICT"
 NOT_IN_PRICE = "NOT_IN_PRICE"
+
+# reasons and warnings of a link
+LINK_ELSEWHERE = "SUPPLIER_LINK_POINTS_ELSEWHERE"      # the saved link of the supplier card leads to another site card
+TWO_MACHINES = "SITE_CARD_TWO_MACHINES"                # one site card carries the articles of two separate price rows
 
 STATUS_LABELS = {
     UPDATE: "Обновить цену", NO_CHANGE: "Без изменений", NO_PRICE: "Нет цены в прайсе",
@@ -47,6 +52,10 @@ class SiteItem:
     @property
     def key(self) -> str:
         return article_key(self.article)
+
+    def keys(self, pattern: str) -> tuple[str, ...]:
+        """Every article of the field: one card may carry «МК 490590 / МС 506225»."""
+        return tuple(map(article_key, split_articles(self.article, pattern))) or (self.key,)
 
 
 @dataclass(frozen=True)
@@ -114,6 +123,14 @@ def _index(items, key_func) -> dict[str, list]:
     return index
 
 
+def _matches(index: dict[str, list], keys) -> list:
+    """What any of the articles leads to, each item once."""
+    found = []
+    for key in keys:
+        found.extend(item for item in index.get(key, []) if not any(item is seen for seen in found))
+    return found
+
+
 def resolve_target(matches: list[SiteItem]) -> tuple[str | None, SiteItem | None, str]:
     """(status override or None, target, reason)."""
     if not matches:
@@ -139,7 +156,8 @@ def record_of_card(record: ArticleRecord, target: SiteItem, profile: PriceProfil
     named = {model for model in models if names_model(target.name, model)}
     if "" in models or len(named) != 1:
         return None
-    chosen = group_records([row for row, model in zip(record.rows, models) if model in named], profile)[0]
+    chosen = build_records([[row for row, model in zip(record.rows, models) if model in named]], profile)[0]
+    chosen.key, chosen.keys = record.key, record.keys
     chosen.warnings = list(dict.fromkeys(["DUPLICATE_ARTICLE", MODEL_BY_CARD, *chosen.warnings]))
     return chosen
 
@@ -151,7 +169,8 @@ def merge(records: list[ArticleRecord], site_items: list[SiteItem], supplier_ite
     min_change = profile.decimal("min_change_ratio")
     jump = profile.decimal("jump_ratio")
     mismatch = profile.decimal("supplier_site_mismatch_ratio")
-    site_index = _index(site_items, lambda item: [item.key])
+    site_keys = {id(item): item.keys(profile.article_pattern) for item in site_items}
+    site_index = _index(site_items, lambda item: site_keys[id(item)])
     by_id = {(item.kind, item.id): item for item in site_items}
     supplier_index = _index(supplier_items, lambda item: {article_key(code) for code in item.codes})
     blockers: list[tuple[str, str]] = []
@@ -163,11 +182,11 @@ def merge(records: list[ArticleRecord], site_items: list[SiteItem], supplier_ite
         blockers.append(("FX_RATE_MISSING", profile.price_currency))
 
     for record in records:
-        price_keys.add(record.key)
+        price_keys.update(record.keys)
         row = MergedRow(record.key, record.article, "", record=record)
         row.warnings.extend(record.warnings)
-        row.site_matches = site_index.get(record.key, [])
-        row.supplier_matches = supplier_index.get(record.key, [])
+        row.site_matches = _matches(site_index, record.keys)
+        row.supplier_matches = _matches(supplier_index, record.keys)
         if len(row.supplier_matches) == 1:
             row.supplier = row.supplier_matches[0]
             if len(row.supplier.codes) > 1:
@@ -183,11 +202,10 @@ def merge(records: list[ArticleRecord], site_items: list[SiteItem], supplier_ite
             if target.kind == "offer" and target.parent_id is not None:
                 row.parent = by_id.get(("product", target.parent_id))
             allowed = {target.id} | ({target.parent_id} if target.parent_id else set())
-            for supplier in row.supplier_matches:
-                if supplier.linked_site_ids and not set(supplier.linked_site_ids) & allowed:
-                    status, row.target = CONFLICT, None
-                    row.reasons.append("SUPPLIER_LINK_POINTS_ELSEWHERE")
-                    break
+            links = [set(supplier.linked_site_ids) for supplier in row.supplier_matches if supplier.linked_site_ids]
+            if links and not any(link & allowed for link in links):
+                # The article on the site card is the stronger proof (ADR-038).  A person approves each such price.
+                row.warnings.append(LINK_ELSEWHERE)
         if status is None and row.target is not None and DIFFERENT_MODELS in record.warnings:
             if chosen := record_of_card(record, row.target, profile):
                 row.warnings = chosen.warnings + [w for w in row.warnings if w not in record.warnings]
@@ -238,10 +256,21 @@ def merge(records: list[ArticleRecord], site_items: list[SiteItem], supplier_ite
         row.status = status
         rows.append(row)
 
+    # A site card with the articles of two separate machines: neither price is safe.
+    owners: dict[tuple[str, int], list[MergedRow]] = {}
+    for row in rows:
+        if row.target is not None:
+            owners.setdefault((row.target.kind, row.target.id), []).append(row)
+    for shared in owners.values():
+        if len(shared) > 1:
+            for row in shared:
+                row.status, row.price_exact, row.price_rub, row.change_ratio = CONFLICT, None, None, None
+                row.reasons.append(TWO_MACHINES)
+
     missing_runs: dict[str, int] = {}
     seen_missing = set()
     for item in site_items:
-        if item.key in price_keys or not item.key:
+        if not item.key or price_keys.intersection(site_keys[id(item)]):
             continue
         runs = previous_missing.get(item.key, 0) + 1
         missing_runs[item.key] = runs
