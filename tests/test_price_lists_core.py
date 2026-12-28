@@ -16,7 +16,7 @@ from universal_supplier.price_lists.merge import (CONFLICT, NEW_CANDIDATE, NO_CH
                                                   disappeared, merge)
 from universal_supplier.price_lists.output import KDA_OFFER_HEADER, KDA_PRODUCT_HEADER, build_kda, build_summary, kda_rows
 from universal_supplier.price_lists.parse import (AMBIGUOUS, INVALID, NO_PRICE as P_NO_PRICE, VALID, ZERO_PRICE,
-                                                  BatchBlocked, article_key, names_model, parse_price, parse_qty, parse_sheets)
+                                                  BatchBlocked, article_key, names_model, parse_price, parse_qty, parse_sheets, split_articles)
 from universal_supplier.price_lists.profile import KAMI_PROFILE, PriceProfile, normalize_sheet_name
 from universal_supplier.price_lists.workbook import WorkbookError, check_xlsx_bytes, read_sheets
 
@@ -167,7 +167,7 @@ def test_kami_workbook_is_parsed_by_header_not_by_position():
     counters = result.sheets["Листообработка"]
     assert counters["header_row"] == 1 and counters["group_rows"] == 1 and counters["hidden_products"] == 1
     errors = {(e.sheet, e.row): e.code for e in result.errors}
-    assert errors[("Листообработка", 6)] == "ARTICLE_COMPOSITE"
+    assert ("Листообработка", 6) not in errors                                   # «ЛО 496181 / 504262»: two articles of one machine
     assert errors[("Листообработка", 7)] == "ARTICLE_NO_PREFIX"
     assert errors[("Листообработка", 10)] == AMBIGUOUS
     assert errors[("Отрезные станки", 4)] == "QTY_INVALID"
@@ -373,14 +373,59 @@ def test_threshold_jump_currency_and_inactive():
     assert empty.rows[0].status == UPDATE and "SITE_PRICE_EMPTY" in empty.rows[0].reasons
 
 
-def test_supplier_link_must_agree_and_supplier_price_is_compared():
+def test_the_article_of_the_card_wins_over_the_saved_link_and_supplier_price_is_compared():
     items = [site("product", 1, "МК 437505", "1500000")]
-    wrong = run_merge(items, [SupplierItem(5, ("МК 437505",), linked_site_ids=(99,))])
-    assert wrong.rows[0].status == CONFLICT and "SUPPLIER_LINK_POINTS_ELSEWHERE" in wrong.rows[0].reasons
+    other = run_merge(items, [SupplierItem(5, ("МК 437505",), linked_site_ids=(99,))]).rows[0]
+    assert other.status == UPDATE and other.target.id == 1 and "SUPPLIER_LINK_POINTS_ELSEWHERE" in other.warnings and not other.reasons
+    # two supplier cards, the series and the machine: one of them confirms the target
+    pair = [SupplierItem(5, ("МК 437505", "МК 1"), linked_site_ids=(99,)), SupplierItem(6, ("МК 437505",), linked_site_ids=(1,))]
+    assert "SUPPLIER_LINK_POINTS_ELSEWHERE" not in run_merge(items, pair).rows[0].warnings
     ok = run_merge(items, [SupplierItem(5, ("МК 437505", "МК 1"), price_rub=Decimal("1400000"), linked_site_ids=(1,))])
     row = ok.rows[0]
     assert row.status == UPDATE and "SUPPLIER_SITE_PRICE_MISMATCH" in row.warnings
     assert "SUPPLIER_CARD_MULTIPLE_CODES" in row.warnings
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("МК 490590 / МС 506225", ("МК 490590", "МС 506225")), ("МС 480745\nМС 503116", ("МС 480745", "МС 503116")),
+    ("МС 347186, 517028", ("МС 347186", "МС 517028")), ("МК 490800 \\ 501771", ("МК 490800", "МК 501771")),
+    ("МК 1 / МК 1", ("МК 1",)), ("МК 490590 / 12", ()), ("508336 / МК 490590", ()), ("МК 490590 / аналог", ()), ("МК 490590 /", ()), ("", ())])
+def test_several_articles_in_one_cell(raw, expected):
+    assert split_articles(raw, KAMI_PROFILE.article_pattern) == expected
+
+
+def several(rows, cards, **kwargs):
+    """Rows ``(article, name, price)`` of the first sheet against site cards ``(id, article, price)``; prices are rubles."""
+    sheets = {"Листообработка": ([HEADER, *([None, a, name, price, None, None] for a, name, price in rows)], ()),
+              "ТФГ": ([HEADER], ()), "Отрезные станки": ([HEADER], ())}
+    return merge(parse(kami_book(sheets)).records, [site("product", i, a, price) for i, a, price in cards], [], None,
+                 replace(KAMI_PROFILE, price_currency="RUB"), **kwargs)
+
+
+@pytest.mark.parametrize("printed,card", [("МК 490590", "МК 490590 / МС 506225"), ("МС 506225", "МК 490590 / МС 506225"),
+                                          ("МК 490590 / МС 506225", "МС 506225"), ("МК 490590 \\ 506225", "МК 490590 / МК 506225")])
+def test_any_article_of_the_cell_finds_the_card(printed, card):
+    result = several([(printed, "BS 220FH станок", 195782)], [(102006, card, 206981)], previous_missing={"МК490590/МС506225": 4})
+    [row] = result.rows                                                            # the card is not reported as missing as well
+    assert row.status == UPDATE and row.target.id == 102006 and row.price_rub == Decimal(195782) and result.missing_runs == {}
+
+
+def test_rows_joined_by_a_double_article_are_one_machine():
+    rows = [("МС 347186", "CUT-400CSAF станок (TOPWAY)", 117000), ("МС 517028", "CUT-400CSAF станок", 100), ("МС 347186, 517028", "CUT-400CSAF станок", 138050)]
+    for order in (rows, rows[::-1]):
+        [row] = several(order, [(116911, "МС 347186", 1)]).rows
+        assert row.price_rub == Decimal(138050) and {"SEVERAL_ARTICLES", "DUPLICATE_PRICE_MAX_TAKEN"} <= set(row.warnings)
+        assert len(row.record.rows) == 3
+    mixed = several([rows[0], ("МС 347186, 517028", "CUT-500CSAF станок", 138050)], [(116911, "МС 347186", 1)]).rows[0]
+    assert mixed.status == CONFLICT and mixed.price_rub is None and mixed.reasons == ["DUPLICATE_DIFFERENT_MODELS"]
+
+
+def test_a_double_article_never_guesses_between_cards_or_machines():
+    [two_cards] = several([("МК 1 / МК 2", "A1 станок", 100)], [(1, "МК 1", 90), (2, "МК 2", 90)]).rows
+    assert two_cards.status == CONFLICT and two_cards.target is None and two_cards.reasons == ["SITE_ARTICLE_NOT_UNIQUE"]
+    result = several([("МК 1", "A1 станок", 100), ("МК 2", "A1 станок", 200)], [(1, "МК 1 / МК 2", 90)])
+    assert [(r.status, r.price_rub, r.reasons) for r in result.rows] == [(CONFLICT, None, ["SITE_CARD_TWO_MACHINES"])] * 2
+    assert kda_rows(result) == ([], []) and result.counters["kda_products"] == 0
 
 
 def test_mass_supplier_mismatch_is_a_run_warning():

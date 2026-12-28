@@ -292,3 +292,18 @@ Accepted for development 2026-12-25. Extends ADR-030, which allowed changes of e
 6. **No rollback and no delete.** There is no previous price, and the write webhook gets no right to delete. A person removes a wrong first price in Bitrix. SKU then reports `SITE_DRIFT` and does not create it again.
 
 **Needs the site.** The limiter `Sterbrust\Rest\PublisherUser` must allow `catalog.price.add` for type 1, RUB, a positive price and a product without prices. Until then the site refuses and the run stops with `AUTH_ERROR` or `REST_ERROR`; nothing changes.
+
+## ADR-038 — Several articles in one cell, and the article of the card wins over the saved link
+
+Accepted for development 2026-12-28. Changes the matching of KAMI-shaped price lists (`price_lists/parse.py`, `merge.py`). No migration.
+
+**Why.** Run 22 left KAMI cards without a price link for two reasons. KAMI and the site print two articles in one field («МК 490590 / МС 506225»), and SKU treated the field as one unknown article. Four more cards had the right article, but the supplier card of the whole series was linked to another site card, and SKU stopped with a conflict.
+
+1. **A cell may hold several articles.** Separators are `/ \ , ;` and a line break. Every part must be an article of the profile, otherwise the row stays an error. A part without letters takes the prefix before it when the number of digits is equal: «МС 347186, 517028».
+2. **Rows that share an article are one machine,** also through a row that prints both. The old rules for repeated rows apply: the higher price, hidden rows included, and different models stop the card (ADR-036).
+3. **The site field is read in the same way.** Any of its articles finds the card.
+4. **No guessing.** Articles of one machine on two site cards give `SITE_ARTICLE_NOT_UNIQUE`. Two separate machines on one site card give `SITE_CARD_TWO_MACHINES`; neither price is used.
+5. **The article of the site card is stronger than the saved link of the supplier card.** When no linked supplier card confirms the target, the row keeps the warning `SUPPLIER_LINK_POINTS_ELSEWHERE`.
+6. **A person approves such a price.** The plan item is yellow with the single-approval flag `link_differs` (code `LINK_DIFFERS` when nothing else asks for a review). Neither «все готовые» nor a standing permission covers it. The saved link itself is not changed.
+
+**Engine edit (changes the engine fingerprint once):** `universal_supplier/price_lists/parse.py`, `merge.py`, `output.py`. The rule works after the price list is processed again.

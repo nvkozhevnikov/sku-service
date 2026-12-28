@@ -82,7 +82,7 @@ def load_rates(candidates: list[Candidate], rule: RuleSettings, transport, now: 
     return rates, evidence, failed
 
 
-WRITING = ("READY", "THRESHOLD_REVIEW", "REGIONAL_DIFFERS", "FIRST_PRICE")
+WRITING = ("READY", "THRESHOLD_REVIEW", "REGIONAL_DIFFERS", "LINK_DIFFERS", "FIRST_PRICE")
 
 
 def foresee_parents(reader: PriceReader, writing: Mapping[t.TargetRef, Row], base_group: int) -> dict[t.TargetRef, dict]:
@@ -205,6 +205,8 @@ def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSe
                 detail = codes.text("REGIONAL_DIFFERS") if differs else ""
             elif differs:
                 code = "REGIONAL_DIFFERS"
+            elif _link_differs(group):
+                code = "LINK_DIFFERS"
             else:
                 code = "READY"
         for number, row in enumerate(group):
@@ -234,7 +236,9 @@ def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSe
                                         for r in lead.regional]
                 evidence["regional_missing"] = sorted(set(rule.regional_groups) - {r.group_id for r in lead.regional})
             flags = {"READY": (), "THRESHOLD_REVIEW": (t.BIG_DELTA,), "REGIONAL_DIFFERS": (t.REGIONAL_DIFFERS,),
-                     "FIRST_PRICE": (t.FIRST_PRICE,)}[code]
+                     "LINK_DIFFERS": (), "FIRST_PRICE": (t.FIRST_PRICE,)}[code]
+            if _link_differs(group):
+                flags = (*flags, t.LINK_DIFFERS)
             items.append(Item(ref, None if lead.old is None else price_text(lead.old), price_text(lead.new), "green" if code == "READY" else "yellow", flags, evidence,
                               fingerprint(lead.evidence["base"], snapshot.ref, *evidence.get("regional", ()))))
             for row in group:
@@ -262,6 +266,11 @@ def build(q, reader: PriceReader, rule: RuleSettings, rules: Mapping[str, RuleSe
     plan.content_sha256 = fingerprint([(i.ref, i.old, i.new, i.readiness, i.evidence) for i in items],
                                       [(r.candidate.source_ref, r.code, r.new, r.old) for r in rows], rule.as_dict(), blockers)
     return plan
+
+
+def _link_differs(group: list[Row]) -> bool:
+    """The card was found by its article while the saved link of the supplier card leads elsewhere (ADR-038)."""
+    return any(row.candidate.evidence.get("link_differs") for row in group)
 
 
 def _judge_parent(lead: Row, prices: list[dict] | None, rule: RuleSettings) -> tuple[str, str]:

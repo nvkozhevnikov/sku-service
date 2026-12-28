@@ -173,6 +173,22 @@ def test_an_article_of_two_machines_is_blocked_and_never_written(w):
     assert w.write(plan)["status"] == "verified" and [u[0] for u in w.site.updates] == [good]
 
 
+def test_a_card_found_by_article_against_the_saved_link_needs_its_own_tick(w):
+    """ADR-038: the article on the site card wins, but a person sees that the saved link leads elsewhere."""
+    odd, good = w.next_id(), w.next_id()
+    w.site.product(odd); w.site.product(good)
+    source = w.kami_list([("МТ487496", "UPDATE", odd, "1100"), ("A", "UPDATE", good, "1100")])
+    w.conn.execute("UPDATE price_run_rows SET warnings = '[\"SUPPLIER_LINK_POINTS_ELSEWHERE\"]' WHERE run_id = %s AND article_key = 'МТ487496'", (source["run"],))
+    rule = w.rule(source)
+    plan = w.check(rule)
+    assert plan["summary"]["codes"] == {"LINK_DIFFERS": 1, "READY": 1} and plan["summary"]["buckets"]["review"] == 1
+    item = next(i for i in w.panel.items(plan["id"]) if i["target_ref_id"] == str(odd))
+    assert item["readiness"] == "yellow" and item["flags"] == ["link_differs"]
+    assert w.write(plan)["status"] == "verified" and [u[0] for u in w.site.updates] == [good]          # «все готовые» leaves it out
+    plan = w.check(rule)
+    assert w.write(plan, [i["id"] for i in w.panel.items(plan["id"])])["status"] == "verified" and w.site.base(odd) == "1100.00"
+
+
 # ------------------------------------------------------------------ BASE, MSK and SPB together
 
 def regional(w, base="1000", msk="1000", spb="1000", price="1100", **values):

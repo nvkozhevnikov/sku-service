@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any, Iterable, Mapping
 
 from universal_supplier.link_checks import link_conflict_sql
+from universal_supplier.price_lists.merge import LINK_ELSEWHERE
 from universal_supplier.price_lists.parse import DIFFERENT_MODELS
 
 from ..domain import types as t
@@ -306,7 +307,8 @@ class PriceListSource:
             review_url=f"/prices/{self.code}/links" if generic else f"/prices/{self.code}/runs/{run['id']}",
             candidates=tuple({"kind": k, "id": i, "name": "", "url": ""} for k, _, i in (str(x).partition(":") for x in row["refs"]) if i),
             evidence={"price_run": run["id"], "sha256": run["source_sha256"], "profile_version": run["profile_version_id"], "fx": run["fx"],
-                      "sheet": row.get("sheet", ""), "row": row.get("source_row")})
+                      "sheet": row.get("sheet", ""), "row": row.get("source_row"),
+                      **({"link_differs": True} if LINK_ELSEWHERE in (row["warnings"] or []) else {})})
 
 
 def source_for(q, scope: str):

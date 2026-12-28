@@ -22,6 +22,7 @@ PRICE_ERRORS = {AMBIGUOUS, INVALID}
 # one article stands on rows of different machines: no price may be taken from any of them
 DIFFERENT_MODELS = "DUPLICATE_DIFFERENT_MODELS"
 MODEL_BY_CARD = "DUPLICATE_MODEL_BY_CARD"        # several machines share the article, the site card names one of them
+SEVERAL_ARTICLES = "SEVERAL_ARTICLES"            # one machine is printed under several articles: «МК 490590 / МС 506225»
 
 
 class BatchBlocked(ValueError):
@@ -58,6 +59,10 @@ class PriceRow:
     price: ParsedPrice
     reserve: ParsedQty
     kimry: ParsedQty
+    keys: tuple[str, ...] = ()  # every article of the cell; ``key`` is the first of them
+
+    def __post_init__(self):
+        self.keys = self.keys or (self.key,)
 
 
 @dataclass
@@ -82,6 +87,10 @@ class ArticleRecord:
     reserve: int | None
     kimry: int | None
     warnings: list[str] = field(default_factory=list)
+    keys: tuple[str, ...] = ()  # every article of the machine; ``key`` is the first of them
+
+    def __post_init__(self):
+        self.keys = self.keys or (self.key,)
 
     @property
     def hidden_only(self) -> bool:
@@ -106,6 +115,25 @@ class ParseResult:
 
 def article_key(value: str) -> str:
     return re.sub(r"\s+", "", str(value)).upper().replace("Ё", "Е")
+
+
+def split_articles(raw: str, pattern: str | re.Pattern) -> tuple[str, ...]:
+    """The articles of one cell: «МК 490590 / МС 506225» -> (МК 490590, МС 506225).  () when any part is not an article.
+
+    A part without letters takes the prefix of the article before it, if it has as many digits: «МС 347186, 517028».
+    """
+    result: list[str] = []
+    for part in re.split(r"[/\\,;\r\n]+", str(raw)):
+        text = re.sub(r"\s+", " ", part).strip()
+        if result and re.fullmatch(r"\d+", text):
+            letters, digits = re.fullmatch(r"(\D*)(.*)", result[-1]).groups()
+            if len(digits) == len(text):
+                text = letters + text
+        if not re.fullmatch(pattern, text):
+            return ()
+        if article_key(text) not in map(article_key, result):
+            result.append(text)
+    return tuple(result)
 
 
 def _text(value) -> str:
@@ -248,7 +276,8 @@ def parse_sheets(sheets: list[SheetData], all_names: list[str], profile: PricePr
                 continue
             counter["rows"] += 1
             display = re.sub(r"\s+", " ", raw_article).strip()
-            if not pattern.fullmatch(display):
+            articles = (display,) if pattern.fullmatch(display) else split_articles(raw_article, pattern)
+            if not articles:
                 if not has_data:
                     counter["group_rows"] += 1
                     continue
@@ -261,8 +290,9 @@ def parse_sheets(sheets: list[SheetData], all_names: list[str], profile: PricePr
             price = parse_price(_cell(values, cols["price"]), profile.no_price_phrases)
             reserve = parse_qty(_cell(values, cols["reserve"]))
             kimry = parse_qty(_cell(values, cols["kimry"]))
-            item = PriceRow(sheet.name, row.number, row.hidden, display, article_key(display),
-                            _text(_cell(values, cols["name"])), price, reserve, kimry)
+            keys = tuple(map(article_key, articles))
+            item = PriceRow(sheet.name, row.number, row.hidden, " / ".join(articles), keys[0],
+                            _text(_cell(values, cols["name"])), price, reserve, kimry, keys)
             rows.append(item)
             for code in (price.state if price.state in PRICE_ERRORS else "", reserve.error, kimry.error):
                 if code:
@@ -323,14 +353,33 @@ def _agree(values: list[ParsedQty]) -> tuple[int | None, bool]:
     return None, len(known) > 1
 
 
-def group_records(rows: list[PriceRow], profile: PriceProfile) -> list[ArticleRecord]:
-    order = {name: position for position, name in enumerate(profile.sheets)}
-    groups: dict[str, list[PriceRow]] = {}
+def _machines(rows: list[PriceRow]) -> list[list[PriceRow]]:
+    """Rows that share an article stand together, also through a row that prints both articles."""
+    groups: list[tuple[set[str], list[PriceRow]]] = []
     for row in rows:
-        groups.setdefault(row.key, []).append(row)
+        keys, items = set(row.keys), [row]
+        apart = []
+        for group in groups:
+            if group[0] & keys:
+                keys |= group[0]
+                items = group[1] + items
+            else:
+                apart.append(group)
+        groups = [*apart, (keys, items)]
+    return [items for _, items in groups]
+
+
+def group_records(rows: list[PriceRow], profile: PriceProfile) -> list[ArticleRecord]:
+    return build_records(_machines(rows), profile)
+
+
+def build_records(groups: list[list[PriceRow]], profile: PriceProfile) -> list[ArticleRecord]:
+    """One record per group of rows."""
+    order = {name: position for position, name in enumerate(profile.sheets)}
     records = []
-    for key, items in groups.items():
-        items.sort(key=lambda r: (order.get(normalize_sheet_name(r.sheet), 99), r.row))
+    for items in groups:
+        items = sorted(items, key=lambda r: (order.get(normalize_sheet_name(r.sheet), 99), r.row))
+        keys = tuple(dict.fromkeys(key for row in items for key in row.keys))
         valid = [row for row in items if row.price.state == VALID]
         warnings: list[str] = []
         if valid:
@@ -355,8 +404,10 @@ def group_records(rows: list[PriceRow], profile: PriceProfile) -> list[ArticleRe
             warnings.append("ZERO_PRICE")
         if any(row.hidden for row in items):
             warnings.append("HIDDEN_ROW")
+        if len(keys) > 1:
+            warnings.append(SEVERAL_ARTICLES)
         name_row = source or items[0]
-        records.append(ArticleRecord(key, name_row.article, name_row.name, items, state, price, source,
-                                     reserve, kimry, warnings))
+        records.append(ArticleRecord(keys[0], name_row.article, name_row.name, items, state, price, source,
+                                     reserve, kimry, warnings, keys))
     records.sort(key=lambda r: (order.get(normalize_sheet_name(r.rows[0].sheet), 99), r.rows[0].row))
     return records
