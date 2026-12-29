@@ -202,14 +202,14 @@ def test_mirror_needs_a_successful_check_before_it_is_enabled_or_used(db):
     db.store.save_supplier_domains(db.supplier, form, 0, db.actor)
     with pytest.raises(ValueError, match='Сначала проверьте'):
         db.store.activate_supplier_domain(db.supplier, 'www.stanki.ru', 1, db.actor)
-    db.seed(1)
+    db.seed(1, 2, 3)
     path = db.path('m1')
     from universal_supplier.control_plane.source_discovery import root_urls
     catalogue = source_access.swap_host(root_urls('kami')[0], 'www.stanki.ru')
     good = {MIRROR+'/robots.txt': ROBOTS, catalogue: (200, None, CATEGORY)}
-    # The three newest cards are read; other scratch cards may be among them.
-    db.c.execute("UPDATE source_products SET last_success_at=now()-interval '1 day' WHERE supplier_id=%s AND external_id<>%s",
-                 (db.supplier, 'site:'+db.number(1)))
+    # The three newest cards are read: cards left by other suites are made older.
+    db.c.execute("UPDATE source_products SET last_success_at=now()-interval '1 day' WHERE supplier_id=%s AND external_id<>ALL(%s)",
+                 (db.supplier, ['site:'+db.number(n) for n in (1, 2, 3)]))
     newest = db.c.execute("""SELECT p.external_id,p.canonical_url FROM source_products p JOIN offers o ON o.source_product_id=p.id
         WHERE p.supplier_id=%s ORDER BY (o.price IS NOT NULL) DESC,p.last_success_at DESC NULLS LAST,p.id LIMIT 3""", (db.supplier,)).fetchall()
     cards = {MIRROR+u.split('.ru', 1)[1]: card(u.split('.ru', 1)[1], ext.split(':')[1], MIRROR) for ext, u in newest}

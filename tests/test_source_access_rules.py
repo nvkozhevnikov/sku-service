@@ -13,8 +13,13 @@ NOW = datetime.now(timezone.utc)
 PRIMARY, MIRROR = 'kami-stanki.ru', 'www.stanki.ru'
 
 
+def checked(host=MIRROR, **extra):
+    """Checked at NOW: a slow suite must not turn the check into a future one."""
+    return confirmed(host, **{'check': {'ok': True, 'checked_at': NOW.isoformat()}, **extra})
+
+
 def crawl(**domains):
-    return {'source_access': {'domains': {'preferred': PRIMARY, 'failover': True, 'mirrors': [confirmed()], **domains}}}
+    return {'source_access': {'domains': {'preferred': PRIMARY, 'failover': True, 'mirrors': [checked()], **domains}}}
 
 
 def config(**domains):
@@ -60,7 +65,7 @@ def test_domain_of_the_next_run(runs, host):
 
 def test_failover_needs_the_switch_and_a_fresh_check():
     stale = confirmed(check={'ok': True, 'checked_at': (NOW-timedelta(days=8)).isoformat()})
-    for value in (config(failover=False), config(mirrors=[stale]), config(mirrors=[confirmed(enabled=False)]),
+    for value in (config(failover=False), config(mirrors=[stale]), config(mirrors=[checked(enabled=False)]),
                   config(mirrors=[confirmed(check={'ok': False, 'checked_at': NOW.isoformat()})])):
         assert access.choose_active(value, [failed(PRIMARY)], NOW)['host'] == PRIMARY
 
@@ -76,7 +81,7 @@ def test_changed_job_copy_is_refused():
 def test_unknown_mirror_and_regional_site_are_not_enabled():
     for host in ('stanki.kz', 'example.ru'):
         assert not access.adapter_accepts('kami', host)
-        saved = crawl(mirrors=[confirmed(host)])
+        saved = crawl(mirrors=[checked(host)])
         with pytest.raises(ValueError, match='сначала нужно проверить'):
             domains_section('kami', PRIMARY, saved, {'mirrors': [{'host': host, 'enabled': 'true'}]}, NOW)
         with pytest.raises(ValueError, match='Сначала проверьте'):
