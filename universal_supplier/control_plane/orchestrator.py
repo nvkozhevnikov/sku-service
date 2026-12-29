@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
 import logging
 import os
 import threading
@@ -63,10 +64,20 @@ class Orchestrator:
                 error_message=f"UNSUPPORTED_CRAWL_TYPE: {job.adapter_name} does not support {job.crawl_type}",
             )
             return
-        with self.lease_factory(job.domain) as lease:
+        with ExitStack() as locks:
+            lease = locks.enter_context(self.lease_factory(job.domain))
             if not lease.acquired:
                 self.queue.complete(job.id, "skipped_locked", error_message="SAME_DOMAIN_LOCK_NOT_ACQUIRED")
                 return
+            # Every other trusted domain needs its own lock. A busy one is simply
+            # not used by this job: a redirect to it is refused before the request.
+            from universal_supplier.source_access import frozen_access, host_key
+            access = frozen_access(job.settings_snapshot.get('source_input'))
+            extra = {}
+            for host in access['domains']['trusted'][1:] if access else ():
+                other = locks.enter_context(self.lease_factory(host_key(host)))
+                if other.acquired:
+                    extra[host_key(host)] = other
             from .manual_collection import running_manually
             if running_manually(job) and not self.queue.heartbeat(job.id):
                 # A delayed process may acquire the host lock after its queue
@@ -87,23 +98,26 @@ class Orchestrator:
             heart.start()
             try:
                 runner = self.registry.resolve(job.adapter_name)
-                from .source_runtime import LEASED_HOST,LEASE_ALIVE
+                from .source_runtime import LEASED_HOST,LEASED_EXTRA,LEASE_ALIVE
                 token=LEASED_HOST.set(job.domain)
+                extra_token=LEASED_EXTRA.set(frozenset(extra))
                 def alive():
-                    connection=getattr(lease,'connection',None)
-                    if lost.is_set() or not lease.acquired:return False
-                    if connection is None:return True
-                    try:
-                        # SELECT proves the lock-owning session is alive before
-                        # each source request; a closed advisory lease stops I/O.
-                        with connection.cursor() as cursor:cursor.execute('SELECT 1')
-                        return not connection.closed
-                    except Exception:
-                        lost.set();return False
+                    for held in (lease,*extra.values()):
+                        connection=getattr(held,'connection',None)
+                        if lost.is_set() or not held.acquired:return False
+                        if connection is None:continue
+                        try:
+                            # SELECT proves the lock-owning session is alive before
+                            # each source request; a closed advisory lease stops I/O.
+                            with connection.cursor() as cursor:cursor.execute('SELECT 1')
+                            if connection.closed:return False
+                        except Exception:
+                            lost.set();return False
+                    return True
                 lease_token=LEASE_ALIVE.set(alive)
                 try:result = runner(job, self.config)
                 finally:
-                    LEASE_ALIVE.reset(lease_token);LEASED_HOST.reset(token)
+                    LEASE_ALIVE.reset(lease_token);LEASED_EXTRA.reset(extra_token);LEASED_HOST.reset(token)
             except Exception as error:
                 self._complete(job, "failed", error_message=f"{type(error).__name__}: {str(error)[:2000]}")
             else:

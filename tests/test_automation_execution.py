@@ -361,6 +361,8 @@ def test_queue_attempts_cannot_reset_when_postgres_returns_a_different_timezone(
         settings_sha256=digest(settings_for(snap)),limits={'REFRESH':109,'DISCOVERY':109},
         max_discovery_pages=cap['max_discovery_pages'],max_run_duration_seconds=cap['max_run_duration_seconds'])
     monkeypatch.setattr(ex,'ACTIVE',SimpleNamespace(sha='approved',value=v,check=lambda:None))
+    # The scheduler takes its preview inside the signed session (ADR-040).
+    preview=q.preview_source_canary(11,109)
     for offset in (0,3,4):
         result=q.enqueue(11,trigger_type='schedule',crawl_type='full',source_mode='REFRESH',source_limit=109,
             source_preview_sha256=preview['confirmation_sha256'],automation_sha256='approved',

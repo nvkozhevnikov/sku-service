@@ -106,6 +106,7 @@ class HttpResponse:
     redirects: tuple[str, ...] = ()
     transport_url: str | None = None
     headers: dict[str, str] | None = None
+    redirect_statuses: tuple[int, ...] = ()
 
 
 def public_transport_url(url: str) -> str:
@@ -160,23 +161,33 @@ class ProductTargetOutsideBatch(ValueError):
 class UnfollowedProductRedirect(ValueError):
     """A real redirect was refused before dispatching its target."""
 
-    def __init__(self, status: int, target: str) -> None:
-        super().__init__('PRODUCT_REDIRECT_OUTSIDE_BATCH')
+    def __init__(self, status: int, target: str, *, reason: str | None = None, hops=(), location: str = '') -> None:
+        super().__init__(reason or 'PRODUCT_REDIRECT_OUTSIDE_BATCH')
         self.status = status
         self.target_sha256 = hashlib.sha256(target.encode()).hexdigest()
+        # Only a job with frozen redirect rules (ADR-040) fills these fields.
+        self.reason = reason
+        self.hops = tuple(hops)
+        self.location = location
 
 
 class _BoundedRedirectHandler(HTTPRedirectHandler):
     max_redirections = 3
 
     def __init__(self, validator: Callable[[str], None] | None = None,
-                 before_request: Callable[[str], None] | None = None) -> None:
+                 before_request: Callable[[str], None] | None = None, chain=None) -> None:
         super().__init__()
+        self.chain = chain
+        if chain is not None:
+            # The chain owns the limit; urllib's own counter must not cut it short.
+            self.max_redirections = chain.max_hops + 1
         self.redirects: list[str] = []
         self.validator = validator or _validate_public_url
         self.before_request = before_request
 
     def redirect_request(self, request, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        if self.chain is not None:
+            return self._follow_chain(request, fp, code, msg, headers, newurl)
         if len(self.redirects) >= self.max_redirections:
             raise URLError("redirect limit exceeded")
         try:
@@ -191,12 +202,35 @@ class _BoundedRedirectHandler(HTTPRedirectHandler):
             self.before_request(newurl)
         return redirected
 
+    def _follow_chain(self, request, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        """Next hop of the same logical request: decided, validated and paced before it is sent."""
+        from .source_access import RedirectRefused, safe_location
+        try:
+            self.chain.admit(code, newurl)
+        except RedirectRefused as error:
+            raise UnfollowedProductRedirect(code, newurl, reason=error.reason, hops=self.chain.hops,
+                                            location=safe_location(newurl)) from error
+        try:
+            wire = public_transport_url(newurl)
+            self.chain.approved.add(wire)
+            self.validator(newurl)
+            self.validator(wire)
+            redirected = super().redirect_request(request, fp, code, msg, headers, wire)
+            if self.before_request:
+                self.before_request(newurl)
+        except BaseException:
+            self.chain.hops.pop()  # The hop was not sent.
+            raise
+        self.redirects.append(newurl)
+        return redirected
+
 
 class UrllibPublicHttpClient:
     """No cookie jar, no proxy environment and no authentication headers."""
 
     def __init__(self, before_request: Callable[[str], None] | None = None) -> None:
         self.before_request = before_request
+        self.redirect_chain = None
 
     def _get(self, url: str, *, timeout_seconds: float, validator: Callable[[str], None]) -> HttpResponse:
         from .url_safety import validate_public_http_url
@@ -208,7 +242,7 @@ class UrllibPublicHttpClient:
         validator(url)
         wire_url = public_transport_url(url)
         validator(wire_url)
-        redirects = _BoundedRedirectHandler(validator, self.before_request)
+        redirects = _BoundedRedirectHandler(validator, self.before_request, self.redirect_chain)
         opener = build_opener(ProxyHandler({}), redirects, PublicHTTPHandler(), PublicHTTPSHandler())
         request = Request(wire_url, headers={
             "Accept": "text/html,application/xhtml+xml",
@@ -226,8 +260,14 @@ class UrllibPublicHttpClient:
                     redirects=tuple(redirects.redirects),
                     transport_url=response.geturl(),
                     headers={k:response.headers[k] for k in ("Retry-After","Date") if response.headers.get(k)} or None,
+                    redirect_statuses=self.redirect_chain.statuses if self.redirect_chain else (),
                 )
         except HTTPError as error:
+            if self.redirect_chain is not None and error.code in (301, 302, 303, 307, 308):
+                # A redirect without a usable Location: urllib gives it back as an error.
+                error.close()
+                raise UnfollowedProductRedirect(error.code, '', reason='REDIRECT_TARGET_UNSAFE',
+                                                hops=self.redirect_chain.hops) from error
             try:
                 body = _read_bounded(error)
             except (TimeoutError, ConnectionError, http.client.IncompleteRead):
@@ -246,6 +286,7 @@ class UrllibPublicHttpClient:
                 redirects=tuple(redirects.redirects),
                 transport_url=error.geturl() or wire_url,
                 headers={k:error.headers[k] for k in ("Retry-After","Date") if error.headers and error.headers.get(k)} or None,
+                redirect_statuses=self.redirect_chain.statuses if self.redirect_chain else (),
             )
 
     def get(self, url: str, *, timeout_seconds: float) -> HttpResponse:

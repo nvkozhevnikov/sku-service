@@ -13,6 +13,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from universal_supplier.postgres import PostgresConfig
+from universal_supplier.source_access import snapshot_domain
+from .host_fetch import host_key
 
 
 ACTIVE_STATUSES = {"queued", "running"}
@@ -53,7 +55,7 @@ class CrawlJob:
 
     @property
     def domain(self) -> str:
-        return normalized_domain(self.base_url)
+        return snapshot_domain(self.settings_snapshot, normalized_domain(self.base_url))
 
 
 @dataclass(frozen=True)
@@ -119,7 +121,7 @@ class PostgresJobQueue:
                 WHERE status='queued' AND settings_snapshot->'automation'->>'approval_sha256'=%s""",(sha,))
         for supplier_id,job_id in running:self.stop_source(supplier_id,job_id)
 
-    def _canary_preview(self,connection,cursor,supplier_id,supplier,limit,mode='REFRESH',*,discovery_new_only=False):
+    def _canary_preview(self,connection,cursor,supplier_id,supplier,limit,mode='REFRESH',*,discovery_new_only=False,access=None):
         from .source_canary import limit_value,validate_config,validate_connection,build_preview
         limit_value(limit);validate_config(self.config);validate_connection(connection)
         from .automation_execution import ACTIVE
@@ -128,11 +130,22 @@ class PostgresJobQueue:
             if mode!='REFRESH' or limit!=ACTIVE.value['suppliers'][supplier[0]]['limits']['REFRESH']:
                 raise PermissionError('COMMERCIAL_REFRESH_LIMIT_CHANGED')
             return preview(self.config,supplier_id,supplier)
+        if access is None and ACTIVE is None:
+            # Signed automation keeps its own pinned contract; every other new job
+            # freezes the redirect and domain rules that are saved right now.
+            from .source_access_state import freeze_for_job
+            access=freeze_for_job(cursor,supplier_id,supplier[0],supplier[4])
+        if access is not None and mode=='DISCOVERY':
+            from .source_discovery import HOSTS
+            if host_key(access['domains']['active'])!=host_key(HOSTS[supplier[0]]):
+                raise ValueError('Поиск новых товаров работает только на домене, который знает сборщик. Обновление известных карточек доступно.')
         if discovery_new_only:
             from .source_jobs import validate_url
+            # Old addresses of moved cards are known too: they are not new products.
             cursor.execute("""SELECT DISTINCT address.url COLLATE "C"
                 FROM source_products p
-                CROSS JOIN LATERAL (VALUES (p.source_url), (p.canonical_url)) AS address(url)
+                CROSS JOIN LATERAL (SELECT p.source_url UNION SELECT p.canonical_url
+                    UNION SELECT u.url FROM source_product_urls u WHERE u.source_product_id=p.id) AS address(url)
                 WHERE p.supplier_id=%s AND p.active AND p.external_id_is_stable AND address.url IS NOT NULL
                 ORDER BY 1 LIMIT 200001""", (supplier_id,))
             known_rows=cursor.fetchall()
@@ -146,13 +159,17 @@ class PostgresJobQueue:
                     continue
                 known_urls.append(url)
             return build_preview(supplier_id,supplier,[],self.config,limit,mode,
-                                 discovery_known_urls=known_urls)
+                                 discovery_known_urls=known_urls,access=access)
         cursor.execute('''WITH known AS (
             SELECT DISTINCT ON (coalesce(canonical_url,source_url)) id,external_id,coalesce(canonical_url,source_url) AS url
             FROM source_products WHERE supplier_id=%s AND active AND external_id_is_stable
             ORDER BY coalesce(canonical_url,source_url),id)
             SELECT id,external_id,url,count(*) OVER() FROM known ORDER BY id LIMIT %s''',(supplier_id,limit))
-        return build_preview(supplier_id,supplier,cursor.fetchall(),self.config,limit,mode)
+        rows=cursor.fetchall()
+        if access is not None and rows:
+            from .source_access_state import entries_on_host
+            rows=entries_on_host(cursor,supplier[0],rows,access['domains']['active'])
+        return build_preview(supplier_id,supplier,rows,self.config,limit,mode,access=access)
 
     def preview_source_canary(self,supplier_id,limit,mode='REFRESH'):
         from .source_canary import limit_value,validate_config
@@ -189,7 +206,8 @@ class PostgresJobQueue:
         with self._connect() as connection, connection.transaction(), connection.cursor() as cursor:
             validate_connection(connection)
             cursor.execute("""SELECT j.crawl_run_id,j.heartbeat_at,j.lease_expires_at,
-                       j.settings_snapshot->>'domain',s.base_url
+                       j.settings_snapshot->>'domain',
+                       coalesce('https://'||(j.settings_snapshot#>>'{source_input,access,domains,active}'),s.base_url)
                 FROM crawl_jobs j JOIN suppliers s ON s.id=j.supplier_id
                 WHERE j.id=%s AND j.supplier_id=%s AND j.status='running'
                   AND j.lease_expires_at<now() AND j.settings_snapshot ? 'manual_collection'
@@ -256,7 +274,8 @@ class PostgresJobQueue:
         validate_config(self.config)
         with self._connect() as connection, connection.transaction(), connection.cursor() as cursor:
             validate_connection(connection)
-            cursor.execute("""SELECT j.crawl_run_id,j.settings_snapshot->>'domain',s.base_url
+            cursor.execute("""SELECT j.crawl_run_id,j.settings_snapshot->>'domain',
+                       coalesce('https://'||(j.settings_snapshot#>>'{source_input,access,domains,active}'),s.base_url)
                 FROM crawl_jobs j JOIN suppliers s ON s.id=j.supplier_id
                 WHERE j.id=%s AND j.supplier_id=%s AND j.status='stale_failed'
                   AND j.error_message='ORCHESTRATOR_LEASE_EXPIRED_UNCERTAIN_RESULT'
@@ -305,7 +324,7 @@ class PostgresJobQueue:
                 return
             require(actor.id == requested_by, 'Запустить ожидающее задание может только его автор')
             require(source_enabled, 'Источник выключен. Закройте ожидающее задание перед новым запуском')
-            require(normalized_domain(base_url) == snapshot.get('domain'), 'Адрес источника изменился. Закройте ожидающее задание')
+            require(snapshot_domain(snapshot, normalized_domain(base_url)) == snapshot.get('domain'), 'Адрес источника изменился. Закройте ожидающее задание')
             approval = verify(snapshot, key)
             if 'start_by' in approval:
                 require(utcnow() < datetime.fromisoformat(approval['start_by']),
@@ -654,7 +673,7 @@ class PostgresJobQueue:
                 return None
             if job_id is not None:
                 if row[0]!=job_id or not row[9].get('manual_collection'):raise PermissionError('Чужое задание не запускается')
-                if normalized_domain(row[4]) != row[9].get('domain'):
+                if snapshot_domain(row[9], normalized_domain(row[4])) != row[9].get('domain'):
                     raise PermissionError('Домен источника изменился')
                 approval = manual_validator(row[9])
                 if manual_max_parallel is not None and (

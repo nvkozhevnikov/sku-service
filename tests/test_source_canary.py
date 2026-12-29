@@ -77,8 +77,10 @@ class FakeDB:
                 if 'pg_control_system' in self.q:return (TARGET['dbname'],TARGET['system_identifier'],'17.11',TARGET['pgdata'],TARGET['host'],TARGET['port'])
                 if 'FROM suppliers' in self.q:return db.supplier
                 if 'SELECT id FROM crawl_jobs' in self.q:return None
+                if 'FROM source_redirect_settings' in self.q:return None
                 return (44,)
             def fetchall(self):
+                if 'source_runtime,domain' in self.q:return []
                 assert 'WITH known AS' in self.q and 'ORDER BY id LIMIT %s' in self.q
                 return db.rows[:self.args[1]]
         return Connection()

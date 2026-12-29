@@ -33,6 +33,8 @@ ADMIN_ONLY = {
     "/site-catalog/{run_id}/load", "/roles", "/users", "/users/{user_id}/profile", "/users/{user_id}/reset-password",
     '/suppliers/{supplier_id}/parsing','/suppliers/{supplier_id}/parsing/approve-host',
     *PARALLEL_COLLECTION_ROUTES,
+    "/settings/redirects", "/suppliers/{supplier_id}/redirects", "/suppliers/{supplier_id}/domains",
+    "/suppliers/{supplier_id}/domains/check", "/suppliers/{supplier_id}/domains/activate",
     "/suppliers/{supplier_id}/enabled", "/suppliers/{supplier_id}/data-quality-policy",
     "/suppliers/{supplier_id}/missing-policy", "/suppliers/{supplier_id}/matching-pilot", "/scheduler/{supplier_id}", "/rules", "/rules/{rule_id}/active",
     "/properties/canonical", "/properties/profiles", "/properties/profiles/{profile_id}/{canonical_property_id}/remove",

@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import hashlib,json,os,re,threading
 from universal_supplier.kami_checkpoint import write_checkpoint
 from universal_supplier.postgres import SUPPLIER_CONFIGS
+from universal_supplier.source_access import REFUSALS
 from .transport_diagnostics import MANUAL_DISCONNECT, MANUAL_TIMEOUT, MANUAL_TLS_EOF, manual_transport_category, safe_message
 
 STATES=frozenset({'COMMITTED','HTTP_CAPTURED_NOT_COMMITTED','FAILED','NOT_REQUESTED','UNCERTAIN','QUARANTINED'})
@@ -49,6 +50,11 @@ def manual_redirect_receipt(origin,url,job_id,evidence_path,*,legacy=False):
                                   'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'legacy':legacy},
              'isolation':{'category':MANUAL_REDIRECT,'before_ingest':True,
                           'reason':FROZEN_BATCH_REFUSAL if legacy else 'PRODUCT_REDIRECT_OUTSIDE_BATCH'}}
+    redirect={} if legacy else (json.loads(path.read_bytes()).get('diagnostics') or {}).get('redirect') or {}
+    if redirect.get('reason') in REFUSALS:
+        # A job with frozen redirect rules (ADR-040) says exactly why it stopped.
+        receipt['isolation']['reason']=redirect['reason']
+        receipt['redirect']={k:redirect.get(k) for k in ('status','location','hops')}
     if not quarantine_evidence_present(receipt,{'url':url}):
         raise ValueError('MANUAL_REDIRECT_PROOF_REQUIRED')
     return receipt
@@ -108,10 +114,14 @@ def _manual_redirect_proven(receipt,entry):
             and diag['source']==source and diag['request_scope']=='product' and diag['response_available'] is False):
         return False
     if not legacy:
-        redirect=diag['redirect']
+        redirect=diag['redirect'];reason=redirect.get('reason')
+        if reason is not None and (reason not in REFUSALS
+                or receipt.get('redirect')!={k:redirect.get(k) for k in ('status','location','hops')}):
+            return False
+        if receipt['isolation']['reason']!=(reason or 'PRODUCT_REDIRECT_OUTSIDE_BATCH'):return False
         return (diag['wire_outcome']=='REDIRECT_NOT_FOLLOWED'
                 and (error['module'],error['type'],error['message'])==
-                    ('universal_supplier.http_capture','UnfollowedProductRedirect','PRODUCT_REDIRECT_OUTSIDE_BATCH')
+                    ('universal_supplier.http_capture','UnfollowedProductRedirect',reason or 'PRODUCT_REDIRECT_OUTSIDE_BATCH')
                 and redirect['status'] in (301,302,303,307,308)
                 and bool(re.fullmatch(r'[a-f0-9]{64}',redirect['target_sha256'])))
     # Old workers stopped before dispatching the new address. Require both

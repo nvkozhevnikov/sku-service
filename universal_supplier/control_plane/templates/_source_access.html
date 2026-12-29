@@ -1,0 +1,41 @@
+{# Redirects and domains of one supplier (ADR-040). ``access`` is source_access_store.view(). #}
+{% set rule=access.redirects %}{% set dom=access.domains %}{% set editable=current_user.role=='ADMIN' and not control_plane_read_only %}
+<section class="panel" id="redirects"><h3>Редиректы</h3>
+<p><strong>Сейчас действует: {% if not rule.follow or rule.max_hops==0 %}по редиректам не переходить{% else %}до {{rule.max_hops}} переходов на один адрес{% endif %}.</strong>
+ Источник: {{'свои настройки поставщика' if rule.origin=='supplier' else 'общие настройки'}}.{% if access.changed_at %} Изменил: {{access.changed_by or 'система'}}, {{access.changed_at|msk}}.{% endif %}</p>
+<form method="post" action="/suppliers/{{item.id}}/redirects"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="revision" value="{{access.revision}}">
+<label class="collection-check"><input type="radio" name="mode" value="global" {% if rule.origin!='supplier' %}checked{% endif %} {% if not editable %}disabled{% endif %}> Использовать общие настройки ({{'до ' ~ access.global.max_hops if access.global.follow else 'не переходить'}})</label>
+<label class="collection-check"><input type="radio" name="mode" value="custom" {% if rule.origin=='supplier' %}checked{% endif %} {% if not editable %}disabled{% endif %}> Свои настройки</label>
+<div class="collection-range"><label class="collection-check"><input type="checkbox" name="follow" value="true" {% if rule.follow %}checked{% endif %} {% if not editable %}disabled{% endif %}> Следовать редиректам</label>
+<label>Максимум переходов<input type="number" name="max_hops" min="0" max="10" step="1" value="{{rule.max_hops}}" required {% if not editable %}disabled{% endif %}></label></div>
+<p class="form-hint">Новое правило действует для новых запусков. Идущий и продолженный сбор сохраняют прежнее.</p>
+{% if editable %}<button>Сохранить редиректы</button>{% else %}<p>Изменение доступно администратору.</p>{% endif %}</form></section>
+
+<section class="panel" id="domains"><h3>Домены и зеркала</h3>
+<dl><dt>Официальный домен</dt><dd>{{dom.official}}</dd><dt>Рабочий домен</dt><dd>{{dom.preferred}}</dd>
+<dt>Использован в последнем сборе</dt><dd>{% if access.last %}{{access.last.host}} · {{access.last.at|msk}}{% else %}Нет данных{% endif %}</dd>
+<dt>Доступность</dt><dd>{% if not access.last %}Нет данных{% elif access.last.failure %}Сбой: {{domain_failures.get(access.last.failure,access.last.failure)}}{% else %}Сбоя домена не было{% endif %}</dd>
+<dt>Последнее переключение</dt><dd>{% if access.switched %}{{access.switched.host}} · {{access.switched.at|msk}}{% else %}Не было{% endif %}</dd>
+<dt>Следующий новый запуск</dt><dd>{{access.next.host}}{% if access.next.failed_host %} (зеркало вместо {{access.next.failed_host}}){% endif %}</dd>
+<dt>Профиль скорости</dt><dd>{{'Подтверждён в панели' if parsing.host_confirmation_saved else 'Не подтверждён в панели'}}</dd></dl>
+{% if access.proposals %}<div class="notice"><strong>Сайт перенаправлял на неизвестные домены.</strong> Запросы туда не отправлялись.
+<ul>{% for host,count in access.proposals.items() %}<li>{{host}} — адресов: {{count}}</li>{% endfor %}</ul>Если домен принадлежит поставщику, добавьте его в список и проверьте.</div>{% endif %}
+<form method="post" action="/suppliers/{{item.id}}/domains"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="revision" value="{{access.revision}}">
+<label>Официальный домен<input name="official" value="{{dom.official}}" required {% if not editable %}disabled{% endif %}></label>
+<label class="collection-check"><input type="checkbox" name="failover" value="true" {% if dom.failover %}checked{% endif %} {% if not editable %}disabled{% endif %}> Автоматически переходить на проверенное зеркало при сбое домена</label>
+<p class="form-hint">Переход происходит при следующем новом запуске и только при сбое DNS, соединения, сертификата или серии ответов 5xx. Отказ сайта (401, 403, 429), CAPTCHA и запрет robots.txt домен не меняют. Следующие 24 часа запуски остаются на зеркале.</p>
+<div class="tablewrap"><table><thead><tr><th>Зеркало (точный адрес HTTPS)</th><th>Очерёдность</th><th>Включено</th><th>Последняя проверка</th></tr></thead><tbody>
+{% for m in dom.mirrors %}<tr><td><input name="mirror_host_{{loop.index0}}" value="{{m.host}}" aria-label="Зеркало {{loop.index}}" {% if not editable %}disabled{% endif %}>{% if not m.known %}<small>Сборщик не умеет разбирать этот домен.</small>{% endif %}</td>
+<td><input type="number" min="1" max="1000" name="mirror_priority_{{loop.index0}}" value="{{m.priority}}" aria-label="Очерёдность {{m.host}}" {% if not editable %}disabled{% endif %}></td>
+<td><input type="checkbox" name="mirror_enabled_{{loop.index0}}" value="true" aria-label="Включить {{m.host}}" {% if m.enabled %}checked{% endif %} {% if not editable or not (m.fresh and m.known) %}disabled{% endif %}></td>
+<td>{% if m.check %}{{check_reasons.get(m.check.reason,m.check.reason)}} · {{m.check.checked_at|msk}}{% if m.check.ok and not m.fresh %} · устарела{% endif %}{% else %}Не проверялось{% endif %}</td></tr>{% endfor %}
+{% if editable %}<tr><td><input name="mirror_host_{{dom.mirrors|length}}" value="" placeholder="https://example.ru" aria-label="Новое зеркало"></td><td><input type="number" min="1" max="1000" name="mirror_priority_{{dom.mirrors|length}}" value="100" aria-label="Очерёдность нового зеркала"></td><td>После проверки</td><td>—</td></tr>{% endif %}
+</tbody></table></div>
+<p class="form-hint">Очистите адрес, чтобы убрать зеркало. Проверка действует 7 дней.</p>
+{% if editable %}<button>Сохранить домены</button>{% endif %}</form>
+{% if editable %}<div class="tablewrap"><table><thead><tr><th>Домен</th><th>Действия</th></tr></thead><tbody>
+{% for host in [dom.preferred] + dom.mirrors|map(attribute='host')|list %}<tr><td>{{host}}{% if host==dom.preferred %} · рабочий{% if dom.preferred_check %}. {{check_reasons.get(dom.preferred_check.reason,dom.preferred_check.reason)}} · {{dom.preferred_check.checked_at|msk}}{% endif %}{% endif %}</td><td class="actions">
+<form method="post" action="/suppliers/{{item.id}}/domains/check"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="revision" value="{{access.revision}}"><input type="hidden" name="host" value="{{host}}"><button class="secondary">Проверить</button></form>
+{% if host!=dom.preferred %}<form method="post" action="/suppliers/{{item.id}}/domains/activate"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="revision" value="{{access.revision}}"><input type="hidden" name="host" value="{{host}}"><button class="secondary" {% if host!=access.primary and not (dom.mirrors|selectattr("host","equalto",host)|selectattr("fresh")|selectattr("known")|list) %}disabled title="Сначала проверьте домен"{% endif %}>Сделать рабочим</button></form>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div><p class="form-hint">Проверка читает robots.txt, одну страницу каталога и до трёх известных карточек. Она занимает до двух минут и ничего не меняет в товарах.</p>{% endif %}
+</section>

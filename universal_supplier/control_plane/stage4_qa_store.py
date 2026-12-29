@@ -235,6 +235,8 @@ class ReadOnlyStage4QaStore(PostgresControlPlaneStore):
     save_schedule = _write_blocked
     save_data_quality_policy = _write_blocked
     save_missing_policy = _write_blocked
+    save_redirect_settings = save_supplier_redirects = save_supplier_domains = _write_blocked
+    activate_supplier_domain = check_supplier_domain = _write_blocked
 
 
 def stage4_qa_store_from_env() -> ReadOnlyStage4QaStore | None:

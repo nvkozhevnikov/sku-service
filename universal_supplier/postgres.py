@@ -339,12 +339,13 @@ class PostgresRepository:
                     else:
                         next_raw = dict(card.raw_data)
                     next_raw["_commercial_projection_region"] = region
+                    moved = runtime.address if runtime else None
                     cursor.execute(
                         """UPDATE source_products SET sku=%s,name=%s,source_url=%s,canonical_url=%s,raw_data=%s::jsonb,
                            last_seen_at=%s,last_success_at=%s,
                            last_changed_at=CASE WHEN %s THEN %s ELSE last_changed_at END,active=true,missed_crawls=0,
                            last_http_status=%s,updated_at=now() WHERE id=%s""",
-                        (card.sku, card.name, card.requested_url, card.canonical_url,
+                        (card.sku, card.name, moved.source_url if moved else card.requested_url, card.canonical_url,
                          json.dumps(next_raw, ensure_ascii=False), observed_at, observed_at,
                          runtime.product_changed if runtime else card.supplier_code != 'kami' or kami_content_changed, observed_at,
                          card.http_status, source_product_id),
@@ -360,7 +361,8 @@ class PostgresRepository:
                        (supplier_id,external_id,external_id_is_stable,sku,name,source_url,canonical_url,raw_data,
                         first_seen_at,last_seen_at,last_success_at,last_changed_at,active,missed_crawls,last_http_status)
                        VALUES (%s,%s,true,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,true,0,%s) RETURNING id""",
-                    (supplier_id, card.external_id, card.sku, card.name, card.requested_url, card.canonical_url,
+                    (supplier_id, card.external_id, card.sku, card.name,
+                     runtime.address.source_url if runtime and runtime.address else card.requested_url, card.canonical_url,
                      json.dumps(next_raw, ensure_ascii=False), observed_at, observed_at, observed_at, observed_at,
                      card.http_status),
                 )
@@ -1003,6 +1005,7 @@ class PostgresRepository:
             """SELECT d.products_seen,d.products_parsed,d.metrics
                FROM data_quality_snapshots d JOIN crawl_runs r ON r.id=d.crawl_run_id
                WHERE d.supplier_id=%s AND d.crawl_run_id<>%s AND NOT d.critical
+                 AND NOT (d.metrics ? 'scope')
                  AND r.status='succeeded' ORDER BY d.created_at DESC,d.id DESC LIMIT 1""",
             (supplier_id, crawl_run_id),
         )

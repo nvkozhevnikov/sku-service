@@ -88,6 +88,8 @@
   {% endif %}
 </section>
 
+{% if rt.get('redirects') and rt.get('domain') %}{% include '_run_redirects.html' %}{% endif %}
+
 {% if collection_issues %}
 <section class="panel" id="collection-journal">
   <h3>Журнал ошибок сбора</h3>
@@ -110,9 +112,9 @@
   </ol>
   {% if journal_pages > 1 %}
   <nav aria-label="Страницы журнала">
-    {% if journal_page > 1 %}<a href="?journal_page={{journal_page - 1}}#collection-journal">Предыдущая страница</a> · {% endif %}
+    {% if journal_page > 1 %}<a href="?journal_page={{journal_page - 1}}{{redirect_query}}#collection-journal">Предыдущая страница</a> · {% endif %}
     <span>Страница {{journal_page}} из {{journal_pages}}</span>
-    {% if journal_page < journal_pages %} · <a href="?journal_page={{journal_page + 1}}#collection-journal">Следующая страница</a>{% endif %}
+    {% if journal_page < journal_pages %} · <a href="?journal_page={{journal_page + 1}}{{redirect_query}}#collection-journal">Следующая страница</a>{% endif %}
   </nav>
   {% endif %}
 </section>

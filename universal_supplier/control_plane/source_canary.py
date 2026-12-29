@@ -11,6 +11,7 @@ from .source_jobs import RUNTIME_SOURCES as SOURCES,validate_url,DEFAULT_MAX_DIS
 from .source_resume import digest
 from .host_fetch import compile_policy,RepeatedDispatchRefusal
 from .rate_control import RequestAborted
+from universal_supplier import source_access
 from universal_supplier.partner_pilot import DATABASE,SYSTEM,PGDATA
 
 FORMAT='source-bounded-job/v2'
@@ -36,8 +37,12 @@ def validate_connection(connection):
     if (db,system,version,host,port)!=(DATABASE[2],SYSTEM,'17.11',DATABASE[0],DATABASE[1]) or Path(data).resolve()!=PGDATA.resolve():
         raise PermissionError('CANARY_CLUSTER_IDENTITY_MISMATCH')
 
-def build_preview(supplier_id,supplier,rows,config,limit,mode='REFRESH',*,discovery_known_urls=None):
-    """Rows are already SQL-limited: (PK, external_id, URL, total unique known)."""
+def build_preview(supplier_id,supplier,rows,config,limit,mode='REFRESH',*,discovery_known_urls=None,access=None):
+    """Rows are already SQL-limited: (PK, external_id, URL, total unique known[, saved URL]).
+
+    ``access`` are the frozen redirect and domain rules (ADR-040). Without them the
+    job keeps the old contract: no hop outside the frozen list, one domain.
+    """
     from .source_runtime import checked_input,engine_fingerprint,runtime_enabled
     from .queue import normalized_domain
     if not runtime_enabled():raise PermissionError('SOURCE_RUNTIME_NOT_ENABLED')
@@ -46,8 +51,11 @@ def build_preview(supplier_id,supplier,rows,config,limit,mode='REFRESH',*,discov
     if code not in SOURCES or adapter!=code:raise ValueError('CANARY_SOURCE_NOT_SUPPORTED')
     if mode not in ('REFRESH','DISCOVERY'):raise ValueError('SOURCE_MODE')
     if (mode=='REFRESH' and not rows) or len(rows)>limit:raise ValueError('CANARY_SELECTED_URL_LIMIT')
+    if access is not None:
+        base='https://'+source_access.validate_frozen(access)['domains']['active']+'/'
     policy=compile_policy(code,base,rate,approval=(crawl or {}).get('host_policy_approval')).snapshot()
-    entries=[{'source_product_id':sid,'source_external_id':str(ext),'url':url} for sid,ext,url,total in rows]
+    entries=[{'source_product_id':r[0],'source_external_id':str(r[1]),'url':r[2],
+              **({'stored_url':r[4]} if len(r)>4 and r[4] else {})} for r in rows]
     total=rows[0][3] if rows else 0
     if type(total) is not int or total<len(rows) or any(r[3]!=total for r in rows):raise ValueError('CANARY_KNOWN_COUNT')
     settings=deepcopy(crawl or {})
@@ -65,6 +73,8 @@ def build_preview(supplier_id,supplier,rows,config,limit,mode='REFRESH',*,discov
            'canary':{'format':FORMAT,'mode':mode,'supplier_id':supplier_id,'max_products':limit,'selected':len(entries) if mode=='REFRESH' else 0,
                      'host_policy_approval':settings.get('host_policy_approval'),'safety_gate_size':gate,'max_discovery_pages':pages,'max_run_duration_seconds':duration,
                      'total_known':total,'supplier_enabled':enabled,'database':dict(TARGET)}}
+    if access is not None:
+        value['access']=access
     if discovery_known_urls is not None:
         value['discovery_known_urls']=discovery_known_urls
     checked_input(value,code);validate_input(value,settings,config)
@@ -90,9 +100,13 @@ def validate_input(value,settings=None,config=None):
     if len({e['url'] for e in entries})!=len(entries) or len({e['source_external_id'] for e in entries})!=len(entries):raise ValueError('CANARY_DUPLICATE_IDENTITY')
     for entry in entries:validate_url(code,entry['url'])
     from .source_discovery import HOSTS
+    access=source_access.frozen_access(value)
+    host=access['domains']['active'] if access else HOSTS[code]
+    if any('stored_url' in e for e in entries) and (access is None or access['domains']['failed_host'] is None
+            and source_access.host_key(host)==source_access.host_key(HOSTS[code])):raise ValueError('CANARY_STORED_URL_NOT_EXPECTED')
     # Legacy snapshots retain their original cap and policy; current policy
     # approval is checked by prepare_snapshot/run_source, never fabricated here.
-    if not legacy:compile_policy(code,'https://'+HOSTS[code],value['rate_policy'],approval=c.get('host_policy_approval') or (settings or {}).get('host_policy_approval'))
+    if not legacy:compile_policy(code,'https://'+host,value['rate_policy'],approval=c.get('host_policy_approval') or (settings or {}).get('host_policy_approval'))
     if not legacy:
         if type(c.get('safety_gate_size')) is not int or not 1<=c['safety_gate_size']<=20:raise ValueError('SAFETY_GATE_SIZE')
         if type(c.get('max_discovery_pages')) is not int or not 1<=c['max_discovery_pages']<=100000:raise ValueError('DISCOVERY_PAGE_BUDGET')
@@ -116,7 +130,18 @@ def validate_live_selection(connection,value,*,allow_inactive=False):
                      WHERE supplier_id=%s AND id=ANY(%s) AND (%s OR active) AND external_id_is_stable ORDER BY id''',
                   (c['supplier_id'],[e['source_product_id'] for e in value['entries']],allow_inactive))
         actual=[{'source_product_id':sid,'source_external_id':str(ext),'url':url} for sid,ext,url in q.fetchall()]
-    if actual!=value['entries']:raise PermissionError('CANARY_REGISTERED_SELECTION_CHANGED')
+        expected=[{'source_product_id':e['source_product_id'],'source_external_id':e['source_external_id'],
+                   'url':e.get('stored_url') or e['url']} for e in value['entries']]
+        moved=[(a,e) for a,e in zip(actual,expected) if a!=e]
+        if moved and len(actual)==len(expected) and value.get('access') is not None:
+            # A card of THIS queue may have moved in an earlier part of the job. It is
+            # the same card only when its old address is kept as its own redirect.
+            q.execute('SELECT source_product_id,url FROM source_product_urls WHERE source_product_id=ANY(%s)',
+                      ([a['source_product_id'] for a,_ in moved],))
+            own={tuple(row) for row in q.fetchall()}
+            for a,e in moved:
+                if {**a,'url':e['url']}==e and (a['source_product_id'],e['url']) in own:a['url']=e['url']
+    if actual!=expected:raise PermissionError('CANARY_REGISTERED_SELECTION_CHANGED')
 
 class DispatchBudget:
     """At most N product identities; robots defaults to a separate one-request budget.

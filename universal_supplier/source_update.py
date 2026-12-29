@@ -26,6 +26,12 @@ def content_card(card):
     return replace(card, media=media)
 
 
+def history_plain(groups):
+    """JSON form of the change groups, as the history writer stores them."""
+    import json
+    return json.loads(history_json(groups))
+
+
 def reject_target_payload(value):
     if isinstance(value, dict):
         if {'catalog_product_id', 'sterbrust_product_id'} & value.keys():
@@ -64,6 +70,7 @@ class Update:
     product_changed: bool
     commercial_changed: bool
     commercial_only: bool = False
+    address: object = None  # AddressPlan of a card that answered at another address (ADR-040)
 
     def apply(self, repo, q, supplier_id, source_id, offer_id, at, counts):
         # Persist the same effective facts used by history/guards. Unknown price
@@ -80,6 +87,7 @@ class Update:
                      WHERE id=%s AND source_product_id=%s AND supplier_id=%s''',
                   (self.card.quantity, self.offer_active, offer_id, source_id, supplier_id))
         if q.rowcount != 1:raise RuntimeError('SOURCE_UPDATE_OFFER_CONFLICT')
+        if self.address:self.address.apply(q, source_id, at)
         if self.product_changed or not self.old_values:
             repo._replace_details(q, supplier_id, source_id, offer_id, self.card, at)
         # The commercial ledger below the writer holds the actual incoming
@@ -120,6 +128,18 @@ def family_siblings_only(q, supplier_id, card, existing, identity_rows):
     return len(rows) == len(ids) and all(is_member_id(ext) and family_of(ext) == page for _, ext in rows)
 
 
+def check_url_identity(q, supplier_id, card, capture, existing):
+    """The address without a redirect must belong to exactly this card."""
+    q.execute('''SELECT id FROM source_products WHERE supplier_id=%s
+                 AND (rtrim(coalesce(canonical_url,source_url),'/')=rtrim(%s,'/')
+                      OR rtrim(source_url,'/')=rtrim(%s,'/')) FOR UPDATE''',
+              (supplier_id, card.canonical_url, capture.requested_url))
+    identity_rows = q.fetchall()
+    if identity_rows != ([(existing[0],)] if existing else []):
+        if not family_siblings_only(q, supplier_id, card, existing, identity_rows):
+            raise RuntimeError('SOURCE_UPDATE_URL_IDENTITY_CONFLICT')
+
+
 def prepare_update(repo, q, supplier_id, run_id, card, observation, capture, existing, *, commercial_only=False):
     reject_target_payload(card.raw_data)
     if capture.capture_scope != 'detail' or card.requested_url != capture.requested_url:
@@ -138,25 +158,30 @@ def prepare_update(repo, q, supplier_id, run_id, card, observation, capture, exi
         q.execute("SELECT settings_snapshot->'automation'->>'approval_sha256' FROM crawl_jobs WHERE crawl_run_id=%s AND status='running'",(run_id,))
         from .control_plane.automation_execution import require_active
         if q.fetchone()!=(require_active().sha,):raise RuntimeError('COMMERCIAL_REFRESH_JOB_APPROVAL_CHANGED')
-    q.execute('''SELECT id FROM source_products WHERE supplier_id=%s
-                 AND (rtrim(coalesce(canonical_url,source_url),'/')=rtrim(%s,'/')
-                      OR rtrim(source_url,'/')=rtrim(%s,'/')) FOR UPDATE''',
-              (supplier_id, card.canonical_url, capture.requested_url))
-    identity_rows = q.fetchall()
-    if identity_rows != ([(existing[0],)] if existing else []):
-        if not family_siblings_only(q, supplier_id, card, existing, identity_rows):
-            raise RuntimeError('SOURCE_UPDATE_URL_IDENTITY_CONFLICT')
+    from . import source_address
+    move = None if commercial_only else source_address.move_of(capture)
+    if move is None:
+        check_url_identity(q, supplier_id, card, capture, existing)
     card = content_card(card)
     old_values = {}
+    address = None
     catalog_id = existing[1] if existing else None
     active = False  # New passive offers remain excluded from selection.
+    if move and not existing:
+        address = source_address.plan(q, supplier_id, None, card, capture, move)
+        card = source_address.with_address(card, address)
     if existing:
         from .identity_service import _load_cards
         cards, ids = _load_cards(repo.connection, card.supplier_code, external_ids=[card.external_id], include_inactive=True)
         if len(cards) != 1 or ids.get((card.supplier_code, card.external_id)) != existing[0]:
             raise RuntimeError('SOURCE_UPDATE_EXISTING_IDENTITY_CONFLICT')
         previous = stored_details(q, cards[0], existing[0])
-        if previous.canonical_url.rstrip('/') != card.canonical_url.rstrip('/'):
+        if move:
+            address = source_address.plan(q, supplier_id, existing[0], card, capture, move, previous=previous,
+                shared_ids=lambda ids: family_siblings_only(q, supplier_id, card, existing, [(i,) for i in ids]))
+            answered_url = card.canonical_url
+            card = source_address.with_address(card, address)
+        elif previous.canonical_url.rstrip('/') != card.canonical_url.rstrip('/'):
             raise RuntimeError('SOURCE_UPDATE_URL_IDENTITY_CONFLICT')
         q.execute('SELECT id,active FROM offers WHERE source_product_id=%s AND offer_kind=\'default\' FOR UPDATE', (existing[0],))
         offer = q.fetchone()
@@ -181,6 +206,16 @@ def prepare_update(repo, q, supplier_id, run_id, card, observation, capture, exi
             # factual data. New semantic evidence must pass the strict matcher;
             # a hard conflict stops even an otherwise unchanged projection.
             previous_groups, incoming_groups = card_group_values(previous), card_group_values(card)
+            if move:
+                # The address alone is not a new fact about the product: it must
+                # not reopen a confirmed link. Every other fact is compared as is.
+                incoming_groups['identity'] = {**incoming_groups['identity'],
+                                               'canonical_url': previous_groups['identity']['canonical_url']}
+                hosts = source_address.hosts_of(previous.canonical_url, answered_url, capture.requested_url)
+                if len(hosts) > 1:
+                    keep = previous.canonical_url.split('/')[2]
+                    previous_groups, incoming_groups = (source_address.same_origin_text(history_plain(g), hosts, keep)
+                                                        for g in (previous_groups, incoming_groups))
             semantic_unchanged = all(history_values_equal(previous_groups[k], incoming_groups[k])
                                      for k in ('identity', 'description', 'properties', 'categories', 'other'))
             if plan['bucket'] != 'AUTO' and (plan['bucket'] == 'CONFLICT' or not semantic_unchanged):
@@ -195,7 +230,7 @@ def prepare_update(repo, q, supplier_id, run_id, card, observation, capture, exi
     commercial_changed = bool(old_values) and not commercial_values_equal(old_values.get('commercial'), values['commercial'])
     raw = dict(card.raw_data);raw['_commercial_projection_region'] = capture.region_code or ''
     return Update(replace(card, raw_data=raw), run_id, catalog_id, old_values, values,
-                  (existing[3] or {}) if existing else {}, active, product_changed, commercial_changed,commercial_only)
+                  (existing[3] or {}) if existing else {}, active, product_changed, commercial_changed,commercial_only, address)
 
 
 def commercial_projection(previous,incoming):

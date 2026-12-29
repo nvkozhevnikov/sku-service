@@ -1,0 +1,34 @@
+{# Redirects and domains of one queue (ADR-040). One source URL is one row. #}
+<section class="panel" id="redirects">
+  <h3>Редиректы и зеркала</h3>
+  <p>Домен сбора: {{rt.domain.active}}{% if rt.domain.failed_host %} — зеркало вместо {{rt.domain.failed_host}}{% endif %}.
+    Правило: {{'до ' ~ rt.redirects.policy.max_hops ~ ' переходов' if rt.redirects.policy.follow else 'не переходить'}} ({{'свои настройки' if rt.redirects.policy.origin=='supplier' else 'общие настройки'}}).
+    {% if rt.domain.failure %}<strong>Сбой домена: {{domain_failures.get(rt.domain.failure,rt.domain.failure)}}.</strong>{% endif %}</p>
+  <dl><dt>Обработано адресов карточек</dt><dd>{{rt.redirects.logical_addresses}}</dd>
+    <dt>HTTP-запросов в этом запуске, вместе с переходами</dt><dd>{{rt.http_requests_total}}</dd>
+    {% for key,label in redirect_outcomes.items() %}{% if rt.redirects.counts.get(key) %}<dt>{{label[0]}}</dt><dd>{{rt.redirects.counts[key]}}</dd>{% endif %}{% endfor %}</dl>
+  {% if rt.redirects.unknown_hosts %}<p>Неизвестные домены: {% for host,n in rt.redirects.unknown_hosts.items() %}{{host}} ({{n}}){{', ' if not loop.last}}{% endfor %}. <a href="/suppliers/{{item.supplier_id}}/parsing#domains">Открыть домены и зеркала</a></p>{% endif %}
+  {% if rt.redirects['items'] %}
+  <p>Показать: <a href="?redirects=#redirects">все</a>{% for key,label in redirect_outcomes.items() %}{% if redirect_present.get(key) %} · <a href="?redirects={{key}}#redirects"{% if redirect_filter==key %} aria-current="true"{% endif %}>{{label[0]}}</a>{% endif %}{% endfor %}</p>
+  {% if rt.redirects.items_total > rt.redirects['items']|length %}<p>Сохранены первые {{rt.redirects['items']|length}} из {{rt.redirects.items_total}} адресов.</p>{% endif %}
+  <div class="tablewrap"><table><thead><tr><th>Исходный адрес</th><th>Конечный адрес</th><th>Итог и действие</th><th>Коды и переходы</th><th>ID до / после</th></tr></thead><tbody>
+  {% for row in redirect_rows %}<tr><td style="overflow-wrap:anywhere;min-width:180px"><a href="{{row.url|safe_http_url}}" rel="noopener noreferrer" target="_blank">{{row.url}}</a></td>
+    <td style="overflow-wrap:anywhere;min-width:180px">{{row.final_url or '—'}}</td>
+    <td><strong>{{redirect_outcomes[row.outcome][0]}}.</strong> {{redirect_outcomes[row.outcome][1]}}
+      {% if row.id_before %}<a href="/products/{{rt.supplier_code}}/{{row.id_before|urlencode}}">Карточка</a>{% endif %}
+      {% if row.outcome in ['identity','duplicate'] %} · <a href="/review?supplier={{rt.supplier_code}}">Очередь проверки</a>{% endif %}
+      {% if current_user and current_user.role=='ADMIN' %} <code>{{row.reason}}</code>{% endif %}</td>
+    <td>{% for hop in row.hops %}{{hop.status or '?'}}{{' → ' if not loop.last}}{% endfor %}{% if row.stopped_status %}{{' → ' if row.hops}}{{row.stopped_status}} (не перешли){% endif %} · переходов: {{row.hops|length}}</td>
+    <td>{{row.id_before or '—'}} / {{row.id_after or '—'}}</td></tr>
+  {% else %}<tr><td colspan="5" class="empty">Таких адресов нет.</td></tr>{% endfor %}</tbody></table></div>
+  {% if redirect_pages > 1 %}<nav aria-label="Страницы редиректов">
+    {% if redirect_page > 1 %}<a href="?redirects={{redirect_filter}}&amp;redirect_page={{redirect_page - 1}}#redirects">Предыдущая страница</a> · {% endif %}<span>Страница {{redirect_page}} из {{redirect_pages}}</span>
+    {% if redirect_page < redirect_pages %} · <a href="?redirects={{redirect_filter}}&amp;redirect_page={{redirect_page + 1}}#redirects">Следующая страница</a>{% endif %}</nav>{% endif %}
+  {% else %}<p>Переходов в этом сборе не было.</p>{% endif %}
+</section>
+{% if rt.get('quality') %}<section class="panel"><h3>Проверка полноты и качества</h3>
+  {% if rt.quality.status=='RECORDED' %}<p>{% if rt.quality.critical %}<strong>Найдена аномалия.</strong> Счётчик отсутствия не менялся.{% elif rt.quality.compared %}Аномалий нет. Сбор сравнён с прошлым полным сбором.{% else %}Это первый полный сбор. Он станет основой для сравнения.{% endif %}
+    Карточек на сайте: {{rt.quality.products_seen}}{% if rt.quality.previous_seen %} (в прошлый раз {{rt.quality.previous_seen}}){% endif %}. Не найдено (404/410): {{rt.quality.gone}}.</p>
+    {% if rt.quality.codes %}<p><code>{{rt.quality.codes|join(', ')}}</code></p>{% endif %}
+  {% else %}<p>{{quality_reasons.get(rt.quality.reason,'Сбор не сравнивается с прошлым.')}} Счётчик отсутствия не менялся.</p>{% endif %}
+  <p class="form-hint">Проверка не выключает товары и не меняет сайт.</p></section>{% endif %}

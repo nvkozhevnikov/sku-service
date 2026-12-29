@@ -96,7 +96,8 @@ class RemoteDisconnectRefusal(RequestAborted):
 
 class BoundedHostFetcher:
     def __init__(self,host,rate,client_factory,*,validator,robots_allowed,
-                 lease_acquired=False,clock=None,stop_requested=None,robots_delay_seconds=None,source=None,approval=None,receipt_sink=None,defer_first_start=False,isolate_timeouts=False,prevent_unknown_retry=False,robots_url=None,error_sink=None,manual_product_attempts=False,manual_robots_attempts=None):
+                 lease_acquired=False,clock=None,stop_requested=None,robots_delay_seconds=None,source=None,approval=None,receipt_sink=None,defer_first_start=False,isolate_timeouts=False,prevent_unknown_retry=False,robots_url=None,error_sink=None,manual_product_attempts=False,manual_robots_attempts=None,
+                 redirect_rule=None,trusted_hosts=(),redirect_decider=None):
         if not source:raise ValueError('SOURCE_REQUIRED')
         rate=compile_policy(source,'https://'+host,rate.snapshot(),approval=approval)
         if not lease_acquired:raise PermissionError('HOST_LEASE_REQUIRED')
@@ -104,6 +105,12 @@ class BoundedHostFetcher:
         if isinstance(robots_delay_seconds,bool) or not isinstance(robots_delay_seconds,(int,float)) or not math.isfinite(robots_delay_seconds) or robots_delay_seconds<0:raise PermissionError('ROBOTS_DELAY_DECISION_REQUIRED')
         if robots_delay_seconds>rate.min_request_interval_seconds:raise PermissionError('ROBOTS_REQUIRES_SLOWER_PROFILE')
         self._target_urls=set();self._url_budget=0
+        # Frozen redirect rules of the job (ADR-040). None keeps the old contract:
+        # one host and no hop outside the caller's URL list.
+        self.redirect_rule=redirect_rule;self.redirect_decider=redirect_decider
+        self.trusted_hosts=tuple(trusted_hosts) or (host,)
+        self.hosts={host_key('https://'+h) for h in self.trusted_hosts}
+        self.redirect_hops=0;self._chain=threading.local()
         self.host=host_key('https://'+host);self.rate=rate;self.client_factory=client_factory
         self.validator=validator;self.robots_allowed=robots_allowed;self.clock=clock or SystemClock()
         self.stop_requested=stop_requested or (lambda:False);self.stopped=threading.Event()
@@ -151,8 +158,17 @@ class BoundedHostFetcher:
             self.network_pause.clear()
     def _validate(self,url):
         self.validator(url)
-        if host_key(url)!=self.host:raise ValueError('CROSS_HOST_REDIRECT_FORBIDDEN')
+        if host_key(url) not in self.hosts:raise ValueError('CROSS_HOST_REDIRECT_FORBIDDEN')
         if not self.robots_allowed(url):raise PermissionError('ROBOTS_DISALLOW')
+    def current_chain(self):
+        """Redirect chain of the request that THIS worker thread is sending."""
+        return getattr(self._chain,'value',None)
+    def _new_chain(self,url,request_scope):
+        if self.redirect_rule is None:return None
+        from universal_supplier.source_access import RedirectChain
+        rule=self.redirect_rule
+        decide=(lambda target,chain:self.redirect_decider(target,chain,request_scope)) if self.redirect_decider else None
+        return RedirectChain(url,rule['max_hops'] if rule['follow'] else 0,self.trusted_hosts,decide)
     def _fetch(self,url,deadline,request_scope='product'):
         started=self.clock.monotonic();client=None;response=None;attempts=0;observed=None;transport_started=False;diagnostics=None
         stop_statuses={403,429}
@@ -161,16 +177,20 @@ class BoundedHostFetcher:
             initial=[True]
             def before_request(target):
                 self._validate(target)
+                hop=self.current_chain() is not None and not initial[0]
                 with self._lock:
-                    exceeded=target not in self._target_urls and len(self._target_urls)>=self._url_budget
-                    if not exceeded:self._target_urls.add(target)
+                    # A hop continues the same address; the chain limit bounds it.
+                    exceeded=not hop and target not in self._target_urls and len(self._target_urls)>=self._url_budget
+                    if not exceeded and not hop:self._target_urls.add(target)
                 if exceeded:
                     self.stop('HARD_HTTP_URL_BUDGET');raise ValueError('HARD_HTTP_URL_BUDGET')
                 if self.aborted():raise RequestAborted('HOST_STOPPED')
                 if initial[0]:initial[0]=False
                 else:self.limiter.wait(self.metrics,deadline=deadline)
                 if self.aborted():raise RequestAborted('HOST_STOPPED')
-                if self.request_start_guard:
+                if hop:
+                    with self._lock:self.redirect_hops+=1
+                elif self.request_start_guard:
                     try:self.request_start_guard(target)
                     except RequestAborted as error:
                         if not isinstance(error,RepeatedDispatchRefusal):self.stop(str(error))
@@ -187,6 +207,7 @@ class BoundedHostFetcher:
                     if self.network_pause.is_set():raise RequestAborted('PRODUCT_NETWORK_COOLDOWN')
                     transport_started=True
                 request_started=self.clock.monotonic()
+                self._chain.value=client.redirect_chain=self._new_chain(url,request_scope)
                 try:
                     response=client.get_validated(url,validator=self._validate,timeout_seconds=min(self.rate.request_timeout_seconds,max(.001,deadline-self.clock.monotonic())))
                 except Exception as error:
@@ -197,16 +218,20 @@ class BoundedHostFetcher:
                             and isinstance(error,RequestAborted) and diagnostics is not None):
                         diagnostics={**exception_evidence(error),'source':self.source,'host':self.host,
                             'request_scope':request_scope,'response_available':False,'wire_outcome':'UNKNOWN'}
-                    if (isinstance(error,UnfollowedProductRedirect) and self.manual_product_attempts
-                            and request_scope=='product' and not self.prevent_unknown_retry):
+                    if (isinstance(error,UnfollowedProductRedirect) and request_scope=='product' and not self.prevent_unknown_retry
+                            and (self.manual_product_attempts or self.redirect_rule is not None)):
                         diagnostics.update(wire_outcome='REDIRECT_NOT_FOLLOWED',
                             redirect={'status':error.status,'target_sha256':error.target_sha256})
+                        if error.reason:
+                            from universal_supplier.source_access import safe_location
+                            diagnostics['redirect'].update(reason=error.reason,location=error.location,
+                                hops=[{'status':h['status'],'url':safe_location(h['url'])} for h in error.hops])
                         with self._lock:
                             self.metrics.record_status(error.status,self.clock.monotonic()-request_started)
                             self.breaker.success()
                             self._manual_transport_failures=0
                             self.network_probe=False
-                        raise RequestAborted('PRODUCT_REDIRECT_OUTSIDE_BATCH') from error
+                        raise RequestAborted(error.reason or 'PRODUCT_REDIRECT_OUTSIDE_BATCH') from error
                     if self.prevent_unknown_retry and not isinstance(error,RequestAborted):
                         # In ordinary approved automation an entered transport
                         # without a response is UNKNOWN, never a retry candidate.
@@ -298,6 +323,7 @@ class BoundedHostFetcher:
                     raise
             return outcome
         finally:
+            self._chain.value=None
             if client and getattr(client,'session',None):client.session.close()
     def fetch(self,urls,*,limit,seconds,request_scope='product'):
         urls=list(urls)

@@ -12,6 +12,7 @@ from typing import Any
 from universal_supplier.postgres import PostgresConfig
 from .heartbeat import read_components
 from .scheduler import next_occurrences
+from .source_access_store import SourceAccessStore
 from .sql_text import like_contains
 from .presentation import collection_issue_counts
 from .product_projection import COMMERCIAL, CONFIRMED_LINK, LINK_COLUMNS, LINK_NOTE
@@ -159,7 +160,7 @@ RUN_ENTRIES_WHERE = """FROM entries e JOIN suppliers s ON s.id=e.supplier_id
                   AND (%s='' OR CASE WHEN e.manual_job_expired THEN 'lease_expired' ELSE e.status END=%s)"""
 
 
-class PostgresControlPlaneStore:
+class PostgresControlPlaneStore(SourceAccessStore):
     def __init__(self, config: PostgresConfig, *, connection_factory=None) -> None:
         self.config = config
         self.connection_factory=connection_factory

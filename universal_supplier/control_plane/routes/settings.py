@@ -24,7 +24,18 @@ def register(app, ctx) -> None:
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings(request: Request):
-        user = guard(request); return templates.TemplateResponse(request, "settings.html", context(request, users=admin_store.list_users() if user.role == "ADMIN" else [], audit=admin_store.audit_events() if user.role == "ADMIN" else [], active="settings"))
+        user = guard(request)
+        try: redirect_rule = store.redirect_settings() if user.role == "ADMIN" else None
+        except (AttributeError, RuntimeError): redirect_rule = None  # Read-only and offline sources have no such rule.
+        return templates.TemplateResponse(request, "settings.html", context(request, redirect_rule=redirect_rule, users=admin_store.list_users() if user.role == "ADMIN" else [], audit=admin_store.audit_events() if user.role == "ADMIN" else [], active="settings"))
+
+    @app.post("/settings/redirects")
+    async def save_redirect_settings(request: Request):
+        user = guard(request, {"ADMIN"}); require_trusted_origin(request); values = await form_values(request); check_csrf(request, values)
+        if getattr(type(store), "read_only", False): return page_error(request, "Источник доступен только для чтения")
+        try: store.save_redirect_settings(values, int(values["revision"]), user.id or None)
+        except (ValueError, KeyError, AttributeError, RuntimeError) as error: return page_error(request, f"Правило не сохранено: {error}")
+        return RedirectResponse("/settings?redirects_saved=1#redirects", 303)
 
     @app.get("/data-quality", response_class=HTMLResponse)
     def data_quality(request: Request):
