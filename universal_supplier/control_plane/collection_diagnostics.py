@@ -15,11 +15,44 @@ PROBLEM_MESSAGES = {
     'ROBOTS_DISALLOW': 'Адрес запрещён правилами сайта. Запрос к нему не отправлен.',
     'CROSS_HOST_REDIRECT_FORBIDDEN': 'Сайт предложил переход на другой домен. Переход заблокирован.',
     'SOURCE_BLOCKED_INTERSTITIAL': 'Вместо страницы сайт показал проверку доступа.',
+    'SOURCE_DOMAIN_MOVED': 'Сайт подряд отправляет карточки на неизвестный домен. Сбор остановлен, запросы туда не отправлялись.',
     'SOURCE_NETWORK_CIRCUIT_OPEN': 'После серии сетевых сбоев сбор остановлен. Очередь сохранена.',
     'SQL_COMMIT_NOT_PROVEN': 'Не удалось подтвердить сохранение карточки в базе.',
     'PRODUCT_BATCH_BUDGET': 'Исчерпан лимит запросов для этого запуска.',
     'DISCOVERY_PAGE_BUDGET': 'Исчерпан лимит страниц каталога для этого запуска.',
     'OPERATOR_STOP': 'Сбор остановлен вручную.',
+}
+DOMAIN_FAILURES = {
+    'DOMAIN_DNS_FAILED': 'имя сайта не найдено', 'DOMAIN_TLS_FAILED': 'ошибка сертификата или защищённого соединения',
+    'DOMAIN_CONNECT_FAILED': 'сайт не отвечает', 'DOMAIN_HTTP_5XX': 'сайт отвечает ошибкой 5xx',
+}
+QUALITY_REASONS = {
+    'NOT_A_REFRESH': 'Поиск новых товаров не сравнивается с полным сбором.',
+    'NO_FROZEN_SCOPE': 'У этого сбора нет подтверждённого охвата.',
+    'LIMITED_SCOPE': 'Сбор охватил не все известные карточки.',
+    'NOT_THE_MAIN_DOMAIN': 'Сбор шёл с зеркала.', 'RUN_STOPPED': 'Сбор остановлен до конца.',
+    'QUEUE_NOT_FINISHED': 'Очередь обработана не полностью.',
+}
+REDIRECT_MESSAGES = {
+    'REDIRECT_LIMIT': 'Карточка требует больше переходов, чем разрешено.',
+    'REDIRECT_LOOP': 'Адреса карточки ведут по кругу.',
+    'REDIRECT_DISABLED': 'Поставщик перенёс карточку, но переходы выключены в настройках.',
+    'REDIRECT_HTTPS_DOWNGRADE': 'Сайт предложил незащищённый адрес HTTP. Переход заблокирован.',
+    'REDIRECT_UNTRUSTED_HOST': 'Карточка ведёт на неизвестный домен. Запрос туда не отправлен.',
+    'REDIRECT_TARGET_UNSAFE': 'Карточка ведёт на небезопасный или пустой адрес. Переход заблокирован.',
+    'REDIRECT_TARGET_NOT_PRODUCT': 'Карточка ведёт в раздел или на страницу без товара. Данные не менялись.',
+    'REDIRECT_TARGET_IN_QUEUE': 'Карточка ведёт на адрес, который уже есть в этом сборе. Второй раз его не читали.',
+    'REDIRECT_TARGET_KNOWN': 'Адрес ведёт на уже известную карточку.',
+    'REDIRECT_ROBOTS_DISALLOW': 'Новый адрес запрещён правилами сайта.',
+    'REDIRECT_HOST_NOT_READY': 'Другой домен поставщика сейчас недоступен для сбора.',
+    'REDIRECT_OUT_OF_SCOPE': 'Сайт предложил адрес вне задачи этого сбора.',
+    'REDIRECT_IDENTITY_NOT_STABLE': 'ID этой карточки зависит от адреса. После переноса нужна ручная сверка.',
+    'REDIRECT_ADDRESS_CONFLICT': 'Новая страница называет основным другой адрес. Нужна сверка.',
+}
+REDIRECT_ACTIONS = {
+    'REDIRECT_UNTRUSTED_HOST': 'Если домен принадлежит поставщику, добавьте его в «Домены и зеркала» и проверьте.',
+    'REDIRECT_DISABLED': 'Проверьте раздел «Редиректы» в настройках.',
+    'REDIRECT_TARGET_NOT_PRODUCT': 'Проверьте у поставщика, продаётся ли этот товар. Карточка не выключена.',
 }
 CARD_ACTIONS = {
     MANUAL_TIMEOUT: NETWORK_ACTION,
@@ -37,6 +70,8 @@ CARD_ACTIONS = {
 
 def problem_action(reason):
     code = technical_code(reason) or ''
+    if code == 'SOURCE_DOMAIN_MOVED':
+        return REDIRECT_ACTIONS['REDIRECT_UNTRUSTED_HOST']
     if code in {'HTTP_404', 'HTTP_410'}:
         return 'Проверьте, перенёс ли поставщик товар на другой адрес. Подтвердите замену вручную.'
     if code in {'SOURCE_BLOCKED_HTTP_429', 'SOURCE_RETRY_AFTER_HTTP_503', 'HTTP_429', 'HTTP_503'}:
@@ -102,8 +137,11 @@ def journal_rows(item, runtime):
         isolation = receipt.get('isolation') or {}
         reason = isolation.get('reason')
         evidence = receipt.get('original_capture_metadata') or receipt.get('http_evidence') or {}
-        yield {'stage': 'Карточка', 'message': collection_issue_message(receipt),
-               'action': CARD_ACTIONS.get(isolation.get('category')) or problem_action(reason),
+        code = str(reason or '').split(':')[0]
+        yield {'stage': 'Карточка', 'message': REDIRECT_MESSAGES.get(code) or (
+                   'Новый адрес уже принадлежит другой карточке или не подтверждён. Ничего не записано.'
+                   if code == 'SOURCE_UPDATE_ADDRESS_CONFLICT' else collection_issue_message(receipt)),
+               'action': REDIRECT_ACTIONS.get(code) or CARD_ACTIONS.get(isolation.get('category')) or problem_action(reason),
                'url': receipt.get('url'), 'at': evidence.get('observed_at'),
                'code': technical_code(reason),
                'linked_id': (isolation.get('rejection_proof') or {}).get('sterbrust_product_id')}
@@ -115,7 +153,7 @@ def journal_rows(item, runtime):
         error_type = issue.get('error_type')
         reason = f'HTTP_{status}' if type(status) is int else technical_code(issue.get('reason'))
         if reason:
-            message = problem_message(reason) or 'Запрос отклонён. Подробности указаны кодом ошибки.'
+            message = REDIRECT_MESSAGES.get(reason) or problem_message(reason) or 'Запрос отклонён. Подробности указаны кодом ошибки.'
             action = problem_action(reason)
         else:
             message = network_explanation(error_type)

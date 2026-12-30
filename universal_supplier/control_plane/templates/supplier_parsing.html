@@ -3,6 +3,8 @@
 <a class="back" href="/suppliers/{{item.id}}">← К запуску сбора</a>
 <div class="pagehead"><h2>Настройки парсинга · {{item.name}}</h2></div>
 {% if saved %}<p class="notice">Настройки сохранены. Уже запущенные задания продолжают работать с прежними параметрами.</p>{% endif %}
+{% if request.query_params.get('access_saved') %}<p class="notice">Сохранено. Правила действуют для новых запусков.</p>{% endif %}
+{% if request.query_params.get('checked') %}<p class="notice">Проверка домена завершена. Результат показан в списке доменов.</p>{% endif %}
 {% if request.query_params.get('host_saved') %}<p class="notice">Подтверждение сохранено. Проверка разрешения исполнителя показана ниже.</p>{% endif %}
 <section class="notice"><strong>{{notice.title}}</strong><p>{{notice.explanation}}</p><a href="/suppliers/{{item.id}}">Перейти к запуску</a></section>
 <form class="panel" method="post" action="/suppliers/{{item.id}}/parsing">
@@ -38,6 +40,7 @@
 {{parsing.host_policy_sha256}}
 {{parsing.live_blocked_reason}}</pre></details></article>
 {% endif %}
+{% if access %}{% include '_source_access.html' %}{% endif %}
 <details data-technical><summary>Последние задания и история настроек</summary>
 <div class="tablewrap"><table><thead><tr><th>Режим</th><th>Задание</th><th>Статус</th><th>Сохранено</th><th>Запросов</th><th>Причина</th></tr></thead><tbody>
 {% for p in parsing.phases %}<tr><td>{{'Обновление карточек' if p.phase=='REFRESH' else 'Поиск новых товаров' if p.phase=='DISCOVERY' else 'Ранее созданное'}}</td><td>{{p.id}}</td><td>{{p.status|ru}}</td><td>{{p.runtime.get('sql_committed','Нет данных')}}</td><td>{{p.runtime.get('request_metrics',{}).get('requests_total','Нет данных')}}</td><td>{{job_message(p.error_message or p.runtime.get('termination_reason')) or '—'}}</td></tr>{% else %}<tr><td colspan="6">Заданий нет</td></tr>{% endfor %}

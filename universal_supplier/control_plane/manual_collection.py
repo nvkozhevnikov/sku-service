@@ -16,6 +16,7 @@ import subprocess
 from .supplier_automation import digest, settings_for, validate_settings, rate_for
 from .host_fetch import MANUAL_POLICIES, host_key, policy_digest
 from .rate_control import DomainRatePolicy
+from universal_supplier.source_access import frozen_access, snapshot_domain
 from universal_supplier.adapters import cnc1_metalcraft, stanko_tech, yumz
 from universal_supplier.adapters.ivstankomaster import CODE as IVSTANKOMASTER
 
@@ -127,6 +128,13 @@ def running_manually(job):
     return MANUAL_EXECUTION.get()==job.id and bool(job.settings_snapshot.get('manual_collection'))
 
 
+def host_policies(code, rate, reference, access, *, default=None):
+    """Approval digests of one job: one per domain it may ask, never for an unlisted one."""
+    rate=DomainRatePolicy.from_mapping(rate)
+    hosts=[host_key('https://'+h) for h in access['domains']['trusted']] if access else [default]
+    return {host:{code:policy_digest(code,host,rate,reference)} for host in hosts}
+
+
 @dataclass
 class ManualRequest:
     actor: object
@@ -201,13 +209,17 @@ class ManualRequest:
         if self.duration_hours is not None:
             rate['max_run_duration_seconds']=self.duration_hours*3600
             modified['max_run_duration_seconds']=rate['max_run_duration_seconds']
-        modified['host_policy_approval']={'host':host_key(base),'reference':'MANUAL:'+self.nonce,
+        from .source_access_state import freeze_for_job
+        access=freeze_for_job(cursor,sid,code,crawl)
+        host=host_key('https://'+access['domains']['active'])
+        modified['host_policy_approval']={'host':host,'reference':'MANUAL:'+self.nonce,
             'approved_rate_sha256':digest(rate)}
-        self.policy={host_key(base):{code:policy_digest(code,host_key(base),DomainRatePolicy.from_mapping(rate),modified['host_policy_approval']['reference'])}}
+        # Each trusted domain gets its own approval of the same shared pace.
+        self.policy=host_policies(code,rate,modified['host_policy_approval']['reference'],access)
         token=MANUAL_POLICIES.set(self.policy)
         try:
             return queue._canary_preview(connection,cursor,sid,(code,adapter,base,is_enabled,modified,rate),
-                                         limit,self.mode,discovery_new_only=self.mode=='DISCOVERY')
+                                         limit,self.mode,discovery_new_only=self.mode=='DISCOVERY',access=access)
         finally:MANUAL_POLICIES.reset(token)
 
     def resume(self, config, sid, supplier, parent_id, previous):
@@ -231,9 +243,10 @@ class ManualRequest:
         require((anchor and owner==anchor['owner_job_id']) or (not anchor and owner==parent_id),
                 'Изменился владелец сохранённой очереди')
         self.nonce=secrets.token_hex(16)
-        host=host_key(supplier[2]);rate=DomainRatePolicy.from_mapping(original['rate_policy'])
+        # The continued job keeps the redirect and domain rules it was started with.
+        access=frozen_access(original)
         ref=scope['host_policy_approval']['reference']
-        self.policy={host:{code:policy_digest(code,host,rate,ref)}}
+        self.policy=host_policies(code,original['rate_policy'],ref,access,default=host_key(supplier[2]))
         token=MANUAL_POLICIES.set(self.policy)
         try:
             read_input(code,owner,sha,previous_engine=original['engine_sha256'])
@@ -384,11 +397,14 @@ def verify(snapshot, key, *, now=None):
     require(code in RUNTIME_SOURCES and mode in ('REFRESH','DISCOVERY')
             and snapshot['source_input']['supplier_code']==code and snapshot['adapter_name']==code
             and type(canary['max_products']) is int and 1<=canary['max_products']<=100000,'Область запуска изменилась')
-    host=snapshot['domain'];rate=DomainRatePolicy.from_mapping(snapshot['rate_settings'])
+    access=frozen_access(snapshot['source_input'])
+    require(snapshot['domain']==snapshot_domain(snapshot,snapshot['domain']),'Домен запуска изменился')
+    rate=DomainRatePolicy.from_mapping(snapshot['rate_settings'])
     robots_attempts=marker.get('robots_attempts',1)
     require(type(robots_attempts) is int and 1<=robots_attempts<=min(2,rate.max_attempts),
             'Лимит проверки правил сайта изменился')
-    expected={host:{code:policy_digest(code,host,rate,snapshot['crawl_settings']['host_policy_approval']['reference'])}}
+    expected=host_policies(code,snapshot['rate_settings'],snapshot['crawl_settings']['host_policy_approval']['reference'],
+                           access,default=snapshot['domain'])
     require(marker['policies']==expected,'Профиль скорости изменился')
     token=MANUAL_POLICIES.set(expected)
     try:validate_input(snapshot['source_input'],snapshot['crawl_settings'])

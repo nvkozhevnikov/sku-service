@@ -7,19 +7,37 @@ from __future__ import annotations
 import os
 import uuid
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pathlib import Path
 from starlette.concurrency import run_in_threadpool
 from universal_supplier.stage6e import effective_crawl_settings
 from ..collection_filters import COLLECTION_STATUSES, date_key, source_status
+from ..collection_diagnostics import DOMAIN_FAILURES
+from ..mirror_check import REASONS_RU
 from ..web import (
+    form_dependency,
     form_values,
     MUTATING_ROLES,
     optional_int,
     require_trusted_origin,
     SUPPORTED_WEB_CRAWL_TYPES,
 )
+
+
+def access_view(store, supplier_id):
+    """Redirect and domain rules, or None for sources without them (offline, read-only, no collector)."""
+    try:
+        return store.source_access(supplier_id)
+    except (AttributeError, KeyError, RuntimeError, ValueError):
+        return None
+
+
+def mirror_rows(values):
+    indexes = sorted(int(k.removeprefix('mirror_host_')) for k in values
+                     if k.startswith('mirror_host_') and k.removeprefix('mirror_host_').isdecimal() and len(k) < 16)
+    return [{'host': values[f'mirror_host_{i}'], 'priority': values.get(f'mirror_priority_{i}'),
+             'enabled': values.get(f'mirror_enabled_{i}')} for i in indexes]
 
 
 def register(app, ctx) -> None:
@@ -240,7 +258,40 @@ def register(app, ctx) -> None:
         parsing=public_settings(item)
         return templates.TemplateResponse(request, "supplier_detail.html", context(request, item=item,
             parsing=parsing, manual_defaults=manual_form_defaults(item,parsing['settings']),
-            policies=policies, active="suppliers"))
+            policies=policies, access=access_view(store, supplier_id), active="suppliers"))
+
+    def save_access(request, supplier_id, values, save, target):
+        user = guard(request, {'ADMIN'}); require_trusted_origin(request); check_csrf(request, values)
+        if getattr(type(store), 'read_only', False): raise HTTPException(403, 'Источник доступен только для чтения')
+        try: save(int(values['revision']), user.id or None)
+        except (ValueError, KeyError, AttributeError, RuntimeError) as error: return page_error(request, f'Не сохранено: {error}')
+        return RedirectResponse(f'/suppliers/{supplier_id}/parsing?{target}', 303)
+
+    @app.post('/suppliers/{supplier_id}/redirects')
+    def supplier_redirects(request: Request, supplier_id: int, values: dict[str, str] = Depends(form_dependency)):
+        return save_access(request, supplier_id, values,
+            lambda revision, actor: store.save_supplier_redirects(supplier_id, values, revision, actor), 'access_saved=1#redirects')
+
+    @app.post('/suppliers/{supplier_id}/domains')
+    def supplier_domains(request: Request, supplier_id: int, values: dict[str, str] = Depends(form_dependency)):
+        data = {'official': values.get('official'), 'failover': values.get('failover'), 'mirrors': mirror_rows(values)}
+        return save_access(request, supplier_id, values,
+            lambda revision, actor: store.save_supplier_domains(supplier_id, data, revision, actor), 'access_saved=1#domains')
+
+    @app.post('/suppliers/{supplier_id}/domains/activate')
+    def supplier_domain_activate(request: Request, supplier_id: int, values: dict[str, str] = Depends(form_dependency)):
+        return save_access(request, supplier_id, values,
+            lambda revision, actor: store.activate_supplier_domain(supplier_id, values.get('host', ''), revision, actor), 'access_saved=1#domains')
+
+    @app.post('/suppliers/{supplier_id}/domains/check')
+    def supplier_domain_check(request: Request, supplier_id: int, values: dict[str, str] = Depends(form_dependency)):
+        # Runs in the thread pool: up to five paced requests, only after this explicit click.
+        from ..manual_collection import enabled as manual_enabled
+
+        def run(revision, actor):
+            if not manual_enabled(): raise ValueError('Ручные запросы к сайтам поставщиков выключены на сервере')
+            store.check_supplier_domain(supplier_id, values.get('host', ''), revision, actor)
+        return save_access(request, supplier_id, values, run, 'checked=1#domains')
 
     @app.post('/suppliers/{supplier_id}/manual-start')
     async def manual_start(request: Request,supplier_id: int):
@@ -317,6 +368,7 @@ def register(app, ctx) -> None:
         try:item=store.parsing_settings(supplier_id)
         except KeyError:raise HTTPException(404,'Поставщик не найден')
         return templates.TemplateResponse(request,'supplier_parsing.html',context(request,
+            access=access_view(store,supplier_id),check_reasons=REASONS_RU,domain_failures=DOMAIN_FAILURES,
             parsing=item,item=item['supplier'],saved=request.query_params.get('saved'),active='suppliers'))
 
     @app.post('/suppliers/{supplier_id}/parsing')

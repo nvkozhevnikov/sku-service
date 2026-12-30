@@ -40,8 +40,10 @@ class DB:
                 if 'pg_control_system' in self.sql:return (TARGET['dbname'],TARGET['system_identifier'],'17.11',TARGET['pgdata'],TARGET['host'],TARGET['port'])
                 if 'FROM suppliers' in self.sql:return (db.code,db.code,'https://'+HOSTS[db.code]+'/',db.enabled,{},DomainRatePolicy().snapshot())
                 if 'SELECT id FROM crawl_jobs' in self.sql:return None
+                if 'FROM source_redirect_settings' in self.sql:return None
                 return (44,)
             def fetchall(self):
+                if 'source_runtime,domain' in self.sql:return []
                 if 'catalog_product_id IS NOT NULL' in self.sql:return [(900,800)]
                 if 'SELECT DISTINCT address.url' in self.sql:return []
                 if 'WITH known AS' in self.sql:

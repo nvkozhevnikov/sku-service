@@ -13,13 +13,15 @@ import hashlib, json, logging, math, os, re, time, threading
 from urllib.parse import urlsplit
 from urllib.error import URLError
 from universal_supplier.robots_rules import RobotsRules
+from universal_supplier import source_access
+from universal_supplier.source_address import capture_codes
 
 from .host_fetch import BoundedHostFetcher, compile_policy, host_key, FrozenScopeRefusal
 from .source_resume import SourceCheckpoint, classify, pending_manifest, digest
 from .source_discovery import HOSTS, root_urls, validate_node, decode_node
 from .source_jobs import RUNTIME_SOURCES, NATIVE_SOURCES, validate_url, parse_existing, parse_family, DEFAULT_MAX_DISCOVERY_PAGES
 from .rate_control import SystemClock
-from .source_backend import SourceUpdateRejected
+from .source_backend import SourceAddressRejected, SourceUpdateRejected
 from .transport_diagnostics import safe_message, technical_code
 from universal_supplier.adapters import cnc1_metalcraft
 from universal_supplier.adapters.intervesp import IntervespCategoryPage
@@ -31,6 +33,8 @@ from universal_supplier.kami_checkpoint import write_checkpoint
 
 LOGGER = logging.getLogger(__name__)
 LEASED_HOST = ContextVar('source_collector_leased_host', default=None)
+# Other trusted domains whose lock this job holds as well (ADR-040).
+LEASED_EXTRA = ContextVar('source_collector_leased_extra', default=frozenset())
 LEASE_ALIVE = ContextVar('source_collector_lease_alive', default=None)
 MODES = ('REFRESH', 'DISCOVERY', 'RESUME')
 AGENT = 'UniversalSupplierReadOnly/1.0'
@@ -175,7 +179,11 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
     if code not in RUNTIME_SOURCES or job.adapter_name!=code:raise ValueError('SOURCE_JOB_NAMESPACE')
     if os.environ.get('STERBRUST_ALLOW_SUPPLIER_HTTP')!='YES':raise PermissionError('LIVE_SUPPLIER_HTTP_NOT_AUTHORIZED')
     if not runtime_enabled():raise PermissionError('SOURCE_RUNTIME_NOT_ENABLED')
-    if LEASED_HOST.get()!=job.domain or job.domain!=host_key('https://'+HOSTS[code]):raise PermissionError('CURRENT_HOST_LEASE_REQUIRED')
+    # The frozen rules say which domain this job asks and how far it follows a
+    # redirect. A job without them keeps the host from the code and the old rules.
+    access=source_access.frozen_access(job.settings_snapshot.get('source_input'))
+    source_host=access['domains']['active'] if access else HOSTS[code]
+    if LEASED_HOST.get()!=job.domain or job.domain!=host_key('https://'+source_host):raise PermissionError('CURRENT_HOST_LEASE_REQUIRED')
     settings=job.settings_snapshot.get('crawl_settings') or {}
     manual_launch=(manual and not (job.settings_snapshot.get('automation') or job.settings_snapshot.get('source_batch'))
                    and automation_execution.ACTIVE is None)
@@ -204,7 +212,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
         if remaining_seconds <= 0:
             raise PermissionError('MANUAL_WAITING_EXPIRED')
         deadline = min(deadline, start + remaining_seconds)
-    rate=compile_policy(code,'https://'+HOSTS[code],job.settings_snapshot.get('rate_settings'),approval=settings.get('host_policy_approval'))
+    rate=compile_policy(code,'https://'+source_host,job.settings_snapshot.get('rate_settings'),approval=settings.get('host_policy_approval'))
     if original_seconds>rate.max_run_duration_seconds:raise ValueError('TIME_BUDGET_EXCEEDS_HOST_PROFILE')
     # A resume must use the original input AND original policy; no hidden speedup.
     owner=settings.get('resume_owner_job_id',job.id) if mode=='RESUME' else job.id
@@ -225,6 +233,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 'seeds':root_urls(code) if mode=='DISCOVERY' else [],'rate_policy':rate.snapshot(),'engine_sha256':engine_fingerprint()}
         original=checked_input(original,code)
         if original['rate_policy']!=rate.snapshot():raise ValueError('SOURCE_POLICY_SNAPSHOT_CHANGED')
+    if source_access.frozen_access(original)!=access:raise ValueError('SOURCE_ACCESS_SNAPSHOT_CHANGED')
     canary=original.get('canary')
     new_discovery='discovery_known_urls' in original
     if new_discovery and not (manual and canary):
@@ -289,6 +298,9 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
     issue_counts = Counter()
     quarantine_counts = Counter()
     isolated=[];consecutive_card_errors=0;network_pauses=0
+    extra_robots={};unavailable_hosts={};untrusted_streak=0;shown_ids={};quality_fields={}
+    from .run_quality import page_fields
+    stored_urls={e['url']:e['stored_url'] for e in entries if e.get('stored_url')}
     network_backoff=0
     from .source_resume import (MANUAL_TRANSPORT_ERRORS, MANUAL_HTTP_TRANSIENT, RETRYABLE_CARD_ERRORS,
                                 TRANSIENT_CARD_HTTP_STATUSES, MANUAL_TLS_EOF, STOPPED_REQUEST,
@@ -339,8 +351,11 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     'sql_committed':sum(item['state']=='COMMITTED' for item in cp.state['terminal'].values())})
         def allowed(url):
             if url==robots_url and robot is None:return True
-            return robot is not None and robot.can_fetch(AGENT,url)
-        robots_url='https://'+HOSTS[code]+'/robots.txt'
+            chain=current_chain()
+            if chain is not None and robot is None and url in chain.approved:return True  # robots.txt itself moved
+            rules=robot if host_key(url)==host_key('https://'+source_host) else extra_robots.get(host_key(url))
+            return rules is not None and rules.can_fetch(AGENT,url)
+        robots_url='https://'+source_host+'/robots.txt'
         dispatch_budget=None
         if canary and (original['mode']=='REFRESH' or new_discovery):
             from .source_canary import DispatchBudget
@@ -353,6 +368,37 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             if retry_network is not None:dispatch_budget.attempts=1
         frozen_urls={entry['url'] for entry in original['entries']}
         wire_scope = {}
+        page_starts={page_key(url):url for url in frozen_urls}
+        # Final addresses already read by this queue, also by its earlier parts.
+        claimed_targets={page_key(row['receipt']['original_capture_metadata']['final_url']):url
+                         for url,row in cp.state['terminal'].items()
+                         if access and (row['receipt'].get('original_capture_metadata') or {}).get('redirects')}
+        claim_lock=threading.Lock()
+        known_pages={page_key(u) for u in original.get('discovery_known_urls',())} if access else set()
+        def current_chain():return fetcher.current_chain() if fetcher is not None else None
+        def decide_redirect(target,chain,scope):
+            """Job-level decision about one hop. The hop is refused before any request."""
+            refused=source_access.RedirectRefused
+            host=host_key(target);main=host==host_key('https://'+source_host)
+            if scope=='robots':
+                if urlsplit(target).path!='/robots.txt' or host!=host_key(chain.start):raise refused(source_access.OUT_OF_SCOPE)
+                return
+            if not main and host not in extra_robots:raise refused(source_access.HOST_NOT_READY)
+            if not allowed(target):raise refused(source_access.ROBOTS)
+            if scope=='discovery':
+                try:validate_node(code,target)
+                except ValueError:raise refused(source_access.OUT_OF_SCOPE) from None
+                return
+            try:
+                if urlsplit(target).path in ('','/'):raise ValueError('SOURCE_ROOT_IS_NOT_A_CARD')
+                validate_url(code,target)
+            except ValueError:raise refused(source_access.NOT_PRODUCT) from None
+            page=page_key(target)
+            if page==page_key(chain.start):return  # Same page, only the slash or www differs.
+            if page in page_starts:raise refused(source_access.IN_QUEUE)
+            if page in known_pages:raise refused(source_access.KNOWN)
+            with claim_lock:
+                if claimed_targets.setdefault(page,chain.start)!=chain.start:raise refused(source_access.IN_QUEUE)
         discovery_products_selected=False
         if manual and canary and code in ('ltt_msk', 'ltt_sib', 'ltt_yug') and original['mode']=='REFRESH':
             for logical in frozen_urls:
@@ -361,6 +407,8 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     raise ValueError('SOURCE_TRANSPORT_URL_COLLISION')
                 wire_scope[wire] = logical
         def request_url(url):
+            chain=current_chain()
+            if chain is not None and url in chain.approved:return url
             url = wire_scope.get(url, url)
             if url in blocked_scope_urls:
                 if fetcher is not None:fetcher.stop('OPERATOR_SCOPE_QUARANTINE_NO_HTTP')
@@ -374,7 +422,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 if manual:
                     from universal_supplier.url_safety import validate_public_http_url
                     p=urlsplit(url)
-                    if (p.scheme=='https' and host_key(url)==host_key('https://'+HOSTS[code])
+                    if (p.scheme=='https' and host_key(url)==host_key('https://'+source_host)
                             and not p.query and not p.fragment):
                         validate_public_http_url(url)
                         raise ProductTargetOutsideBatch('CANARY_URL_OUTSIDE_FROZEN_BATCH')
@@ -384,7 +432,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     try:
                         from universal_supplier.url_safety import validate_public_http_url
                         p=urlsplit(url)
-                        if (host_key(url)!=host_key('https://'+HOSTS[code]) or p.scheme!='https' or
+                        if (host_key(url)!=host_key('https://'+source_host) or p.scheme!='https' or
                                 p.port not in (None,443) or p.fragment):raise ValueError('UNSAFE_SCOPE_REFUSAL_TARGET')
                         validate_public_http_url(url)
                     except ValueError:pass  # Unsafe/cross-host target remains the original global STOP.
@@ -399,11 +447,14 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
         if scope_policy_active and approved.get('continuation',{}).get('timeout_authorization'):
             from .source_recovery import timeout_authorization
             timeout_authorization(approved);isolate_timeouts=True
-        fetcher=BoundedHostFetcher(HOSTS[code],rate,client_factory or UrllibPublicHttpClient,
+        fetcher=BoundedHostFetcher(source_host,rate,client_factory or UrllibPublicHttpClient,
             validator=request_url,robots_allowed=allowed,robots_delay_seconds=0,
             lease_acquired=True,clock=clock,stop_requested=stopped,source=code,approval=settings.get('host_policy_approval'),defer_first_start=True,isolate_timeouts=isolate_timeouts,
             prevent_unknown_retry=bool(job.settings_snapshot.get('automation')),robots_url=robots_url,
-            manual_product_attempts=manual,manual_robots_attempts=manual_robots_attempts)
+            manual_product_attempts=manual,manual_robots_attempts=manual_robots_attempts,
+            redirect_rule=access['redirects'] if access else None,
+            trusted_hosts=access['domains']['trusted'] if access else (),
+            redirect_decider=decide_redirect if access else None)
         source_minimum=MANUAL_SOURCE_MINIMUMS.get(code,0)
         if (manual_pacing or admin_pace) and source_minimum>rate.min_request_interval_seconds:
             source_pacing={'requested_minimum_seconds':rate.min_request_interval_seconds,
@@ -437,6 +488,8 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 'response_sha256':hashlib.sha256(raw).hexdigest(),'evidence_sha256':h,'file':str(dest),'redirects':response.redirects,
                 'attempts':outcome.attempts,'error':outcome.error,'retry_after_seconds':outcome.retry_after_seconds,
                 'origin_job_id':owner,'input_sha256':sha}
+            if response.redirect_statuses:record['redirect_statuses']=list(response.redirect_statuses)
+            if outcome.url in stored_urls:record['stored_url']=stored_urls[outcome.url]
             # Exact raw sitemap paths are XML, contain only discovery evidence;
             # product bodies are sanitised with source charset before archival.
             frozen_json(folder/'responses'/(hashlib.sha256((outcome.url+'|'+record['observed_at']).encode()).hexdigest()+'.json'),record)
@@ -629,6 +682,37 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     automation_execution.ACTIVE.pause_source(code,str(error))
                     fetcher.stop(str(error))
                 raise
+        def extra_robots_rules():
+            """robots.txt of the other trusted domains: once, at the shared pace.
+
+            A domain that does not answer, asks for a slower pace or has a busy
+            lock is not used in this run. It never stops the main domain.
+            """
+            for name in access['domains']['trusted'][1:] if access else ():
+                key=host_key('https://'+name)
+                if key not in LEASED_EXTRA.get():
+                    unavailable_hosts[name]='HOST_LOCK_BUSY';continue
+                if fetcher.aborted() or clock.monotonic()>=deadline:return
+                address='https://'+name+'/robots.txt'
+                side=BoundedHostFetcher(name,rate,client_factory or UrllibPublicHttpClient,
+                    validator=lambda u,only=address:u if u==only else reject_side_url(),robots_allowed=lambda u:True,
+                    robots_delay_seconds=0,lease_acquired=True,clock=clock,stop_requested=stopped,source=code,
+                    approval={**(settings.get('host_policy_approval') or {}),'host':key},robots_url=address,
+                    manual_product_attempts=manual,manual_robots_attempts=1)
+                side.limiter=fetcher.limiter;side.metrics=fetcher.metrics
+                answer=next(iter(side.fetch([address],limit=1,seconds=max(.001,min(deadline-clock.monotonic(),3600)),
+                                            request_scope='robots')),None)
+                if answer is None or answer.error or answer.response is None or answer.response.status_code!=200:
+                    unavailable_hosts[name]='ROBOTS_NOT_PROVEN';continue
+                try:text=answer.response.body.decode('utf-8')
+                except UnicodeError:text='<html'
+                if '<html' in text.lower():
+                    unavailable_hosts[name]='ROBOTS_NOT_TEXT';continue
+                rules=RobotsRules(text.splitlines(),AGENT);every=rules.request_rate(AGENT)
+                pause=max(rules.crawl_delay(AGENT) or 0,every.seconds/every.requests if every else 0)
+                if pause>fetcher.limiter.policy.min_request_interval_seconds:
+                    unavailable_hosts[name]='ROBOTS_REQUIRES_SLOWER_PROFILE';continue
+                extra_robots[key]=rules
         entries=list(original['entries'])
         # DISCOVERY has its own durable node frontier. A node with lost response
         # receipt is uncertain; it never silently re-enters the HTTP queue.
@@ -655,7 +739,9 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     nodes+=1
                     if outcomes and defer_transport_error(discovery,outcomes[0],rate.max_attempts):continue
                     if outcomes and defer_http_error(discovery, outcomes[0], rate.max_attempts):continue
-                    if not outcomes or outcomes[0].error or outcomes[0].response.status_code!=200:raise ValueError(fetcher.stop_reason or 'DISCOVERY_HTTP_FAILED')
+                    if not outcomes or outcomes[0].error or outcomes[0].response.status_code!=200:
+                        refused=((outcomes[0].error_diagnostics or {}).get('original_exception') or {}).get('message') if outcomes else None
+                        raise ValueError(fetcher.stop_reason or (refused if refused in source_access.REFUSALS else 'DISCOVERY_HTTP_FAILED'))
                     network_backoff=0
                     rec=records[node];body=read_body(rec)
                     pagination_skipped=False
@@ -695,6 +781,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 frozen_json(folder/'manifest.json',manifest)
                 if new_discovery:
                     frozen_urls={entry['url'] for entry in entries}
+                    page_starts={page_key(url):url for url in frozen_urls}
                     wire_scope={public_transport_url(url):url for url in frozen_urls}
                     dispatch_budget.select_discovered_products(frozen_urls)
                     discovery_products_selected=True
@@ -797,7 +884,22 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 began=time.perf_counter()
                 body=Path(cap.evidence_ref).read_bytes()
                 if hashlib.sha256(body).hexdigest()!=cap.evidence_sha256:raise ValueError('ARCHIVE_HASH_CHANGED')
+                # A redirect to another page continues the same request, but the new
+                # page must prove that it is the same product before anything is saved.
+                moved=access is not None and bool(cap.redirects) and page_key(cap.final_url)!=page_key(url)
+                if moved and source_access.address_bound_identity(entry.get('source_external_id')):
+                    raise CardExtractionError(source_access.IDENTITY_NOT_STABLE,'identity')
                 try:product=parse_existing(code,body.decode('utf-8'),cap.final_url)
+                except (ValueError,UnicodeError) as error:
+                    if not moved:return process_rejected(entry,cap,receipt,began,body,error)
+                    raise CardExtractionError(source_access.NOT_PRODUCT,'parse') from error
+                if moved:
+                    shown=urlsplit(getattr(product,'canonical_url',None) or cap.final_url).path.rstrip('/')
+                    if shown!=urlsplit(cap.final_url).path.rstrip('/'):
+                        raise CardExtractionError(source_access.ADDRESS_CONFLICT,'identity')
+                return save(entry,product,cap,receipt,began,moved)
+            def process_rejected(entry,cap,receipt,began,body,error):
+                try:raise error
                 except IntervespCategoryPage as error:
                     raise CardExtractionError(str(error),'page_role') from error
                 except (ValueError,UnicodeError) as error:
@@ -811,19 +913,28 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                         raise CardExtractionError(str(error),'page_role') from error
                     if any(marker in str(error).upper() for marker in ('CROSS_HOST','NAMESPACE','OUTSIDE_SCOPE','CHECKPOINT','CAPTURE','APPROVAL')):raise
                     raise CardExtractionError(str(error),'identity' if 'disagree' in str(error).lower() or 'model' in str(error).lower() else 'parse') from error
-                if code in NATIVE_SOURCES:product=replace(product,requested_url=cap.requested_url,final_url=cap.final_url,redirect_urls=cap.redirects)
+            def save(entry,product,cap,receipt,began,moved):
+                nonlocal sql_seconds,parse_seconds,counts_known
+                url=entry['url']
+                if code in ('kami',*NATIVE_SOURCES):product=replace(product,requested_url=cap.requested_url,final_url=cap.final_url,redirect_urls=cap.redirects)
                 from .source_jobs import frozen_identity
                 product=frozen_identity(code,product,entry)
                 external=product.external_id if code in ('kami',*NATIVE_SOURCES) else product.supplier_external_id or product.site_internal_id
                 if not external or not product.name:raise CardExtractionError('SOURCE_IDENTITY_UNRESOLVED','identity')
+                if cap.redirects:shown_ids[url]=external
+                if moved and source_access.address_bound_identity(external):
+                    raise CardExtractionError(source_access.IDENTITY_NOT_STABLE,'identity')
                 if entry.get('source_external_id') and external!=entry['source_external_id']:raise CardExtractionError('SOURCE_EXTERNAL_ID_CHANGED','identity')
                 if receipt and receipt.get('external_id') and receipt['external_id']!=external:raise CardExtractionError('RESUME_PARSER_ID_CHANGED','identity')
-                if external in seen and seen[external]!=url:raise ValueError('SOURCE_ID_REUSED_BY_ANOTHER_URL')
+                if external in seen and seen[external]!=url:
+                    if moved:raise CardExtractionError('SOURCE_ID_REUSED_BY_ANOTHER_URL','identity')
+                    raise ValueError('SOURCE_ID_REUSED_BY_ANOTHER_URL')
                 seen[external]=url
                 try:card=product if code in ('kami',*NATIVE_SOURCES) else product_card_from_snapshot(product,cap)
                 except ValueError as error:raise CardExtractionError(str(error)) from error
                 validate_url(code,card.canonical_url)
                 if card.supplier_code!=code:raise ValueError('SOURCE_NAMESPACE_CHANGED')
+                if access:quality_fields[url]=[page_fields(card)]
                 parse_seconds+=time.perf_counter()-began
                 captured=receipt_for(url,'HTTP_CAPTURED_NOT_COMMITTED',cap,code,owner,sha,external)
                 cp.record_terminal([captured])
@@ -833,6 +944,10 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                         fetcher.stop(str(reason));raise RuntimeError(str(reason))
                     began=time.perf_counter();known_before=counts_known;counts_known=False
                     try:written=backend.persist(product,cap)
+                    except SourceAddressRejected as error:
+                        # Another card owns the address, or the old address is not proven.
+                        counts_known=known_before
+                        raise CardExtractionError(str(error),'identity') from error
                     except SourceUpdateRejected as error:
                         counts_known=known_before
                         raise CardExtractionError(str(error),'matching',error.proof) from error
@@ -853,6 +968,9 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 from universal_supplier.adapters.uss_family import family_id
                 url=entry['url'];page=family_id(cap.final_url)
                 ids=sorted(p.site_internal_id for p in members)
+                if access is not None and cap.redirects and page_key(cap.final_url)!=page_key(url):
+                    # The page address is a part of every family ID.
+                    raise CardExtractionError(source_access.IDENTITY_NOT_STABLE,'identity')
                 if not page or len(set(ids))!=len(ids) or any(not p.name for p in members):
                     raise CardExtractionError('SOURCE_IDENTITY_UNRESOLVED','identity')
                 # A REFRESH entry names one saved member. A former single card at
@@ -870,6 +988,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     except ValueError as error:raise CardExtractionError(str(error)) from error
                     validate_url(code,card.canonical_url)
                     if card.supplier_code!=code:raise ValueError('SOURCE_NAMESPACE_CHANGED')
+                    if access:quality_fields.setdefault(url,[]).append(page_fields(card))
                 parse_seconds+=time.perf_counter()-began
                 captured={**receipt_for(url,'HTTP_CAPTURED_NOT_COMMITTED',cap,code,owner,sha,page),'family_external_ids':ids}
                 cp.record_terminal([captured])
@@ -932,6 +1051,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                 finish_pending_matching()
             if cp.state['frontier'] and not termination:
                 if robot is None:robots()
+                extra_robots_rules()
                 fetched_count=0
                 # A proven transport failure goes to the end of the same
                 # queue. Both the original identities and attempt limits hold.
@@ -959,11 +1079,18 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     for outcome in outcomes:
                         if defer_transport_error(cp,outcome,product_attempts):continue
                         if defer_http_error(cp, outcome, product_attempts):continue
-                        if manual and (outcome.error_diagnostics or {}).get('wire_outcome')=='REDIRECT_NOT_FOLLOWED':
+                        if (manual or access) and (outcome.error_diagnostics or {}).get('wire_outcome')=='REDIRECT_NOT_FOLLOWED':
                             receipt=manual_redirect_receipt(origin,outcome.url,job.id,error_files[outcome.url])
                             cp.record_terminal([receipt])
                             consecutive_card_errors=0
+                            untrusted_streak=(untrusted_streak+1
+                                if receipt['isolation']['reason']==source_access.UNTRUSTED else 0)
+                            if untrusted_streak>=rate.consecutive_error_threshold:
+                                # The whole site sends us to an unknown domain. More
+                                # requests cannot help; the operator must check it.
+                                fetcher.stop('SOURCE_DOMAIN_MOVED')
                             continue
+                        untrusted_streak=0
                         if (manual and canary and original['mode']=='REFRESH' and backend is not None
                                 and outcome.error==STOPPED_REQUEST and outcome.transport_started is True
                                 and fetcher.stop_reason=='OPERATOR_STOP'):
@@ -1071,6 +1198,16 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
         if skipped_sections:result['skipped_pagination_sections']=skipped_sections
         result['transport_errors']=[o.error_diagnostics for o in fetcher.outcomes if o.error_diagnostics] if fetcher else []
         result['request_issues'] = request_issues
+        if access:
+            from .redirect_report import build
+            hops=fetcher.redirect_hops if fetcher else 0
+            result['redirects']={'policy':access['redirects'],'access_sha256':access['sha256'],
+                **build(cp.state['terminal'],entries,saved_ids=shown_ids)}
+            result['redirect_hops']=hops
+            result['http_requests_total']=(metrics.get('requests_total') or 0)+hops
+            result['domain']={k:access['domains'][k] for k in ('active','active_reason','failed_host','preferred','official','trusted')}
+            result['domain'].update(unavailable=unavailable_hosts,
+                failure=domain_failure_of(fetcher,termination,rate.consecutive_error_threshold))
         result['request_issues_total'] = sum(issue_counts.values())
         # One line per run. Codes and counters only: no URLs, messages or paths.
         LOGGER.log(logging.WARNING if termination or errors else logging.INFO,
@@ -1083,6 +1220,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                    remaining, len(quarantined), deferred,
                    ','.join(f'{k}={v}' for k, v in issue_counts.most_common(8)) or '-',
                    ','.join(f'{k}={v}' for k, v in quarantine_counts.most_common(8)) or '-')
+        if access:result['quality']=judge_quality(job,original,access,cp,result,folder,owner,quality_fields,backend)
         if robots_pacing is not None:result['robots_pacing']=robots_pacing
         if source_pacing is not None:result['source_pacing']=source_pacing
         from .source_failure import failure_scope
@@ -1099,6 +1237,46 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             finally:backend.close()
     return result
 
+def page_key(url):
+    """One page: www and the last slash do not make another address."""
+    p=urlsplit(public_transport_url(url))
+    return ((p.hostname or '').lower().removeprefix('www.'),p.path.rstrip('/'),p.query)
+
+
+def judge_quality(job,original,access,cp,result,folder,owner,fields,backend):
+    """Diagnostics after the cards are saved: a failure here never changes the run result."""
+    from . import run_quality
+    try:
+        frozen_json(folder/f'{run_quality.FIELDS_FILE}{job.id}.json',fields)
+        reason=run_quality.comparable(original,result,access)
+        if reason:return {'status':'NOT_COMPARABLE','reason':reason}
+        if not hasattr(backend,'observe_quality'):return {'status':'SKIPPED','reason':'NO_DATABASE'}
+        summary=run_quality.summarize(original,cp.state['terminal'],run_quality.saved_fields(folder))
+        answer=backend.observe_quality(job,owner,host_key('https://'+access['domains']['active']),summary)
+        return {**answer,'gone':len(summary['gone']),'not_counted':summary['not_counted']}
+    except Exception as error:
+        LOGGER.warning('source_quality_not_recorded source=%s job=%s',job.supplier_code,job.id,exc_info=True)
+        return {'status':'FAILED','reason':technical_code(str(error)) or type(error).__name__}
+
+
+def reject_side_url():raise ValueError('ROBOTS_SCOPE_MISMATCH')
+
+
+def domain_failure_of(fetcher,termination,threshold):
+    """Technical failure of the whole domain at the end of a stopped run, or None.
+
+    robots.txt without a connection is enough. A 5xx answer counts only when the
+    last ``threshold`` addresses all gave it. A site refusal is never a failure.
+    """
+    if fetcher is None or not termination or termination.startswith(('SOURCE_BLOCKED','SOURCE_RETRY_AFTER','OPERATOR')):return None
+    sent=[o for o in fetcher.outcomes if o.transport_started]
+    kinds=[None if o.retry_after_seconds else source_access.domain_failure(o.error_diagnostics,
+            o.response.status_code if o.response is not None else None) for o in sent[-threshold:]]
+    if not kinds or not all(kinds):return None
+    robots_failed=len(sent)==1 and sent[0].url==fetcher.robots_url and kinds[0]!='DOMAIN_HTTP_5XX'
+    return kinds[-1] if robots_failed or len(kinds)>=threshold else None
+
+
 def read_body(record):
     body=Path(record['file']).read_bytes()
     if hashlib.sha256(body).hexdigest()!=record['evidence_sha256']:raise ValueError('CAPTURE_ARCHIVE_HASH')
@@ -1107,7 +1285,8 @@ def read_body(record):
 def capture_from_record(record):
     return HttpCapture(record['url'],record['final_url'],record['http_status'],record['content_type'],
         datetime.fromisoformat(record['observed_at']),record['response_sha256'],record['evidence_sha256'],record['file'],redirects=tuple(record['redirects']),
-        diagnostics=('source-job:'+str(record['origin_job_id']),'source-input-sha256:'+record['input_sha256']) if 'origin_job_id' in record else ())
+        diagnostics=('source-job:'+str(record['origin_job_id']),'source-input-sha256:'+record['input_sha256'],
+            *capture_codes(record.get('redirect_statuses',()),record.get('stored_url'))) if 'origin_job_id' in record else ())
 
 def restore_capture(value):
     fields=dict(value);fields['observed_at']=datetime.fromisoformat(fields['observed_at']);return HttpCapture(**fields)

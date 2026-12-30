@@ -13,6 +13,10 @@ class SourceUpdateRejected(RuntimeError):
         super().__init__(reason)
         self.proof=proof
 
+class SourceAddressRejected(SourceUpdateRejected):
+    """The new address is not free or not proven. Rolled back; the card is untouched (ADR-040)."""
+
+
 class SourceBackend:
     def __init__(self,config,code):
         from universal_supplier.postgres import PostgresRepository
@@ -48,7 +52,9 @@ class SourceBackend:
             from .execution_canary import authorize_native
             authorize_native(product,capture)
         commercial_only=getattr(self,'commercial_only',False)
-        if self.code in ('partner_st','optimum') and not commercial_only:return self.persist_native(product,capture)
+        if self.code in ('partner_st','optimum') and not commercial_only:
+            try:return self.persist_native(product,capture)
+            except RuntimeError as error:self._raise_address_conflict(error,product,capture);raise
         if self.run_id is None:raise RuntimeError('SOURCE_RUN_NOT_STARTED')
         try:
             if commercial_only:
@@ -65,6 +71,7 @@ class SourceBackend:
             # This exact guard is raised before source updates by prepare_update,
             # under the passive writer's own transaction. Do NOT generalize to
             # permission, target/URL/mapping errors, or arbitrary SQL failures.
+            self._raise_address_conflict(error,product,capture)
             if not str(error).startswith('SOURCE_UPDATE_SEMANTIC_CONFLICT:'):raise
             from psycopg.pq import TransactionStatus
             if self.repo.connection.info.transaction_status!=TransactionStatus.IDLE:
@@ -87,6 +94,19 @@ class SourceBackend:
             source_id,catalog_id,target=mappings[0]
             raise SourceUpdateRejected(str(error),{'rollback_verified':True,'sql_absent':True,
                 'source_product_id':source_id,'catalog_product_id':catalog_id,'sterbrust_product_id':target}) from error
+    def _raise_address_conflict(self,error,product,capture):
+        """Turn the exact pre-write address refusal into a proven card rejection."""
+        from universal_supplier.source_address import CONFLICT
+        if not str(error).startswith(CONFLICT+':'):return
+        from psycopg.pq import TransactionStatus
+        if self.repo.connection.info.transaction_status!=TransactionStatus.IDLE:
+            raise RuntimeError('ADDRESS_REJECTION_ROLLBACK_NOT_PROVEN') from error
+        from dataclasses import asdict
+        fields=asdict(capture);fields['observed_at']=capture.observed_at.isoformat()
+        if self.probe({'url':capture.requested_url},{'capture_fingerprint':capture.fingerprint,
+                'original_capture_metadata':fields,'external_id':None})!='NOT_FOUND':
+            raise RuntimeError('ADDRESS_REJECTION_SQL_NOT_PROVEN') from error
+        raise SourceAddressRejected(str(error),{'rollback_verified':True,'sql_absent':True}) from error
     def persist_family(self,products,capture):
         """All own articles of one USS family page in ONE transaction.
 
@@ -151,6 +171,20 @@ class SourceBackend:
                 target=authorize_native(card,capture)
                 q.execute('SELECT id,catalog_product_id FROM source_products WHERE id=%s FOR UPDATE',(target['source_product_id'],))
                 if q.fetchone()!=(target['source_product_id'],target['catalog_product_id']):raise RuntimeError('CANARY_LINK_CHANGED_BEFORE_INGEST')
+            address=None
+            from universal_supplier import source_address
+            move=source_address.move_of(capture)
+            if move:
+                # Same lock as the passive writer: one address decision per supplier.
+                q.execute('SELECT id FROM suppliers WHERE code=%s FOR UPDATE',(self.code,));owner=q.fetchone()[0]
+                q.execute('SELECT id FROM source_products WHERE supplier_id=%s AND external_id=%s AND external_id_is_stable FOR UPDATE',(owner,card.external_id))
+                known=q.fetchone();previous=None
+                if known:
+                    from universal_supplier.identity_service import _load_cards
+                    cards,_=_load_cards(self.repo.connection,self.code,external_ids=[card.external_id],include_inactive=True)
+                    previous=cards[0]
+                address=source_address.plan(q,owner,known[0] if known else None,card,capture,move,previous=previous)
+                card=source_address.with_address(card,address)
             counts=self.repo.ingest([card],capture.observed_at.isoformat(),supplier_code=self.code,bounded=True)
             if target is not None:
                 q.execute('SELECT id,catalog_product_id FROM source_products WHERE id=%s',(target['source_product_id'],))
@@ -161,6 +195,10 @@ class SourceBackend:
             row=q.fetchone()
             if not row:raise RuntimeError('NATIVE_INGEST_IDENTITY_NOT_FOUND')
             product_id,supplier_id,offer_id=row
+            if address:
+                q.execute('UPDATE source_products SET source_url=%s,canonical_url=%s WHERE id=%s',
+                          (address.source_url,address.canonical_url,product_id))
+                address.apply(q,product_id,capture.observed_at)
             q.execute('''INSERT INTO supplier_http_captures(supplier_id,source_product_id,requested_url,final_url,http_status,
                          content_type,observed_at,capture_fingerprint,response_sha256,evidence_sha256,evidence_ref,redirect_urls,diagnostics)
                          VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id''',
@@ -328,4 +366,16 @@ class SourceBackend:
                       fetched_count=%s,error_count=%s,new_count=coalesce(%s,new_count),changed_count=coalesce(%s,changed_count) WHERE id=%s''',
                       (result['status'],result['found'],result['sql_committed_this_job'],result['errors'],
                        None if counts is None else counts['new_products'],None if counts is None else counts['changed_products'],self.run_id))
+    def observe_quality(self,job,owner,host,summary):
+        """Judge one complete refresh with the saved thresholds (ТЗ §7). Never deactivates."""
+        if (getattr(self,'commercial_only',False) or getattr(self,'release_canary',False)
+                or getattr(self,'is_batch',False)):return {'status':'SKIPPED','reason':'SPECIAL_RUN'}
+        from universal_supplier.postgres import PASSIVE_COMMERCIAL_SUPPLIERS
+        from .run_quality import record
+        with self.repo.connection.transaction(),self.repo.connection.cursor() as q:
+            # The missing counter of a native supplier also feeds the old full
+            # ingest, which may deactivate. The collector must not touch it.
+            return record(q,supplier_id=job.supplier_id,run_id=self.run_id,owner=owner,host=host,base_url=job.base_url,
+                summary=summary,crawl_settings=job.settings_snapshot.get('crawl_settings'),
+                observed_at=datetime.now(timezone.utc),count_missing=self.code in PASSIVE_COMMERCIAL_SUPPLIERS)
     def close(self):self.repo.close()

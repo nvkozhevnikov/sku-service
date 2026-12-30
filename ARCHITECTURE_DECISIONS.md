@@ -323,3 +323,21 @@ Accepted for development 2026-12-28. Changes the price choice among repeated row
 The price wizard (`generic_match.py`) is not affected: there a repeated code with another price goes to a person.
 
 **Engine edit (changes the engine fingerprint once):** `universal_supplier/price_lists/parse.py`, `output.py`. The rule works after the price list is processed again.
+
+## ADR-040 — Redirects are one request, a domain is a setting, and identity is the supplier ID
+
+Accepted for development 2026-12-29. Changes the collection of supplier sites only. Migration 038. Prices, matching rules, publication and the Sterbrust site are not touched.
+
+**Why.** On 2026-12-29 the KAMI job 330 refused 136 cards as `PRODUCT_REDIRECT_OUTSIDE_BATCH`: the collector accepted only addresses from its queue and could not tell a moved card from a removed one. At least 98 of these addresses lead to a catalogue section, so they stay unsaved, now with the exact reason. The domain was fixed in the code. The quality and missing thresholds of the panel worked only in the old full ingest, which the active collector does not call.
+
+1. **One rule, 5 hops.** `source_redirect_settings` is append-only; the newest row is in force. The default is written once, a repeated migration never resets it. 0 to 10 hops; 0 means «do not follow». A supplier inherits the rule or keeps its own in `suppliers.crawl_settings->'source_access'`.
+2. **The job keeps its copy.** The rule and the domains are frozen in the signed job input as `access`. A continued job uses the copy of its parent. A job without `access` works exactly as before.
+3. **Every hop is checked before it is sent.** Public HTTPS address, no downgrade, trusted domain, robots, no loop, hop limit, job scope. Every hop waits for the common pace of the host. An unknown domain gets no request; the page offers it to the administrator. Retries do not add hops.
+4. **The address never proves identity.** A moved card is saved only when the page shows the same stable supplier ID, and the SKU and brand do not contradict. IDs built from the address (`url:`, `uss:`) cannot prove a move and wait for a person.
+5. **Only 301 and 308 on every hop pin a new address.** The old one stays in `source_product_urls` as a redirect. 302, 303, 307 and a mirror update the data and keep the address. An address of another card is a conflict and nothing is written. A new address alone does not reopen a confirmed link.
+6. **A mirror is an exact domain that passed a check.** The check is an explicit click of an ADMIN: robots.txt, one catalogue page, up to three known cards, no redirects, the pace of the supplier. It is valid for 7 days. The parser must know the domain, otherwise a code change is needed.
+7. **The domain changes between runs, never inside one.** The queue, the host lease and the approved pace belong to one domain. A run that ends with a DNS, TLS, connection or 5xx failure records it; the next new run takes a confirmed mirror and new runs stay there for 24 hours. 401, 403, 429, CAPTCHA and robots never change the domain. Failover is off by default.
+8. **Quality works on a complete REFRESH of all known cards on the main domain.** Pilots, stopped or continued-in-part queues, discovery and mirror runs are not compared and count nothing. Defaults: count below 60%, or a field that falls by 35 points to 25% or less, is an anomaly; an anomaly blocks the missing counter and does not become the new base.
+9. **Missing means 404 or 410 without a redirect.** 2 full runs give WARNING, 3 give MISSING_CANDIDATE, a seen card resets the counter, one queue is one confirmation. Nothing is deactivated. `partner_st` and `optimum` are judged but not counted here: their counters feed the older deactivation.
+
+**Engine edit (changes the engine fingerprint once):** `source_access.py`, `source_address.py`, `http_capture.py`, `source_update.py`, `postgres.py` and the collector modules of `control_plane/`. Unfinished jobs of the previous version should be finished before the deployment.

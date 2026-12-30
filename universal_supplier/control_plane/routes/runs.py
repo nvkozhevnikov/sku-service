@@ -8,7 +8,7 @@ from datetime import datetime
 from urllib.parse import urlencode
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
-from ..collection_diagnostics import journal_rows, stop_summary
+from ..collection_diagnostics import DOMAIN_FAILURES, QUALITY_REASONS, journal_rows, stop_summary
 from ..collection_filters import COLLECTION_STATUSES, RUN_PAGE_SIZE, date_key, run_status, select_suppliers, supplier_filter
 from ..list_query import with_query
 from ..presentation import run_collection_progress
@@ -83,7 +83,7 @@ def register(app, ctx) -> None:
         return response
 
     @app.get("/runs/{run_id}", response_class=HTMLResponse)
-    def run_detail(request: Request, run_id: int, journal_page: int = 1):
+    def run_detail(request: Request, run_id: int, journal_page: int = 1, redirect_page: int = 1):
         from ..manual_collection import ManualRequest, TERMINAL, enabled as manual_enabled, resume_time_suggestion
         from ..presentation import MANUAL_RESUME_BLOCKERS
         from ..source_runtime import runtime_enabled
@@ -137,8 +137,19 @@ def register(app, ctx) -> None:
         for issue in issues:
             issue['url'] = safe_http_url(safe_message(issue.get('url') or ''))
             issue['linked_id'] = issue.get('linked_id') if is_id(issue.get('linked_id')) else None
+        from ..redirect_report import OUTCOMES
+        report = runtime.get('redirects') or {}
+        chosen = request.query_params.get('redirects') if request.query_params.get('redirects') in OUTCOMES else ''
+        found = [row for row in report.get('items') or () if not chosen or row.get('outcome') == chosen]
+        redirect_pages = max(1, (len(found) + page_size - 1) // page_size)
+        redirect_page = min(max(1, redirect_page), redirect_pages)
         return templates.TemplateResponse(request, "run_detail.html",
-            context(request, item=item, active="runs", collection_progress=run_collection_progress(metadata),
+            context(request, item=item, redirect_outcomes=OUTCOMES, redirect_filter=chosen,
+                    redirect_rows=found[(redirect_page - 1) * page_size:redirect_page * page_size],
+                    redirect_page=redirect_page, redirect_pages=redirect_pages,
+                    redirect_present={row.get('outcome'): True for row in report.get('items') or ()},
+                    redirect_query=f'&redirects={chosen}' if chosen else '',
+                    domain_failures=DOMAIN_FAILURES, quality_reasons=QUALITY_REASONS, active="runs", collection_progress=run_collection_progress(metadata),
                     collection_issues=issues, collection_issues_total=len(rows), journal_page=page,
                     journal_pages=pages, journal_offset=offset,
                     collection_stop=stop_summary(item, runtime, manual_resume_available=='continue', manual_resume_blocker),

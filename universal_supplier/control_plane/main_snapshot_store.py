@@ -144,6 +144,8 @@ class ReadOnlyMainSnapshotStore(PostgresControlPlaneStore):
     def _blocked(self, *_args, **_kwargs):
         raise RuntimeError("Historical snapshot is read-only in this panel.")
     set_supplier_enabled = save_schedule = save_data_quality_policy = save_missing_policy = _blocked
+    save_redirect_settings = save_supplier_redirects = save_supplier_domains = _blocked
+    activate_supplier_domain = check_supplier_domain = _blocked
 
 
 def main_snapshot_store_from_env():
