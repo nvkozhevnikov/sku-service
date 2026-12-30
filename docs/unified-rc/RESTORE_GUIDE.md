@@ -76,3 +76,11 @@ the review launcher. Schedulers and collection remain disabled.
 
 Do not restore newly found55452source dumps: the operator separately requires
 exact permission for that next source restore. Full release remains blocked.
+
+## UniSender after a restore (ADR-041)
+
+1. Restore the HMAC key file of UniSender together with the database. Without it every pass stops.
+2. Do not delete or edit `runtime-data/unisender/last-pass.json`. The worker compares it with the database.
+3. After a restore from an older copy the page `/unisender/lists` asks for a decision. Run a new pass, repeat the
+   cancellations made after the copy, then confirm. The pass collects current refusals again; a refusal that UniSender
+   no longer shows and that was recorded after the copy cannot be recovered.

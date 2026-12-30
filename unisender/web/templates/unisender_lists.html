@@ -1,0 +1,111 @@
+{% extends 'base.html' %}
+{% macro hidden(action) %}<input type="hidden" name="csrf_token" value="{{csrf_token}}"><input type="hidden" name="action" value="{{action}}">{% endmacro %}
+{% macro why() %}<label>Причина <input name="reason" minlength="3" maxlength="500" required placeholder="Без адресов и телефонов"></label>{% endmacro %}
+{% macro lists_of(row) %}{% for number in row.membership %}№{{number}}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}{% endmacro %}
+{% block content %}
+<div class="pagehead"><div><span class="eyebrow">UNISENDER</span><h2>Списки</h2>
+<p>SKU проверяет, кого можно было бы добавить в целевые списки. SKU ничего не меняет в UniSender.</p></div>
+{% if view and view.account.enabled and not view.open_run %}<form method="post" action="/unisender/lists">{{hidden('run')}}<button>Запустить проход</button></form>{% endif %}</div>
+{% if error %}<p class="notice error" role="alert">{{error}}</p>{% endif %}
+{% if view %}
+{% set account, last, lists = view.account, view.last, view.lists %}{% set report = last.report if last else None %}
+{% for text in view.alerts %}<p class="notice warning">{{text}}</p>{% endfor %}
+
+{% for item in view.decisions %}{% set title, choices = labels.DECISIONS[item.kind] %}
+<section class="panel" id="decision-{{item.id}}"><h3>Ждёт решения администратора: {{title|lower}}</h3>
+{% if item.kind=='ROWS_DROP' %}<p>В новой выгрузке {{item.details.rows}} строк, в прошлой было {{item.details.reference}}. Новые проходы не запускаются, пока решения нет.</p>
+{% elif item.kind=='MASS_REMOVAL' %}<p>{% for number, count in item.details.items() %}№{{number}}: пропало {{count.gone}} из {{count.size}}. {% endfor %}Запреты для них не созданы. Добавлять этих людей нельзя, пока решения нет.</p>
+{% else %}<p>Номер последнего прохода в базе ({{item.details.database}}) не совпал с меткой на сервере ({{item.details.marker if item.details.marker is not none else 'метки нет'}}). Запустите новый проход, затем подтвердите.</p>{% endif %}
+<form method="post" action="/unisender/lists">{{hidden('resolve')}}<input type="hidden" name="decision" value="{{item.id}}">
+{% for value, text in choices %}<p><label><input type="radio" name="choice" value="{{value}}" required> {{text}}</label></p>{% endfor %}
+{{why()}} <button>Принять решение</button></form></section>
+{% endfor %}
+
+<section class="panel"><h3>Состояние</h3>
+<table><tbody>
+<tr><th>Профиль</th><td>{{view.profile}}: из №{{lists.source.id}} в №{{lists.personal.id}} (публичная почта) и №{{lists.business.id}} (прочие домены)</td></tr>
+<tr><th>Кто добавляет в списки</th><td>{{labels.PATHS[view.path]}}</td></tr>
+<tr><th>Подключение</th><td>{{'включено' if account.enabled else 'выключено'}}{% if account.checked_at %}, проверка {{account.checked_at|msk}}: {{'успешно' if account.check_ok else 'отказ'}}{% endif %}</td></tr>
+<tr><th>Первый проход</th><td>{{'выполнен' if account.baseline_run_id else 'не выполнен: реестр запретов ещё пустой'}}</td></tr>
+<tr><th>Последний проход</th><td>{% if last %}№{{last.id}}, снимок {{last.snapshot_at|msk}}{% else %}—{% endif %}</td></tr>
+<tr><th>Следующий проход</th><td>{% if view.next_pass %}{{view.next_pass|msk}}{% else %}расписание выключено{% endif %}</td></tr>
+<tr><th>Правила</th><td>{{view.rules_version}}</td></tr>
+{% if view.open_run %}<tr><th>Сейчас</th><td role="status">Проход №{{view.open_run.id}}: {{labels.RUN_STATES[view.open_run.state]|lower}}. <a href="/unisender/lists">Обновить</a></td></tr>{% endif %}
+</tbody></table></section>
+
+{% if report %}
+<section class="panel"><h3>Итоги прохода №{{last.id}}</h3>
+<p>Подписчики №{{lists.source.id}} с 21.10.2026 11:40 до {{last.upper_bound|msk}}.</p>
+<div class="metrics">
+<article><span>Подписчиков в окне</span><strong>{{report.scope.window_email}}</strong></article>
+<article><span>Новые за проход</span><strong>{{report.new}}</strong></article>
+<article><span>Уже в целевых списках</span><strong>{{report.members_in_window}}</strong></article>
+<article><span>Из них прошли бы правила допуска</span><strong>{{report.members_admitted}}</strong></article>
+</div>
+<div class="tablewrap"><table><thead><tr><th>Исход</th><th>Записей</th><th>Разных адресов</th></tr></thead><tbody>
+{% for code, label in labels.OUTCOMES.items() if code in report.outcomes %}<tr><td><a href="/unisender/lists?outcome={{code}}">{{label}}</a></td><td>{{report.outcomes[code].rows}}</td><td>{{report.outcomes[code].addresses}}</td></tr>{% endfor %}
+</tbody></table></div>
+<p>Раньше начальной даты: {{report.scope.before_start}}. Попадут в следующий проход: {{report.scope.next_pass}}. Всего email-подписчиков №{{lists.source.id}}: {{report.scope.source_email}}. Всего контактов в аккаунте: {{report.rows}}.</p></section>
+
+<section class="panel"><h3>Отказы</h3>
+<div class="tablewrap"><table><thead><tr><th>Отписка</th><th>Вся база</th><th>Подписчики в окне</th></tr></thead><tbody>
+<tr><td>От №{{lists.source.id}}, целевых списков или всех рассылок</td><td>{{report.optouts.base.own_or_all}}</td><td>{{report.optouts.window.own_or_all}}</td></tr>
+<tr><td>Только от постороннего списка</td><td>{{report.optouts.base.other_lists_only}}</td><td>{{report.optouts.window.other_lists_only}}</td></tr>
+</tbody></table></div>
+<h4>Отказавшиеся в целевых списках</h4>
+<p>{% for number, item in report.members.items() %}№{{number}}: {{item.refused}} из {{item.rows}}. {% endfor %}Разных адресов: {{report.refused_member_addresses}}. Считаются все участники, а не только подписчики в окне.</p>
+{% if report.refused_members %}<details><summary>Показать ID, не больше 100</summary><div class="tablewrap"><table><thead><tr><th>ID контакта</th><th>Список</th><th>Причины</th></tr></thead><tbody>
+{% for contact, numbers, reasons in report.refused_members %}<tr><td>{{contact}}</td><td>№{{numbers|join(', №')}}</td><td>{% for reason in reasons %}{{labels.REFUSAL_REASONS[reason]}}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>{% endfor %}
+</tbody></table></div></details>{% endif %}
+<p>Добавлены в целевые списки не через SKU за проход: {{report.new_members}}. Удалены из целевых списков: {{report.removed}}. Ждут решения: {{report.removal_waits}}. Пропали из аккаунта: {{report.vanished_members}}.</p></section>
+
+<section class="panel"><h3>Числа для выбора правила допуска</h3>
+<table><tbody><tr><th>Кандидатов, если достаточно статуса «активен»</th><td>{{report.candidates_by_consent_rule.a}}</td></tr>
+<tr><th>Кандидатов, если нужно ещё время подтверждения</th><td>{{report.candidates_by_consent_rule.b}}</td></tr></tbody></table>
+<details><summary>Статус и время подтверждения</summary><table><thead><tr><th>Статус</th><th>Время подтверждения</th><th>Записей</th></tr></thead><tbody>
+{% for status, has, count in report.status_confirm %}<tr><td>{{status}}</td><td>{{'есть' if has else 'нет'}}</td><td>{{count}}</td></tr>{% endfor %}</tbody></table></details>
+<details><summary>Частые домены среди кандидатов в №{{lists.business.id}}</summary><table><tbody>{% for domain, count in report.domains_912 %}<tr><td>{{domain}}</td><td>{{count}}</td></tr>{% endfor %}</tbody></table></details></section>
+
+<section class="panel"><h3>Контакты последнего прохода</h3>
+<form method="get" action="/unisender/lists" class="actions"><label>Исход <select name="outcome"><option value="">Все</option>{% for code, label in labels.OUTCOMES.items() %}<option value="{{code}}"{% if filters.outcome==code %} selected{% endif %}>{{label}}</option>{% endfor %}</select></label>
+<label>Целевой список <select name="list"><option value="">Любой</option><option value="0"{% if filters.member==0 %} selected{% endif %}>Ни в одном</option>{% for item in [lists.personal, lists.business] %}<option value="{{item.id}}"{% if filters.member==item.id %} selected{% endif %}>№{{item.id}}</option>{% endfor %}</select></label>
+<button class="secondary">Показать</button></form>
+<div class="tablewrap"><table><thead><tr><th>ID контакта</th><th>Адрес</th><th>Домен</th><th>Подписка</th><th>В списках</th><th>Исход</th><th>Причина</th></tr></thead><tbody>
+{% for row in view.rows %}<tr><td>{{row.contact_id}}{% if row.is_new %} <span class="status-badge new">новый</span>{% endif %}</td><td>{{row.masked}}</td><td>{{row.domain}}</td><td>{{row.subscribed|msk if row.subscribed else '—'}}</td><td>{{lists_of(row)}}</td><td>{{labels.OUTCOMES[row.outcome]}}</td><td>{{labels.REASONS.get(row.reason, row.reason)}}</td></tr>
+{% else %}<tr><td colspan="7">Нет контактов с такими условиями.</td></tr>{% endfor %}</tbody></table></div>
+<p>Найдено: {{view.total}}. Страница {{page}} из {{pages}}.{% if page>1 %} <a href="{{page_link(page-1)}}">Назад</a>{% endif %}{% if page<pages %} <a href="{{page_link(page+1)}}">Дальше</a>{% endif %}</p></section>
+{% endif %}
+
+<section class="panel"><h3>Запреты по контакту</h3>
+<form method="post" action="/unisender/lists">{{hidden('find')}}<label>ID контакта или полный адрес <input name="query" maxlength="254" autocomplete="off" required></label> <button class="secondary">Найти</button></form>
+{% if found is not none %}{% if found %}<div class="tablewrap"><table><thead><tr><th>ID контакта</th><th>Причина</th><th>Список</th><th>Замечен</th><th>Последний раз</th><th>Состояние</th></tr></thead><tbody>
+{% for row in found %}<tr><td>{{row.contact_id}}</td><td>{{labels.REFUSAL_REASONS[row.reason]}}</td><td>{{'№%s'|format(row.list_id) if row.list_id else '—'}}</td><td>{{row.first_seen|msk}}</td><td>{{row.last_seen|msk}}</td><td>
+{% if row.state=='cancelled' %}Отменён {{row.cancelled_at|msk}}: {{row.cancel_reason}}
+{% elif row.reason in cancellable %}<form method="post" action="/unisender/lists">{{hidden('cancel_refusal')}}<input type="hidden" name="refusal" value="{{row.id}}">{{why()}} <button class="secondary">Отменить запрет</button></form>
+{% else %}Действует, вручную не снимается{% endif %}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p>Запретов не найдено.</p>{% endif %}{% endif %}</section>
+
+<section class="panel"><h3>Расписание</h3>
+<form method="post" action="/unisender/lists">{{hidden('schedule')}}<label><input type="checkbox" name="enabled" value="yes"{% if account.schedule_enabled %} checked{% endif %}> Проход каждый день</label>
+<label>Время по Москве <input type="time" name="time" value="{{account.schedule_time.strftime('%H:%M')}}" required></label> {{why()}} <button class="secondary">Сохранить</button></form></section>
+
+<section class="panel"><h3>Подключение</h3>
+{% if view.open_run %}<p>Изменить подключение можно после завершения прохода.</p>
+{% elif not secure %}<p>Для ввода ключа откройте панель по HTTPS.</p>
+{% else %}<details{% if not account.enabled %} open{% endif %}><summary>{{'Заменить ключ API' if account.enabled else 'Подключить'}}</summary>
+<form method="post" action="/unisender/lists" autocomplete="off">{{hidden('connect')}}<input type="hidden" name="revision" value="{{account.revision}}">
+<label>Ключ API <input type="password" name="api_key" autocomplete="new-password" maxlength="512" required></label> {{why()}} <button>Проверить и сохранить</button></form>
+<p>Ключ API даёт полные права на базу. SKU хранит его зашифрованным и вызывает только методы чтения.</p></details>{% endif %}
+{% if account.enabled and not view.open_run %}<form method="post" action="/unisender/lists">{{hidden('check')}}<input type="hidden" name="revision" value="{{account.revision}}"><button class="secondary">Проверить связь</button></form>
+<details><summary>Отключить</summary><form method="post" action="/unisender/lists">{{hidden('disconnect')}}<input type="hidden" name="revision" value="{{account.revision}}">{{why()}} <button class="secondary">Отключить</button></form><p>Реестр запретов, журнал и настройки останутся.</p></details>{% endif %}</section>
+
+<section class="panel"><h3>История проходов</h3>
+<div class="tablewrap"><table><thead><tr><th>№</th><th>Запрошен</th><th>Запуск</th><th>Состояние</th><th>Контактов</th><th>Кандидатов</th><th>Новых запретов</th><th>Примечание</th></tr></thead><tbody>
+{% for run in view.history %}<tr><td>{{run.id}}</td><td>{{run.requested_at|msk}}</td><td>{{labels.TRIGGERS[run.trigger]}}</td><td>{{labels.RUN_STATES[run.state]}}</td>
+{% if run.report %}<td>{{run.report.rows}}</td><td>{{run.report.outcomes.get('CANDIDATE_911',{}).get('rows',0) + run.report.outcomes.get('CANDIDATE_912',{}).get('rows',0)}}</td><td>{{run.report.new_refusals}}</td>{% else %}<td>—</td><td>—</td><td>—</td>{% endif %}
+<td>{{run.reason or ('первый проход' if run.baseline else '')}}</td></tr>{% else %}<tr><td colspan="8">Проходов ещё не было.</td></tr>{% endfor %}</tbody></table></div></section>
+
+<section class="panel"><h3>Журнал действий</h3>
+<div class="tablewrap"><table><thead><tr><th>Когда</th><th>Кто</th><th>Что</th><th>Причина</th></tr></thead><tbody>
+{% for event in view.events %}<tr><td>{{event.happened_at|msk}}</td><td>{{event.operator_name}}</td><td>{{labels.EVENTS.get(event.action, event.action)}}</td><td>{{event.reason}}</td></tr>{% else %}<tr><td colspan="4">Действий ещё не было.</td></tr>{% endfor %}</tbody></table></div></section>
+{% endif %}
+{% endblock %}

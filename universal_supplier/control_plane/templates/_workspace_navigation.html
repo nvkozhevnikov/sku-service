@@ -12,6 +12,9 @@
     {{area(section, 'monitoring', 'Мониторинг', '/competitor-monitoring', 'monitoring')}}
   {% endif %}
   {{area(section, 'studio', 'Контент-студия', '/content-studio/', 'studio')}}
+  {% if request.app.state.unisender_service and current_user.role=='ADMIN' %}
+    {{area(section, 'unisender', 'UniSender', '/unisender/lists', 'workspace')}}
+  {% endif %}
   {{area(section, 'team', 'Настройки и доступ', '/settings', 'settings')}}
 {% endmacro %}
 

@@ -50,6 +50,13 @@ def build_price_store(ctx):
 
 
 def mount(app, ctx) -> None:
+    # The engine has one hook for sections that live outside the engine fingerprint (ADR-025, ADR-041).
+    # «UniSender» has its own switch and must not depend on the publisher, nor break it.
+    try:
+        from unisender.web import mount as mount_unisender
+        mount_unisender(app, ctx)
+    except Exception:  # noqa: BLE001 - the panel and the publisher stay up
+        LOGGER.exception("unisender_mount_failed")
     switches = config.load()
     app.state.publisher_switches = switches
     if not (switches.enabled or switches.supply_channels_enabled):
