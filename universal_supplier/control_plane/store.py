@@ -278,7 +278,7 @@ class PostgresControlPlaneStore(SourceAccessStore):
               sp.external_id,sp.external_id_is_stable,sp.sku,sp.name,sp.brand_raw,sp.manufacturer_raw,
               sp.source_url,sp.canonical_url,sp.description_text,sp.description_html,sp.active,
               sp.first_seen_at,sp.last_seen_at,sp.last_success_at,sp.last_changed_at,sp.last_http_status,
-              coalesce(pid.own_model, CASE WHEN s.code IN ('ivstankomaster','cnc1_metalcraft','stanko_tech','yumz') THEN sp.raw_data->'source_identity'->>'raw_model' END) AS own_model,
+              coalesce(pid.own_model, CASE WHEN s.code IN ('ivstankomaster','cnc1_metalcraft','stanko_tech','yumz','delta_tehno') THEN sp.raw_data->'source_identity'->>'raw_model' END) AS own_model,
               pid.reference_model,pid.product_kind,coalesce(pid.decision,accepted.match_status) AS decision,
               coalesce(pid.decision_reason,accepted.match_method) AS decision_reason,
               CASE WHEN pid.decision = 'REVIEW_EXISTING' THEN pid.best_sterbrust_id END AS proposed_sterbrust_id,
