@@ -74,6 +74,9 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
         body,url,charset,_=CARD.encode(),URL,'utf-8',None
     elif page is not None:
         body,url,charset=page
+    elif code=='delta_tehno':
+        from test_delta_tehno import URL, card
+        body,url,charset,_=card().encode(),URL,'utf-8',None
     else:body,url,charset,_=saved_case(code)
     clock=Clock();calls=[];backend=backend or Backend()
     from universal_supplier.ltt_uss_capture import sanitise_for_charset
@@ -146,6 +149,10 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
                     return HttpResponse(target,200,'text/html',listing(url=None,child=CATEGORY).encode())
                 if target==CATEGORY:
                     return HttpResponse(target,200,'text/html',listing().encode())
+            if code=='delta_tehno' and target.endswith('.xml'):
+                from test_delta_tehno import INDEX, urlset
+                content=INDEX if target in root_urls(code) else urlset(url)
+                return HttpResponse(target,200,'application/xml',content)
             if target in root_urls(code):
                 if code=='yumz':
                     content=f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>{url}</loc></url></urlset>'
@@ -176,7 +183,7 @@ def setup(code,mode='REFRESH',*,status=200,robots='User-agent: *\nAllow: /\n',ba
     return run,job,backend,calls,url
 
 
-@pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster','cnc1_metalcraft','stanko_tech','yumz'))
+@pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster','cnc1_metalcraft','stanko_tech','yumz','delta_tehno'))
 def test_manual_catalogue_products_retry_transient_http_with_actual_adapter(code):
     run,_,backend,calls,url=setup(code,'DISCOVERY',new_search=True,
                                  rate_options={'max_attempts':2},first_product_status=502)
@@ -189,7 +196,7 @@ def test_manual_catalogue_products_retry_transient_http_with_actual_adapter(code
     assert not result['matching_applied'] and not result['deactivation_allowed']
 
 
-@pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster','cnc1_metalcraft','stanko_tech','yumz'))
+@pytest.mark.parametrize('code',(*SOURCES,'optimum','partner_st','ivstankomaster','cnc1_metalcraft','stanko_tech','yumz','delta_tehno'))
 def test_manual_new_search_uses_real_adapter_after_discovery(code):
     robots='User-agent: *\nAllow: /\n'
     if code=='stanko_tech':

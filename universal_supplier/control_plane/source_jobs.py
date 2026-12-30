@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from universal_supplier.models import FetchRecord
-from universal_supplier.adapters import cnc1_metalcraft, stanko_tech, yumz
+from universal_supplier.adapters import cnc1_metalcraft, delta_tehno, stanko_tech, yumz
 from universal_supplier.adapters.ivstankomaster import CODE as IVSTANKOMASTER
 from universal_supplier.http_capture import MAX_RESPONSE_BYTES,has_blocking_interstitial,sanitise_html
 from universal_supplier.commercial_persistence import HttpCapture,product_card_from_snapshot
@@ -22,13 +22,15 @@ from universal_supplier.http_capture import CaptureStatus
 SOURCES=('beka_mak','beka_mak_tr','intervesp','vekprom','kami','ltt_msk','ltt_sib','ltt_yug','uss_stanko')
 NATIVE_SOURCES=('partner_st','optimum')
 FROZEN_LIVE11_SOURCES=SOURCES+NATIVE_SOURCES
-PASSIVE_RUNTIME_SOURCES=SOURCES+(IVSTANKOMASTER,cnc1_metalcraft.CODE,stanko_tech.CODE,yumz.CODE)
-RUNTIME_SOURCES=FROZEN_LIVE11_SOURCES+(IVSTANKOMASTER,cnc1_metalcraft.CODE,stanko_tech.CODE,yumz.CODE)
+PASSIVE_RUNTIME_SOURCES=SOURCES+(IVSTANKOMASTER,cnc1_metalcraft.CODE,stanko_tech.CODE,yumz.CODE,delta_tehno.CODE)
+RUNTIME_SOURCES=FROZEN_LIVE11_SOURCES+(IVSTANKOMASTER,cnc1_metalcraft.CODE,stanko_tech.CODE,yumz.CODE,delta_tehno.CODE)
 # A supplier without its own crawl_settings.max_discovery_pages walks the
 # whole catalogue. The run time limit and max_products still stop the walk.
 DEFAULT_MAX_DISCOVERY_PAGES=100000
 
 def validate_url(code,url):
+    if code==delta_tehno.CODE:
+        return delta_tehno.checked_url(url,detail=True)
     if code==yumz.CODE:
         return yumz.checked_url(url,detail=True)
     if code==stanko_tech.CODE:
@@ -61,6 +63,8 @@ def validate_url(code,url):
     return url
 
 def parse_existing(code,text,url,status=200):
+    if code==delta_tehno.CODE:
+        return delta_tehno.parse_detail(text,source_url=url)
     if code==yumz.CODE:
         return yumz.parse_detail(text,source_url=url)
     if code==stanko_tech.CODE:

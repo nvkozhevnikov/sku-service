@@ -47,10 +47,11 @@ SUPPLIER_CONFIGS = {
     "cnc1_metalcraft": ("CNC1 — станки MetalCraft", "https://cnc1.ru/", "cnc1_metalcraft"),
     "stanko_tech": ("Станко-Тех", "https://stanko-tech.ru/", "stanko_tech"),
     "yumz": ("ЮМЗ", "https://yumz.group/", "yumz"),
+    "delta_tehno": ("Дельта-Техно", "https://delta-tehno.ru/", "delta_tehno"),
 }
 PASSIVE_COMMERCIAL_SUPPLIERS = frozenset({"intervesp", "beka_mak", "beka_mak_tr", "kami", "vekprom",
                                            "ltt_msk", "ltt_sib", "ltt_yug", "uss_stanko", "ivstankomaster",
-                                           "cnc1_metalcraft", "stanko_tech", "yumz"})
+                                           "cnc1_metalcraft", "stanko_tech", "yumz", "delta_tehno"})
 
 
 def should_quarantine_automatic_link(previous_auto_accepted: bool, new_status: str) -> bool:
@@ -185,7 +186,7 @@ class PostgresRepository:
         """Create only the isolated namespace; never touch Sterbrust identifiers."""
         name, base_url, adapter_name = SUPPLIER_CONFIGS[supplier_code]
         if supplier_code in {'kami', 'ltt_msk', 'ltt_sib', 'ltt_yug', 'uss_stanko', 'ivstankomaster',
-                             'cnc1_metalcraft', 'stanko_tech', 'yumz'}:
+                             'cnc1_metalcraft', 'stanko_tech', 'yumz', 'delta_tehno'}:
             # Exact KAMI capture replay must not consume the supplier sequence.
             cursor.execute('SELECT id FROM suppliers WHERE code=%s FOR UPDATE', (supplier_code,))
             existing = cursor.fetchone()

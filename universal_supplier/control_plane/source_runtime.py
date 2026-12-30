@@ -473,6 +473,13 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
             if len(response.body)>MAX_RESPONSE_BYTES:raise ValueError('SOURCE_RESPONSE_TOO_LARGE')
             charset=charset_from_response(response)
             raw=response.body
+            response_sha256=hashlib.sha256(raw).hexdigest()
+            if code=='delta_tehno':
+                # Markup that is not a part of the card must not reach
+                # the disk, and the fetcher must not hold the raw page until the job ends.
+                from universal_supplier.adapters.delta_tehno import public_body
+                raw=public_body(raw)
+                object.__setattr__(outcome,'response',replace(response,body=raw))
             xml='xml' in (response.content_type or '').lower()
             body=raw if xml else sanitise_for_charset(raw,charset) if code.startswith('ltt_') or code=='uss_stanko' else sanitise_html(raw,response.content_type)
             h=hashlib.sha256(body).hexdigest();dest=folder/'captures'/(h+('.xml' if xml else '.html'));dest.parent.mkdir(parents=True,exist_ok=True)
@@ -485,7 +492,7 @@ def run_source(job,config,*,backend_factory=None,client_factory=None,clock=None)
                     if hashlib.sha256(dest.read_bytes()).hexdigest()!=h:raise ValueError('CAPTURE_FILE_CHANGED')
             record={'url':outcome.url,'final_url':response.final_url,'http_status':response.status_code,
                 'content_type':response.content_type,'observed_at':outcome.observed_at.isoformat(),
-                'response_sha256':hashlib.sha256(raw).hexdigest(),'evidence_sha256':h,'file':str(dest),'redirects':response.redirects,
+                'response_sha256':response_sha256,'evidence_sha256':h,'file':str(dest),'redirects':response.redirects,
                 'attempts':outcome.attempts,'error':outcome.error,'retry_after_seconds':outcome.retry_after_seconds,
                 'origin_job_id':owner,'input_sha256':sha}
             if response.redirect_statuses:record['redirect_statuses']=list(response.redirect_statuses)
