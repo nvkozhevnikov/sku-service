@@ -36,6 +36,7 @@ ARCHITECTURE_DECISIONS.md.
 - [docs/PUBLISHER.md](docs/PUBLISHER.md): module, switches (all off), grants, deploy steps. Spec: [docs/TZ_PUBLISHER_MCP.md](docs/TZ_PUBLISHER_MCP.md).
 - [docs/PUBLISHER_PRICES.md](docs/PUBLISHER_PRICES.md): E2.1, prices over REST: administrator guide, executor, deploy steps (ADR-030, ADR-031, ADR-035, ADR-037, ADR-038, ADR-039, migrations 032, 035 and 037, `publisher/prices/`).
   Decisions: ADR-028, ADR-029, addendum to ADR-025. Not deployed; nothing writes to a site.
+- [docs/unified-rc/UNISENDER.md](docs/unified-rc/UNISENDER.md): «UniSender → Списки», read-only (ADR-041, migration 040, `unisender/`).
 - `publisher/` (domain rules, `SiteTarget`, MCP manifest, panel pages), `supply_channels/` (connectors, readers, profiles, load into `offers`),
   migrations 028, 029 and 031, `config/runtime_grants_publisher.json`; E1: `publisher/mcp_server.py` (MCP, read only), `publisher/mcp_tools.py`, `publisher/sources/`, `publisher/clients.py`.
 

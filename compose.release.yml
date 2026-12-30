@@ -135,6 +135,25 @@ services:
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "5"}
+  # Reads UniSender and changes nothing there (ADR-041).  Not started by default.
+  unisender-worker:
+    image: sterbrust-unified-release:local
+    network_mode: host
+    profiles: [unisender]
+    restart: unless-stopped
+    env_file: .env.release
+    environment:
+      STERBRUST_RUNTIME_CREDENTIALS: /run/secrets/supplier.json
+      SKU_UNISENDER_MARKER_FILE: /app/unisender-state/last-pass.json
+    command: ["python", "-m", "unisender.worker"]
+    mem_limit: 1g
+    volumes:
+      - ./runtime-secrets:/run/secrets:ro
+      - ./deployment-contract.json:/run/config/deployment-contract.json:ro
+      - ./runtime-data/unisender:/app/unisender-state
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
   supplier-worker:
     image: sterbrust-unified-release:local
     network_mode: host

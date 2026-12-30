@@ -341,3 +341,18 @@ Accepted for development 2026-12-29. Changes the collection of supplier sites on
 9. **Missing means 404 or 410 without a redirect.** 2 full runs give WARNING, 3 give MISSING_CANDIDATE, a seen card resets the counter, one queue is one confirmation. Nothing is deactivated. `partner_st` and `optimum` are judged but not counted here: their counters feed the older deactivation.
 
 **Engine edit (changes the engine fingerprint once):** `source_access.py`, `source_address.py`, `http_capture.py`, `source_update.py`, `postgres.py` and the collector modules of `control_plane/`. Unfinished jobs of the previous version should be finished before the deployment.
+
+## ADR-041 — UniSender lists: a read-only controller in its own package
+
+Accepted for development 2026-12-30. Migration 040, package `unisender/`. Replaces the code of PR 1, which is not merged.
+
+**Why.** Subscribers of list 2 should reach list 911 or 912 by the domain of the address. Who adds them is not decided (owner question В2). Until then SKU only reads and shows. PR 1 mixed reading and writing, fixed the list numbers in the code and had no memory of refusals.
+
+1. **No way to write.** The API client has a closed list of three reading methods. `importContacts` and `getContact` are absent, and a test guards this. Writing would be a separate decision.
+2. **Outside the engine.** No `.py` file of `universal_supplier/` changes, so `engine_fingerprint()` stays the same and signed collection jobs survive. The section is mounted from `publisher.web.mount`, the only hook of this kind (ADR-025); its failure does not stop the panel or the publisher.
+3. **The matrix is a pure function** of the snapshot, the registry and the journal. The same input gives the same answer; there is no checkpoint, every pass looks at the whole window from 2026-10-21 11:40 MSK.
+4. **Three scopes.** Refusals: the whole account. Journal and rule 7: every member of a target list. Outcomes: subscribers of the source list in the window.
+5. **A refusal outlives its status.** Opt-outs and blocks cannot be cancelled by hand, also by a CHECK. `spam_folder`, «disabled» and «removed from target» can, with a reason.
+6. **Doubt stops, a person decides.** A short export, a mass removal and a restored database open a decision.
+7. **Profiles.** List numbers and titles live in `unisender.profile_lists`. The runtime role cannot change them.
+8. **Two keys.** Fernet for the API key, HMAC for addresses. A lost or replaced HMAC key stops the pass, because otherwise refusals would be lost silently.

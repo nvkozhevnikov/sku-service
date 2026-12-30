@@ -13,6 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt pytest
 COPY universal_supplier ./universal_supplier
 COPY sterbrust_matching ./sterbrust_matching
 COPY publisher ./publisher
+COPY unisender ./unisender
 COPY supply_channels ./supply_channels
 COPY competitor_intel ./competitor_intel
 COPY content_studio ./content_studio
